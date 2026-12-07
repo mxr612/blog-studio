@@ -67,6 +67,19 @@ pnpm --filter @mxr612/blog-studio setup
 npx -p @mxr612/blog-cli blog-studio skill install
 ```
 
+### Release & Publishing (CI/CD)
+
+Pushing a version tag matching `v<version>` (or triggering the **Release** workflow manually via GitHub Actions) runs full JS/TS/PHP checks and then:
+
+1. **Publishes npm packages** (`@mxr612/blog-sdk`, `@mxr612/blog-cli`, `@mxr612/blog-vue`) with provenance using npm Trusted Publishing OIDC (or `NPM_TOKEN` repository secret if configured), skipping versions already live on npmjs.org.
+2. **Builds cross-platform Desktop Studio installers** via `electron-builder` on `macos-15` (`arm64` + `x64` `.dmg`/`.zip`), `windows-latest` (`x64` NSIS + portable `.exe`), and `ubuntu-latest` (`x64` + `arm64` `.AppImage`/`.deb`), optionally signed when `CSC_LINK` / `CSC_KEY_PASSWORD` secrets are set.
+3. **Publishes GitHub Release assets** with `SHA256SUMS.txt` attached to tag `v<version>`.
+
+```bash
+git tag v1.2.0
+git push origin v1.2.0
+```
+
 ### Documentation
 
 - [Blog Studio Protocol v2 Specification](./docs/protocol-v2.md)

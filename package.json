@@ -16,7 +16,7 @@
     "studio:dev": "pnpm --filter @mxr612/blog-studio dev",
     "studio:build": "pnpm --filter @mxr612/blog-studio build",
     "studio:start": "pnpm --filter @mxr612/blog-studio start",
-    "studio:pack": "pnpm --filter @mxr612/blog-studio pack",
+    "studio:pack": "pnpm --filter @mxr612/blog-studio run pack",
     "studio:dist:mac": "pnpm --filter @mxr612/blog-studio dist:mac",
     "studio:dist:win": "pnpm --filter @mxr612/blog-studio dist:win",
     "studio:dist:linux": "pnpm --filter @mxr612/blog-studio dist:linux"

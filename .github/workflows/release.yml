@@ -1,0 +1,217 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish/attach (defaults to v<version>)"
+        required: false
+        type: string
+      publish_npm:
+        description: "Publish npm packages (@mxr612/blog-sdk, blog-cli, blog-vue)"
+        required: false
+        default: true
+        type: boolean
+      create_release:
+        description: "Build cross-platform Desktop Studio binaries and attach GitHub Release"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: pdo, pdo_sqlite, json, dom, mbstring
+          tools: composer:v2
+      - name: Verify release version & tag consistency
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          node <<'EOF'
+          const fs = require("node:fs");
+          const files = [
+            "packages/cli/core/version.json",
+            "packages/sdk/package.json",
+            "packages/cli/package.json",
+            "packages/vue/package.json",
+            "apps/studio/package.json",
+          ];
+          const versions = files.map((f) => [f, JSON.parse(fs.readFileSync(f, "utf8")).version]);
+          const expected = versions[0][1];
+          for (const [file, ver] of versions) {
+            if (ver !== expected) {
+              console.error(`Version mismatch in ${file}: ${ver} !== ${expected}`);
+              process.exit(1);
+            }
+          }
+          const isTagPush = process.env.GITHUB_REF?.startsWith("refs/tags/");
+          const tag = isTagPush
+            ? process.env.GITHUB_REF_NAME
+            : (process.env.INPUT_TAG?.trim() || `v${expected}`);
+          if (isTagPush && tag !== `v${expected}`) {
+            console.error(`Tag ${tag} does not match package version v${expected}`);
+            process.exit(1);
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${expected}\ntag=${tag}\n`);
+          console.log(`Release version=${expected}, tag=${tag}`);
+          EOF
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          composer --working-dir=sdks/php install --no-interaction --no-progress
+      - name: Build, typecheck & run full test suites
+        run: |
+          pnpm build
+          pnpm typecheck
+          pnpm test
+          find sdks/php/src sdks/php/tests -name '*.php' -exec php -l {} +
+          pnpm test:php
+
+  publish-npm:
+    needs: verify
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish_npm }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Upgrade npm for Trusted Publishing OIDC
+        run: npm install -g npm@latest
+      - name: Install & build packages
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Publish @mxr612/* packages sequentially (idempotent)
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            printf "//registry.npmjs.org/:_authToken=%s\n" "$NPM_TOKEN" > ~/.npmrc
+          fi
+          PACK_DIR="$(mktemp -d)"
+          for pkg_dir in packages/sdk packages/cli packages/vue; do
+            name=$(node -p "require('./${pkg_dir}/package.json').name")
+            ver=$(node -p "require('./${pkg_dir}/package.json').version")
+            if npm view "${name}@${ver}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+              echo "Skipping ${name}@${ver}: already published on npm."
+              continue
+            fi
+            echo "Packing & publishing ${name}@${ver}..."
+            pnpm --dir "$pkg_dir" pack --pack-destination "$PACK_DIR"
+            tgz=$(find "$PACK_DIR" -maxdepth 1 -name '*.tgz' | head -n 1)
+            npm publish "$tgz" --provenance --access public --registry https://registry.npmjs.org
+            rm -f "$tgz"
+          done
+          rm -rf "$PACK_DIR"
+
+  build-studio:
+    needs: verify
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.create_release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos
+            builder_args: --mac dmg zip --arm64 --x64
+          - os: windows-latest
+            platform: windows
+            builder_args: --win nsis portable --x64
+          - os: ubuntu-latest
+            platform: linux
+            builder_args: --linux AppImage deb --x64 --arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build workspace & package Desktop Studio (${{ matrix.platform }})
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          pnpm build
+          pnpm --filter @mxr612/blog-studio exec electron-builder ${{ matrix.builder_args }} --publish never
+      - name: Stage installers
+        shell: bash
+        run: |
+          mkdir -p apps/studio/artifacts
+          find apps/studio/release -maxdepth 1 -type f \
+            \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' \) \
+            ! -name '*.blockmap' \
+            -exec cp -v {} apps/studio/artifacts/ \;
+          ls -la apps/studio/artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-${{ matrix.platform }}
+          path: apps/studio/artifacts/*
+          if-no-files-found: error
+
+  github-release:
+    needs: [verify, build-studio]
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.create_release }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: studio-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate checksums & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' | sort | sed 's|^\./||' | xargs -d '\n' sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
+          mapfile -t ASSETS < <(find release-assets -maxdepth 1 -type f | sort)
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${ASSETS[@]}"
+          else
+            gh release create "$TAG" --title "Blog Studio $TAG" --generate-notes $PRERELEASE_FLAG "${ASSETS[@]}"
+          fi
