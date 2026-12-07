@@ -127,6 +127,8 @@ final class BlogDatabase
         );
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_blog_pow_replays_exp ON blog_pow_replays (expires_at)');
 
+        self::ensureLegacyRateLimitsMigrated($pdo);
+
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS blog_rate_limits (
                 bucket TEXT NOT NULL,
@@ -134,5 +136,32 @@ final class BlogDatabase
             )'
         );
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_blog_rate_limits_bucket_ts ON blog_rate_limits (bucket, ts_ms)');
+    }
+
+    private static function ensureLegacyRateLimitsMigrated(PDO $pdo): void
+    {
+        $columns = array_column($pdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
+        if ($columns === [] || in_array('ts_ms', $columns, true)) {
+            return;
+        }
+
+        $startedTx = !$pdo->inTransaction();
+        if ($startedTx) {
+            $pdo->exec('BEGIN IMMEDIATE');
+        }
+        try {
+            $rechecked = array_column($pdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
+            if ($rechecked !== [] && !in_array('ts_ms', $rechecked, true)) {
+                $pdo->exec('DROP TABLE IF EXISTS blog_rate_limits');
+            }
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->exec('COMMIT');
+            }
+        } catch (\Throwable $e) {
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK');
+            }
+            throw $e;
+        }
     }
 }

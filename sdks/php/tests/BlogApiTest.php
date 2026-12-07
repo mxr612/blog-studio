@@ -13,6 +13,7 @@ use BlogStudio\Blog\BlogDatabase;
 use BlogStudio\Blog\BlogHelper;
 use BlogStudio\Blog\BlogStore;
 use BlogStudio\Blog\PostUrl;
+use BlogStudio\Blog\RateLimiter;
 use PDO;
 use PHPUnit\Framework\TestCase;
 
@@ -423,5 +424,34 @@ final class BlogApiTest extends TestCase
         ]);
         self::assertSame(404, $disabledLinks->status);
         self::assertSame(['code' => 'FEATURE_DISABLED', 'feature' => 'links'], json_decode($disabledLinks->body, true)['data']);
+    }
+
+    public function testReplacesLegacyBlogRateLimitsSchema(): void
+    {
+        $dbPath = $this->tempDir . '/legacy-rate-limits.sqlite';
+        $legacyPdo = new PDO('sqlite:' . $dbPath, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+        $legacyPdo->exec(
+            'CREATE TABLE blog_rate_limits (
+                bucket TEXT NOT NULL,
+                hit_at INTEGER NOT NULL
+            )'
+        );
+        $legacyPdo->exec('CREATE INDEX idx_blog_rate_limits_bucket_hit ON blog_rate_limits (bucket, hit_at)');
+        $legacyPdo->exec("INSERT INTO blog_rate_limits (bucket, hit_at) VALUES ('challenge:127.0.0.1', 1700000000000)");
+        unset($legacyPdo);
+
+        $migratedPdo = BlogDatabase::open($dbPath);
+        $columns = array_column($migratedPdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
+        self::assertSame(['bucket', 'ts_ms'], $columns);
+
+        $limiter = new RateLimiter($migratedPdo);
+        self::assertTrue($limiter->hit('challenge:127.0.0.1', 60_000, 10));
+        unset($migratedPdo);
+        @unlink($dbPath);
+        @unlink($dbPath . '-wal');
+        @unlink($dbPath . '-shm');
     }
 }
