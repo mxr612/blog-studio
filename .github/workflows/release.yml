@@ -213,6 +213,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify.outputs.tag }}
+          HAS_MAC_SIGNING: ${{ secrets.CSC_LINK != '' && '1' || '' }}
         run: |
           set -euo pipefail
           cd release-assets
@@ -224,8 +225,19 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
+          NOTES_ARGS=(--generate-notes)
+          if [ -z "${HAS_MAC_SIGNING:-}" ]; then
+            RELEASE_NOTES=$(cat <<'NOTES'
+          > **macOS note (unsigned build):** This release is ad-hoc signed without Apple Notarization. If macOS Gatekeeper blocks the browser-downloaded app, drag **Blog Studio.app** to `/Applications` and run:
+          > ```bash
+          > xattr -cr "/Applications/Blog Studio.app"
+          > ```
+          NOTES
+            )
+            NOTES_ARGS+=(--notes "$RELEASE_NOTES")
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "${ASSETS[@]}"
           else
-            gh release create "$TAG" --title "Blog Studio $TAG" --generate-notes $PRERELEASE_FLAG "${ASSETS[@]}"
+            gh release create "$TAG" --title "Blog Studio $TAG" "${NOTES_ARGS[@]}" $PRERELEASE_FLAG "${ASSETS[@]}"
           fi
