@@ -1,4 +1,4 @@
-# `blog-studio/php-sdk`
+# `mxr612/blog-php-sdk`
 
 Zero-Node standalone PHP SDK implementing **Blog Studio Protocol v2** (`>= PHP 8.2`, `pdo_sqlite`, `dom`, `mbstring`, `json`).
 

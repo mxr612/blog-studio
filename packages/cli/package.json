@@ -1,0 +1,77 @@
+{
+  "name": "@mxr612/blog-cli",
+  "version": "1.2.0",
+  "description": "Zero-dependency CLI, Studio Bridge client, and AI Agent Skill (SKILL.md) for Blog Studio Protocol v2",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/mxr612/blog-studio#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mxr612/blog-studio.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/mxr612/blog-studio/issues"
+  },
+  "keywords": [
+    "blog",
+    "cli",
+    "agent-skill",
+    "mcp",
+    "bibtex",
+    "blog-studio"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "blog-studio": "./bin/blog-studio.mjs"
+  },
+  "exports": {
+    ".": "./core/index.mjs",
+    "./brand": {
+      "types": "./core/brand.d.mts",
+      "default": "./core/brand.mjs"
+    },
+    "./cli": "./core/cli.mjs",
+    "./client": "./core/client.mjs",
+    "./config": "./core/config.mjs",
+    "./bridge": "./core/bridge.mjs",
+    "./bibtex": {
+      "types": "./core/bibtex.d.mts",
+      "default": "./core/bibtex.mjs"
+    },
+    "./draft-compare": {
+      "types": "./core/draft-compare.d.mts",
+      "default": "./core/draft-compare.mjs"
+    },
+    "./edit-history": "./core/edit-history.mjs",
+    "./frontmatter": "./core/frontmatter.mjs",
+    "./install": {
+      "types": "./core/install.d.mts",
+      "default": "./core/install.mjs"
+    },
+    "./site-utils": {
+      "types": "./core/site-utils.d.mts",
+      "default": "./core/site-utils.mjs"
+    },
+    "./version": {
+      "types": "./core/version.d.mts",
+      "default": "./core/version.mjs"
+    },
+    "./version.json": "./core/version.json",
+    "./SKILL.md": "./skill/SKILL.md",
+    "./package.json": "./package.json"
+  },
+  "main": "./core/index.mjs",
+  "files": [
+    "bin",
+    "core",
+    "skill",
+    "README.md",
+    "LICENSE"
+  ]
+}

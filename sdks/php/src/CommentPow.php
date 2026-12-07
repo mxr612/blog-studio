@@ -7,7 +7,7 @@ namespace BlogStudio\Blog;
 use PDO;
 
 /**
- * SHA-256 Proof-of-Work challenge & verification matching @blog-studio/server.
+ * SHA-256 Proof-of-Work challenge & verification matching @mxr612/blog-sdk/server.
  */
 final class CommentPow
 {

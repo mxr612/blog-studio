@@ -20,13 +20,13 @@ import {
   protocol,
   shell,
 } from "electron";
-import { APP_ID, COPYRIGHT, PRODUCT_NAME } from "../core/brand.mjs";
-import { createStudioBridge } from "../core/bridge.mjs";
-import { createEditHistoryStore } from "../core/edit-history.mjs";
+import { APP_ID, COPYRIGHT, PRODUCT_NAME } from "@mxr612/blog-cli/brand";
+import { createStudioBridge } from "@mxr612/blog-cli/bridge";
+import { createEditHistoryStore } from "@mxr612/blog-cli/edit-history";
 import {
   normalizeBodyForCompare,
   stagedDraftMatchesLive,
-} from "../core/draft-compare.mjs";
+} from "@mxr612/blog-cli/draft-compare";
 import {
   ApiError,
   buildCreatePayload,
@@ -34,7 +34,7 @@ import {
   createPostsClient,
   probeSite,
   verifyAdminConnection,
-} from "../core/client.mjs";
+} from "@mxr612/blog-cli/client";
 import {
   accountWorkspaceKey,
   assertUniqueAlias,
@@ -59,7 +59,7 @@ import {
   upsertSiteConfig,
   writeConfig,
   writeStudioPreferences,
-} from "../core/config.mjs";
+} from "@mxr612/blog-cli/config";
 import {
   detectImageMime,
   extractPostFromMarkdown,
@@ -69,14 +69,14 @@ import {
   postTitleSlug,
   publicPostPath,
   translationStatusOf,
-} from "../core/frontmatter.mjs";
+} from "@mxr612/blog-cli/frontmatter";
 import {
   clearPostBibPool,
   migratePostBibPool,
   readPostBibPool,
   writePostBibPool,
 } from "./bib-cache.mjs";
-import { sidecarBibPathForMarkdown } from "../core/bibtex.mjs";
+import { sidecarBibPathForMarkdown } from "@mxr612/blog-cli/bibtex";
 import {
   clearPostZoteroBinding,
   exportZoteroCollectionBib,
@@ -87,11 +87,12 @@ import {
   setPostZoteroBinding,
 } from "./zotero.mjs";
 import {
+  defaultAssetsRoot,
   getInstallStatus,
   installCliBinary,
   installSkill,
   syncLocalBundleInstall,
-} from "../core/install.mjs";
+} from "@mxr612/blog-cli/install";
 import {
   cleanupUploadedLocalAssets,
   hasExistingLocalImages,
@@ -119,8 +120,8 @@ const APP_DISPLAY_NAME = PRODUCT_NAME;
 const STUDIO_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = app.isPackaged
   ? os.homedir()
-  : path.resolve(STUDIO_ROOT, "..");
-const ASSETS_ROOT = app.isPackaged ? process.resourcesPath : STUDIO_ROOT;
+  : path.resolve(STUDIO_ROOT, "../..");
+const ASSETS_ROOT = app.isPackaged ? process.resourcesPath : defaultAssetsRoot();
 
 app.setName(APP_DISPLAY_NAME);
 if (process.platform === "win32") {

@@ -16,7 +16,7 @@ import {
   publicPostPath,
   rewriteMarkdownImages,
   translationStatusOf,
-} from "../core/frontmatter.mjs";
+} from "@mxr612/blog-cli/frontmatter";
 
 describe("ID, slug, date, and translation helpers", () => {
   it("encodes and decodes 24-hex ObjectIds consistently", () => {

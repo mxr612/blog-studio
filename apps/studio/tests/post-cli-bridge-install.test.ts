@@ -13,18 +13,18 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildCliBundleFromFiles } from "@blog-studio/server";
+import { buildCliBundleFromFiles } from "@mxr612/blog-sdk/server";
 import {
   callStudioBridge,
   createStudioBridge,
   readBridgeInfo,
-} from "../core/bridge.mjs";
+} from "@mxr612/blog-cli/bridge";
 import {
   CLI_NAME,
   MANAGED_INSTALL_DIR_NAME,
   SKILL_NAME,
-} from "../core/brand.mjs";
-import { resolveSiteRef } from "../core/site-utils.mjs";
+} from "@mxr612/blog-cli/brand";
+import { resolveSiteRef } from "@mxr612/blog-cli/site-utils";
 import {
   defaultAssetsRoot,
   detectDefaultSkillDirs,
@@ -36,7 +36,7 @@ import {
   resolveBundledAssets,
   SKILL_META_FILENAME,
   syncLocalBundleInstall,
-} from "../core/install.mjs";
+} from "@mxr612/blog-cli/install";
 
 const tempDirs: string[] = [];
 
@@ -259,10 +259,10 @@ describe("Local Studio Bridge", () => {
 });
 
 describe("Studio CLI & Skill installer", () => {
-  it("resolves bundled assets from apps/studio/ root", async () => {
+  it("resolves bundled assets from packages/cli/ root", async () => {
     const root = defaultAssetsRoot();
     const assets = resolveBundledAssets(root);
-    expect(assets.assetsRoot).toBe(path.resolve("apps/studio"));
+    expect(assets.assetsRoot).toBe(path.resolve("packages/cli"));
     expect((await stat(assets.binEntry)).isFile()).toBe(true);
     expect((await stat(assets.skillFile)).isFile()).toBe(true);
     expect((await stat(path.join(assets.coreDir, "cli.mjs"))).isFile()).toBe(

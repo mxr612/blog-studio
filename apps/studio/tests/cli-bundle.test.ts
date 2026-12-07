@@ -11,14 +11,14 @@ import {
   MemoryBlogStore,
   parseFeatureFlag,
   resolveSiteFeatures,
-} from "@blog-studio/server";
+} from "@mxr612/blog-sdk/server";
 import {
   CLI_NAME,
   INSTALL_DIR_ENV,
   MANAGED_INSTALL_DIR_NAME,
   PRODUCT_NAME,
   SKILL_META_FILENAME,
-} from "../core/brand.mjs";
+} from "@mxr612/blog-cli/brand";
 import {
   compareSemver,
   computeAggregateBundleSha256,
@@ -33,7 +33,7 @@ import {
   sha256Hex,
   validateBundleRelativePath,
   verifyBundlePayload,
-} from "../core/version.mjs";
+} from "@mxr612/blog-cli/version";
 
 const tempDirs: string[] = [];
 
@@ -50,7 +50,7 @@ afterEach(async () => {
 });
 
 async function readLocalStudioBundleFiles(
-  studioRoot = path.resolve("apps/studio"),
+  studioRoot = path.resolve("packages/cli"),
 ): Promise<Array<{ path: string; content: Buffer }>> {
   const out: Array<{ path: string; content: Buffer }> = [];
   async function walk(dirName: string) {
@@ -120,14 +120,21 @@ function buildSampleBundle() {
 }
 
 describe("CLI version metadata & integrity helpers", () => {
-  it("keeps apps/studio/package.json version synchronized with apps/studio/core/version.json", async () => {
-    const studioPkg = JSON.parse(
-      await readFile(path.resolve("apps/studio/package.json"), "utf8"),
-    ) as { version: string };
+  it("keeps workspace package versions synchronized with packages/cli/core/version.json", async () => {
     const versionJson = JSON.parse(
-      await readFile(path.resolve("apps/studio/core/version.json"), "utf8"),
+      await readFile(path.resolve("packages/cli/core/version.json"), "utf8"),
     ) as { version: string };
-    expect(studioPkg.version).toBe(versionJson.version);
+    for (const pkgPath of [
+      "apps/studio/package.json",
+      "packages/cli/package.json",
+      "packages/sdk/package.json",
+      "packages/vue/package.json",
+    ]) {
+      const pkg = JSON.parse(await readFile(path.resolve(pkgPath), "utf8")) as {
+        version: string;
+      };
+      expect(pkg.version).toBe(versionJson.version);
+    }
     expect(CLI_VERSION_META.version).toBe(versionJson.version);
     expect(FALLBACK_VERSION_INFO.version).toBe(versionJson.version);
     expect(parseSemver(versionJson.version)).not.toBeNull();
@@ -223,7 +230,7 @@ describe("CLI version metadata & integrity helpers", () => {
       capabilities: ["a"],
     });
 
-    const repoStudio = path.resolve("apps/studio");
+    const repoStudio = path.resolve("packages/cli");
     expect(readBundleVersionInfoSync(repoStudio).version).toBe(
       CLI_VERSION_META.version,
     );
@@ -260,7 +267,7 @@ describe("CLI version metadata & integrity helpers", () => {
     ).toBe(customManaged);
 
     expect(
-      detectInstallMode(path.resolve("apps/studio"), { homeDir: home }),
+      detectInstallMode(path.resolve("packages/cli"), { homeDir: home }),
     ).toBe("repo");
     expect(
       detectInstallMode(`/Applications/${PRODUCT_NAME}.app/Contents/Resources`, {
@@ -319,7 +326,7 @@ describe("CLI version metadata & integrity helpers", () => {
     const bundle = await bundleRes.json();
     const verified = verifyBundlePayload(bundle);
     const localSummary = await computeLocalBundleSummary(
-      path.resolve("apps/studio"),
+      path.resolve("packages/cli"),
     );
 
     expect(manifest.version).toBe(CLI_VERSION_META.version);

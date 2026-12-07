@@ -1,8 +1,8 @@
 import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CONFIG_DIR_NAME } from "../core/brand.mjs";
-import { dedupeBibtexEntries, splitBibtexEntries } from "../core/bibtex.mjs";
+import { CONFIG_DIR_NAME } from "@mxr612/blog-cli/brand";
+import { dedupeBibtexEntries, splitBibtexEntries } from "@mxr612/blog-cli/bibtex";
 
 export { dedupeBibtexEntries, splitBibtexEntries };
 

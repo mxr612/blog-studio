@@ -19,7 +19,7 @@ vi.mock("mermaid", () => ({
 }));
 
 const { getMermaidThemeConfig: getSiteThemeConfig, renderMermaidBlocks } =
-  await import("@blog-studio/vue");
+  await import("@mxr612/blog-vue");
 const {
   decodeMermaidSource,
   encodeMermaidSource,

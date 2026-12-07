@@ -134,7 +134,7 @@ import {
   type PublicBlogClient,
   type PublicComment,
   type SubmitCommentResult,
-} from "@blog-studio/protocol";
+} from "@mxr612/blog-sdk";
 import { useBlogComments } from "../composables/useBlogComments.js";
 import BlogLocalDateTime from "./BlogLocalDateTime.vue";
 

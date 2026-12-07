@@ -8,7 +8,7 @@ import {
   pruneBibtexForMarkdown,
   sidecarBibPathForMarkdown,
   stripBibtexFields,
-} from "../core/bibtex.mjs";
+} from "@mxr612/blog-cli/bibtex";
 import {
   clearPostBibPool,
   migratePostBibPool,

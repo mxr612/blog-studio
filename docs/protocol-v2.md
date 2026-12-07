@@ -1,6 +1,6 @@
 # Blog Studio Protocol v2 Specification
 
-This specification defines the wire contract implemented by `apps/studio`, `@blog-studio/protocol`, `@blog-studio/server`, and `blog-studio/php-sdk`.
+This specification defines the wire contract implemented by `apps/studio`, `@mxr612/blog-cli`, `@mxr612/blog-sdk`, `@mxr612/blog-sdk/server`, and `mxr612/blog-php-sdk`.
 
 ## 1. Versioning & Compatibility Headers
 

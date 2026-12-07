@@ -12,7 +12,7 @@ import {
   extractAdminSessionCookie,
   probeSite,
   verifyAdminConnection,
-} from "../core/client.mjs";
+} from "@mxr612/blog-cli/client";
 import {
   accountWorkspaceKey,
   assertUniqueAlias,
@@ -45,9 +45,9 @@ import {
   upsertSiteConfig,
   writeConfig,
   writeStudioPreferences,
-} from "../core/config.mjs";
-import { encodePostId, MAX_IMAGE_BYTES } from "../core/frontmatter.mjs";
-import type { StoredCliConfig } from "../core/site-utils.mjs";
+} from "@mxr612/blog-cli/config";
+import { encodePostId, MAX_IMAGE_BYTES } from "@mxr612/blog-cli/frontmatter";
+import type { StoredCliConfig } from "@mxr612/blog-cli/site-utils";
 
 const tempDirs: string[] = [];
 

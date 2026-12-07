@@ -2,15 +2,15 @@
 
 Open-source monorepo extracting a local-first **Desktop Studio + CLI + AI Agent Skill** and full-stack **Protocol v2 SDKs** for TypeScript/Vue/Nuxt and zero-Node PHP websites.
 
-> **Placeholder Brand Notice**: This repository uses `Blog Studio` (`@blog-studio/*`, `blog-studio/php-sdk`, `BlogStudio\Blog`) as a neutral placeholder identity while preserving backward compatibility with legacy `X-Mxr612-*` headers and `NUXT_ADMIN_*` environment variables. See [`docs/rebranding-checklist.md`](./docs/rebranding-checklist.md) when adopting a final public brand name.
+> **Package Distribution**: Published under the `@mxr612/*` npm scope (`@mxr612/blog-sdk`, `@mxr612/blog-vue`, `@mxr612/blog-cli`) and Composer (`mxr612/blog-php-sdk`), while keeping `Blog Studio` / `BlogStudio\Blog` branding and backward compatibility with legacy `X-Mxr612-*` headers and `NUXT_ADMIN_*` environment variables. See [`docs/rebranding-checklist.md`](./docs/rebranding-checklist.md) for customizing brand strings.
 
 ## Architecture
 
 ```text
 +---------------------------------------------------------------+
-|  apps/studio                                                  |
+|  apps/studio (Desktop)  +  packages/cli (@mxr612/blog-cli)    |
 |  Electron + Vue 3 + Milkdown Crepe Desktop App                |
-|  + CLI (`blog-studio`) + Agent Skill (`SKILL.md`)             |
+|  + zero-dependency CLI (`blog-studio`) + Agent Skill (`SKILL.md`) |
 +-------------------------------+-------------------------------+
                                 |
                     Blog Studio Protocol v2
@@ -21,25 +21,23 @@ Open-source monorepo extracting a local-first **Desktop Studio + CLI + AI Agent 
         v                                               v
 +-------------------------------+       +-------------------------------+
 |  JS / TS / Vue / Nuxt Stack   |       |  Zero-Node PHP Stack          |
-|  - @blog-studio/protocol      |       |  - blog-studio/php-sdk        |
-|  - @blog-studio/server        |       |    (BlogApiRouter, BlogStore, |
-|    (SqliteBlogStore / Memory) |       |     Markdown + BibTeX + PoW,  |
-|  - @blog-studio/vue           |       |     BlogViewHelper + JS)      |
-|  - @blog-studio/nuxt          |       +-------------------------------+
-+-------------------------------+
+|  - @mxr612/blog-sdk           |       |  - mxr612/blog-php-sdk        |
+|    (., ./protocol, ./server,  |       |    (BlogApiRouter, BlogStore, |
+|     ./nuxt)                   |       |     Markdown + BibTeX + PoW,  |
+|  - @mxr612/blog-vue           |       |     BlogViewHelper + JS)      |
++-------------------------------+       +-------------------------------+
 ```
 
 ## Workspace Layout
 
 | Package / App | Path | Purpose |
 | --- | --- | --- |
-| Studio App & CLI | [`apps/studio`](./apps/studio/package.json) | Electron writing studio, CLI (`bin/blog-studio.mjs`), loopback bridge, bundled `skill/SKILL.md` |
-| Protocol Client | [`packages/protocol`](./packages/protocol/package.json) | Shared Protocol v2 types, Base58 ObjectId codec, SHA-256 PoW solver, typed public client |
-| Server SDK | [`packages/server`](./packages/server/package.json) | Framework-agnostic Web Standard + Node HTTP router, `SqliteBlogStore` (`node:sqlite`), `MemoryBlogStore`, Markdown/BibTeX/KaTeX/sanitize, OpenAI-compatible AI enrichment, RSS |
-| Vue 3 UI SDK | [`packages/vue`](./packages/vue/package.json) | Composables + `BlogArticleContent`, `BlogCommentSection` (with PoW solver), `BlogImageLightbox`, `BlogLocalDateTime`, Mermaid & prose CSS |
-| Nuxt Adapter | [`packages/nuxt`](./packages/nuxt/package.json) | H3 event handler adapter + Nuxt config helpers |
-| PHP SDK | [`sdks/php`](./sdks/php/composer.json) | Standalone PHP 8.2+ router, SQLite store, pure-PHP GFM/Math/Mermaid/BibTeX engine, PoW comments, friend links CRUD, view helpers & vanilla JS enhancement |
-| Cross-Stack Suite | [`tests/conformance.test.ts`](./tests/conformance.test.ts) | Live interoperability tests driving Studio CLI client + public SDK against Node SQLite and live `php -S` backends |
+| Desktop Studio App | [`apps/studio`](./apps/studio/package.json) | Electron + Vue 3 + Milkdown writing studio |
+| CLI & Agent Skill | [`packages/cli`](./packages/cli/package.json) | Zero-dependency `@mxr612/blog-cli` (`bin/blog-studio.mjs`, `core/*`, loopback bridge, `skill/SKILL.md`) |
+| Full-Stack SDK | [`packages/sdk`](./packages/sdk/package.json) | `@mxr612/blog-sdk`: `.`/`./protocol` (Protocol v2 types, ObjectId codec, SHA-256 PoW, public client), `./server` (`SqliteBlogStore` / `MemoryBlogStore`, Markdown/BibTeX/KaTeX, AI, RSS), `./nuxt` (H3 adapter) |
+| Vue 3 UI SDK | [`packages/vue`](./packages/vue/package.json) | `@mxr612/blog-vue`: composables + `BlogArticleContent`, `BlogCommentSection`, `BlogImageLightbox`, `BlogLocalDateTime`, Mermaid & prose CSS |
+| PHP SDK | [`sdks/php`](./sdks/php/composer.json) | `mxr612/blog-php-sdk`: standalone PHP 8.2+ router, SQLite store, pure-PHP GFM/Math/Mermaid/BibTeX engine, PoW comments, friend links CRUD, view helpers & vanilla JS enhancement |
+| Cross-Stack Suite | [`tests/conformance.test.ts`](./tests/conformance.test.ts) | Live interoperability tests driving `@mxr612/blog-cli` + `@mxr612/blog-sdk` against Node SQLite and live `php -S` backends |
 
 ## Quickstart
 
@@ -64,7 +62,9 @@ pnpm studio:start
 ### Install CLI & Agent Skill Locally
 
 ```bash
-pnpm --filter @blog-studio/studio setup
+pnpm --filter @mxr612/blog-studio setup
+# or directly via npx / global npm install:
+npx -p @mxr612/blog-cli blog-studio skill install
 ```
 
 ### Documentation

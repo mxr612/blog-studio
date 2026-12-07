@@ -192,7 +192,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { normalizeSiteAlias } from "../../core/site-utils.mjs";
+import { normalizeSiteAlias } from "@mxr612/blog-cli/site-utils";
 import type { StudioConfigView } from "../types/studio";
 
 let formSeq = 0;

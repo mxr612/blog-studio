@@ -1,5 +1,5 @@
 {
-  "name": "blog-studio/php-sdk",
+  "name": "mxr612/blog-php-sdk",
   "description": "Zero-Node standalone PHP SDK (REST router, SQLite store, Markdown/BibTeX renderer, PoW anti-spam, AI enrichment, and view helpers) for Blog Studio Protocol v2.",
   "type": "library",
   "license": "MIT",

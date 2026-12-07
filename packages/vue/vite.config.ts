@@ -29,7 +29,7 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: true,
     rollupOptions: {
-      external: ["vue", "mermaid", "@blog-studio/protocol"],
+      external: ["vue", "mermaid", "@mxr612/blog-sdk", "@mxr612/blog-sdk/protocol"],
     },
   },
 });

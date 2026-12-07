@@ -267,7 +267,7 @@ import {
   normalizeSiteAlias,
   siteDisplayName,
   siteHostLabel,
-} from "../../core/site-utils.mjs";
+} from "@mxr612/blog-cli/site-utils";
 import type {
   InstallStatusView,
   StudioConfigView,

@@ -6,7 +6,7 @@ import {
   createPublicBlogClient,
   sha256Hex,
   type PublicComment,
-} from "@blog-studio/protocol";
+} from "@mxr612/blog-sdk";
 import {
   BlogArticleContent,
   BlogCommentSection,
@@ -18,7 +18,7 @@ import {
   ZH_COMMENT_LABELS,
 } from "../src/index.js";
 
-describe("@blog-studio/vue", () => {
+describe("@mxr612/blog-vue", () => {
   it("renders BlogLocalDateTime with ISO datetime attribute", () => {
     const wrapper = mount(BlogLocalDateTime, {
       props: { value: "2026-12-05T14:30:00.000Z", locale: "en-US" },

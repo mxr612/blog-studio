@@ -1,36 +1,35 @@
 {
-  "name": "@blog-studio/studio",
+  "name": "@mxr612/blog-studio",
   "private": true,
   "version": "1.2.0",
-  "description": "Local-first desktop writing studio, CLI, and AI Agent Skill for Blog Studio Protocol v2",
+  "description": "Local-first desktop writing studio for Blog Studio Protocol v2",
   "author": "mxr612 & contributors",
   "homepage": "https://github.com/mxr612/blog-studio",
   "license": "MIT",
   "type": "module",
   "main": "electron/main.mjs",
-  "bin": {
-    "blog-studio": "./bin/blog-studio.mjs"
-  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "vite build",
     "start": "vite build && electron .",
     "typecheck": "vue-tsc --noEmit",
-    "setup": "node bin/blog-studio.mjs cli install && node bin/blog-studio.mjs skill install",
+    "setup": "node ../../packages/cli/bin/blog-studio.mjs cli install && node ../../packages/cli/bin/blog-studio.mjs skill install",
     "icons": "python3 scripts/generate-icons.py",
     "pack": "vite build && electron-builder --dir -c.mac.identity=null",
     "dist:mac": "vite build && electron-builder --mac dmg zip",
     "dist:win": "vite build && electron-builder --win nsis portable",
     "dist:linux": "vite build && electron-builder --linux AppImage deb"
   },
+  "dependencies": {
+    "@mxr612/blog-cli": "workspace:*"
+  },
   "devDependencies": {
-    "@blog-studio/protocol": "workspace:*",
-    "@blog-studio/server": "workspace:*",
-    "@blog-studio/vue": "workspace:*",
     "@citation-js/core": "^0.9.0",
     "@citation-js/plugin-bibtex": "^0.9.0",
     "@milkdown/crepe": "^7.23.1",
     "@milkdown/kit": "7.23.1",
+    "@mxr612/blog-sdk": "workspace:*",
+    "@mxr612/blog-vue": "workspace:*",
     "@types/node": "^22.15.0",
     "@vitejs/plugin-vue": "^6.1.1",
     "citeproc": "^2.4.63",
@@ -56,22 +55,19 @@
     "files": [
       "dist/renderer/**/*",
       "electron/**/*",
-      "core/**/*",
-      "bin/**/*",
-      "skill/**/*",
       "package.json"
     ],
     "extraResources": [
       {
-        "from": "bin",
+        "from": "../../packages/cli/bin",
         "to": "bin"
       },
       {
-        "from": "core",
+        "from": "../../packages/cli/core",
         "to": "core"
       },
       {
-        "from": "skill",
+        "from": "../../packages/cli/skill",
         "to": "skill"
       }
     ],

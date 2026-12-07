@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CONFIG_DIR_NAME } from "../core/brand.mjs";
+import { CONFIG_DIR_NAME } from "@mxr612/blog-cli/brand";
 
 /**
  * Default directory for per-post local-only candidate bibliography pools.

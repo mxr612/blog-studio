@@ -1,0 +1,618 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  CITATION_STYLES,
+  draftMatchesPublished,
+  normalizeBodyForCompare,
+  parseDateTime,
+  POST_STATUSES,
+  postTitleSlug,
+  type BlogPost,
+  type CitationStyle,
+  type Locale,
+  type PostDraftRevision,
+  type PostStatus,
+  type PostTranslation,
+  type PublicBlogPost,
+} from "../protocol/index.js";
+
+export { draftMatchesPublished, normalizeBodyForCompare };
+
+export class ApiHttpError extends Error {
+  statusCode: number;
+  statusMessage: string;
+  data?: Record<string, unknown>;
+
+  constructor(
+    statusCode: number,
+    statusMessage: string,
+    data?: Record<string, unknown>,
+  ) {
+    super(statusMessage);
+    this.name = "ApiHttpError";
+    this.statusCode = statusCode;
+    this.statusMessage = statusMessage;
+    this.data = data;
+  }
+}
+
+export function isLivePostStatus(status: PostStatus | string): boolean {
+  return status === "published" || status === "hidden";
+}
+
+export function toPublicPost(post: BlogPost): PublicBlogPost {
+  const {
+    translations: _t,
+    bibliography: _b,
+    draft: _d,
+    termIds: _terms,
+    sourceId: _sid,
+    typechoType: _tt,
+    ...rest
+  } = post;
+  return rest;
+}
+
+export function localizePost(post: BlogPost, locale?: string): BlogPost {
+  if (locale !== "zh" && locale !== "en") return post;
+  const translation = post.translations?.[locale];
+  if (!translation || translation.status !== "ready") return post;
+  return {
+    ...post,
+    title: translation.title,
+    summary: translation.summary,
+    body: translation.body,
+  };
+}
+
+export function normalizeTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const tag = item.trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+  }
+  return out;
+}
+
+function proseOnly(value: string): string {
+  return value
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]*`/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[`*_>#(){}|~!-]/g, " ");
+}
+
+export function detectLocale(
+  title: string,
+  summary: string,
+  body: string,
+): Locale {
+  const value = proseOnly(`${title}\n${summary}\n${body}`);
+  const chinese = (value.match(/[\u3400-\u9fff]/g) ?? []).length;
+  const latinWords = (value.match(/[A-Za-z]+/g) ?? []).length;
+  return chinese > latinWords ? "zh" : "en";
+}
+
+export function contentHash(
+  title: string,
+  summary: string,
+  body: string,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([title.trim(), summary.trim(), body]))
+    .digest("hex");
+}
+
+export function targetLocale(locale: Locale): Locale {
+  return locale === "zh" ? "en" : "zh";
+}
+
+export type TranslationMap = Partial<Record<Locale, PostTranslation>>;
+
+function cloneTranslations(existing: unknown): TranslationMap {
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+    return {};
+  }
+  const source = existing as Record<string, unknown>;
+  const out: TranslationMap = {};
+  for (const locale of ["zh", "en"] as const) {
+    const entry = source[locale];
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      out[locale] = { ...(entry as PostTranslation) };
+    }
+  }
+  return out;
+}
+
+function isStaleOrEmptyTarget(entry: PostTranslation | undefined): boolean {
+  if (!entry) return true;
+  if (entry.source === "author") return true;
+  return (
+    entry.status === "ready" && (!entry.title.trim() || !entry.body.trim())
+  );
+}
+
+export function prepareAuthorTranslations(input: {
+  existing?: unknown;
+  title: string;
+  summary: string;
+  body: string;
+  now: string;
+}): {
+  sourceLocale: Locale;
+  target: Locale;
+  sourceHash: string;
+  translations: TranslationMap;
+} {
+  const sourceLocale = detectLocale(input.title, input.summary, input.body);
+  const target = targetLocale(sourceLocale);
+  const sourceHash = contentHash(input.title, input.summary, input.body);
+  const existingMap = cloneTranslations(input.existing);
+  const sourceEntry: PostTranslation = {
+    title: input.title,
+    summary: input.summary,
+    body: input.body,
+    source: "author",
+    status: "ready",
+    contentHash: sourceHash,
+    updatedAt: input.now,
+  };
+  const opposite = existingMap[target];
+  const translations: TranslationMap = {
+    [sourceLocale]: sourceEntry,
+    ...(opposite && !isStaleOrEmptyTarget(opposite)
+      ? { [target]: opposite }
+      : {}),
+  };
+
+  return { sourceLocale, target, sourceHash, translations };
+}
+
+export function needsAutoTranslation(input: {
+  status: PostStatus | string;
+  title: string;
+  body: string;
+  sourceLocale: Locale;
+  sourceHash: string;
+  translations?: unknown;
+}): boolean {
+  if (!isLivePostStatus(input.status)) return false;
+  if (!input.title.trim() || !input.body.trim()) return false;
+
+  const target = targetLocale(input.sourceLocale);
+  const map = cloneTranslations(input.translations);
+  const entry = map[target];
+  if (!entry) return true;
+  if (entry.status !== "ready" || entry.source !== "ai") return true;
+  if (entry.contentHash !== input.sourceHash) return true;
+  if (!entry.title.trim() || !entry.body.trim()) return true;
+  return false;
+}
+
+export function applyBilingualSummaries(input: {
+  existing?: unknown;
+  title: string;
+  prevSummary: string;
+  body: string;
+  summaries: Record<Locale, string>;
+  now: string;
+}): {
+  sourceLocale: Locale;
+  sourceSummary: string;
+  sourceHash: string;
+  translations: TranslationMap;
+} {
+  const sourceLocale = detectLocale(input.title, input.prevSummary, input.body);
+  const target = targetLocale(sourceLocale);
+  const sourceSummary = input.summaries[sourceLocale];
+  const prevHash = contentHash(input.title, input.prevSummary, input.body);
+  const nextHash = contentHash(input.title, sourceSummary, input.body);
+  const existingMap = cloneTranslations(input.existing);
+
+  const sourceEntry: PostTranslation = {
+    title: input.title,
+    summary: sourceSummary,
+    body: input.body,
+    source: "author",
+    status: "ready",
+    contentHash: nextHash,
+    updatedAt: input.now,
+  };
+
+  const opposite = existingMap[target];
+  let nextTarget: PostTranslation | undefined;
+  if (opposite && !isStaleOrEmptyTarget(opposite)) {
+    nextTarget =
+      opposite.status === "ready" && opposite.source === "ai"
+        ? {
+            ...opposite,
+            summary: input.summaries[target],
+            contentHash:
+              opposite.contentHash === prevHash
+                ? nextHash
+                : opposite.contentHash,
+            updatedAt: input.now,
+          }
+        : {
+            ...opposite,
+            summary: input.summaries[target],
+            updatedAt: input.now,
+          };
+  }
+
+  const translations: TranslationMap = {
+    [sourceLocale]: sourceEntry,
+    ...(nextTarget ? { [target]: nextTarget } : {}),
+  };
+
+  return {
+    sourceLocale,
+    sourceSummary,
+    sourceHash: nextHash,
+    translations,
+  };
+}
+
+export function resolveUpdateSummary(input: {
+  rawSummary: unknown;
+  currentSummary: string;
+  contentChanged: boolean;
+}): {
+  effectiveSummary: string;
+  hasExplicitSummary: boolean;
+  regenerateSummary: boolean;
+} {
+  const trimmedRaw =
+    typeof input.rawSummary === "string" ? input.rawSummary.trim() : "";
+  const currentTrimmed = input.currentSummary.trim();
+  const hasExplicitSummary =
+    trimmedRaw.length > 0 && trimmedRaw !== currentTrimmed;
+  const effectiveSummary = trimmedRaw || currentTrimmed;
+  const regenerateSummary =
+    !hasExplicitSummary && (!effectiveSummary || input.contentChanged);
+  return { effectiveSummary, hasExplicitSummary, regenerateSummary };
+}
+
+export function needsAutoEnrichment(input: {
+  status: PostStatus | string;
+  title: string;
+  body: string;
+  summary: string;
+  sourceLocale: Locale;
+  sourceHash: string;
+  translations?: unknown;
+  regenerateSummary?: boolean;
+}): {
+  needsSummary: boolean;
+  needsTranslation: boolean;
+} {
+  if (
+    !isLivePostStatus(input.status) ||
+    !input.title.trim() ||
+    !input.body.trim()
+  ) {
+    return { needsSummary: false, needsTranslation: false };
+  }
+  const needsSummary =
+    Boolean(input.regenerateSummary) || !input.summary.trim();
+  const needsTranslation = needsAutoTranslation(input);
+  return { needsSummary, needsTranslation };
+}
+
+const DRAFT_SLUG_PATTERN =
+  /^draft-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isDraftSlug(slug: string | null | undefined): boolean {
+  return typeof slug === "string" && DRAFT_SLUG_PATTERN.test(slug.trim());
+}
+
+export function createDraftSlug(uuid: string = randomUUID()): string {
+  return `draft-${uuid}`;
+}
+
+export function createPublishedSlug(
+  title: string,
+  uuid: string = randomUUID(),
+): string {
+  return `${postTitleSlug(title)}-${uuid.slice(0, 8)}`;
+}
+
+export function resolvePostSlug(input: {
+  currentSlug?: string | null;
+  status: PostStatus | string;
+  title: string;
+  uuid?: string;
+}): string {
+  const current = input.currentSlug?.trim() || "";
+  const live = isLivePostStatus(input.status);
+  if (!current) {
+    return live
+      ? createPublishedSlug(input.title, input.uuid)
+      : createDraftSlug(input.uuid);
+  }
+  if (live && isDraftSlug(current)) {
+    return createPublishedSlug(input.title, input.uuid);
+  }
+  return current;
+}
+
+export function resolvePublishedAt(input: {
+  status: PostStatus;
+  publishedAt?: Date | null;
+  now: Date;
+}): Date | null {
+  if (!isLivePostStatus(input.status)) return null;
+  return input.publishedAt ?? input.now;
+}
+
+export function requestedPublishedAt(
+  rawBody: Record<string, unknown>,
+  parsed: Date | null,
+  current: Date | null,
+): Date | null {
+  return rawBody.publishedAt === undefined ? current : parsed;
+}
+
+export function publicContentChanged(
+  current: {
+    title: string;
+    body: string;
+    summary: string;
+    status: string;
+    tags: string[];
+    publishedAt: Date | string | null;
+    bibliography?: string | null;
+    citationStyle?: string | null;
+  },
+  next: {
+    title: string;
+    body: string;
+    summary: string;
+    status: string;
+    tags: string[];
+    publishedAt: Date | null;
+    bibliography?: string | null;
+    citationStyle?: string | null;
+  },
+): boolean {
+  const curPubMs = current.publishedAt
+    ? new Date(current.publishedAt).getTime()
+    : null;
+  const nextPubMs = next.publishedAt ? next.publishedAt.getTime() : null;
+  return (
+    current.title !== next.title ||
+    normalizeBodyForCompare(current.body) !==
+      normalizeBodyForCompare(next.body) ||
+    current.summary !== next.summary ||
+    current.status !== next.status ||
+    current.tags.join("\u0000") !== next.tags.join("\u0000") ||
+    curPubMs !== nextPubMs ||
+    normalizeBodyForCompare(current.bibliography ?? "") !==
+      normalizeBodyForCompare(next.bibliography ?? "") ||
+    (current.citationStyle || "apa") !== (next.citationStyle || "apa")
+  );
+}
+
+export function contentModifiedAt(post: {
+  contentUpdatedAt?: string | null;
+  updatedAt: string;
+}): string {
+  return post.contentUpdatedAt ?? post.updatedAt;
+}
+
+function isCitationStyle(value: string): value is CitationStyle {
+  return (CITATION_STYLES as readonly string[]).includes(value);
+}
+
+function normalizeIsoTimestamp(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = parseDateTime(trimmed);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+  return null;
+}
+
+export function normalizePostDraft(raw: unknown): PostDraftRevision | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const title = typeof record.title === "string" ? record.title.trim() : "";
+  const body = typeof record.body === "string" ? record.body : "";
+  const tags = normalizeTags(record.tags);
+  const publishedAt = normalizeIsoTimestamp(record.publishedAt);
+  const updatedAt =
+    normalizeIsoTimestamp(record.updatedAt) ?? new Date(0).toISOString();
+  const out: PostDraftRevision = {
+    title,
+    body,
+    tags,
+    publishedAt,
+    updatedAt,
+  };
+  if (typeof record.bibliography === "string") {
+    out.bibliography = record.bibliography;
+  }
+  if (typeof record.citationStyle === "string") {
+    const normalized = record.citationStyle.trim().toLowerCase();
+    if (isCitationStyle(normalized)) {
+      out.citationStyle = normalized;
+    }
+  }
+  return out;
+}
+
+export function validatePostInput(body: Record<string, unknown>): {
+  title: string;
+  body: string;
+  summary: string;
+  status: PostStatus;
+  tags: string[];
+  publishedAt: Date | null;
+  bibliography?: string | null;
+  citationStyle?: CitationStyle | null;
+} {
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const content = typeof body.body === "string" ? body.body : "";
+  const status = body.status as PostStatus;
+  if (!(POST_STATUSES as readonly string[]).includes(status)) {
+    throw new ApiHttpError(400, "invalid post status");
+  }
+  if (isLivePostStatus(status) && (!title || !content.trim())) {
+    throw new ApiHttpError(400, "title and body are required");
+  }
+  const tags = normalizeTags(body.tags);
+
+  let publishedAt: Date | null = null;
+  if (typeof body.publishedAt === "string" && body.publishedAt.trim()) {
+    const parsed = parseDateTime(body.publishedAt);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new ApiHttpError(400, "invalid published date");
+    }
+    publishedAt = parsed;
+  } else if (
+    "publishedAt" in body &&
+    body.publishedAt !== null &&
+    body.publishedAt !== "" &&
+    body.publishedAt !== undefined
+  ) {
+    throw new ApiHttpError(400, "invalid published date");
+  }
+
+  let bibliography: string | null | undefined;
+  if ("bibliography" in body && body.bibliography !== undefined) {
+    if (body.bibliography === null) {
+      bibliography = null;
+    } else if (typeof body.bibliography === "string") {
+      if (body.bibliography.length > 2_000_000) {
+        throw new ApiHttpError(400, "bibliography too large");
+      }
+      const normalized = body.bibliography.replace(/\r\n?/g, "\n");
+      bibliography = normalized.trim() ? normalized : null;
+    } else {
+      throw new ApiHttpError(400, "invalid bibliography");
+    }
+  }
+
+  let citationStyle: CitationStyle | null | undefined;
+  if ("citationStyle" in body && body.citationStyle !== undefined) {
+    if (body.citationStyle === null || body.citationStyle === "") {
+      citationStyle = null;
+    } else if (typeof body.citationStyle === "string") {
+      const normalized = body.citationStyle.trim().toLowerCase();
+      if (!normalized) {
+        citationStyle = null;
+      } else if (isCitationStyle(normalized)) {
+        citationStyle = normalized;
+      } else {
+        throw new ApiHttpError(400, "invalid citation style");
+      }
+    } else {
+      throw new ApiHttpError(400, "invalid citation style");
+    }
+  }
+
+  return {
+    title,
+    body: content,
+    summary: typeof body.summary === "string" ? body.summary.trim() : "",
+    status,
+    tags,
+    publishedAt,
+    bibliography,
+    citationStyle,
+  };
+}
+
+export function parsePostDraftInput(
+  body: Record<string, unknown>,
+  fallbackPublishedAt?: Date | string | null,
+): {
+  title: string;
+  body: string;
+  tags: string[];
+  publishedAt: Date | null;
+  bibliography?: string;
+  citationStyle?: CitationStyle | null;
+} {
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const content = typeof body.body === "string" ? body.body : "";
+  const tags = normalizeTags(body.tags);
+
+  let publishedAt: Date | null;
+  if (body.publishedAt === undefined) {
+    if (fallbackPublishedAt) {
+      const d =
+        fallbackPublishedAt instanceof Date
+          ? fallbackPublishedAt
+          : parseDateTime(fallbackPublishedAt);
+      publishedAt = Number.isNaN(d.getTime()) ? null : d;
+    } else {
+      publishedAt = null;
+    }
+  } else if (body.publishedAt === null || body.publishedAt === "") {
+    publishedAt = null;
+  } else if (typeof body.publishedAt === "string") {
+    const parsed = parseDateTime(body.publishedAt);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new ApiHttpError(400, "invalid published date");
+    }
+    publishedAt = parsed;
+  } else {
+    throw new ApiHttpError(400, "invalid published date");
+  }
+
+  const out: {
+    title: string;
+    body: string;
+    tags: string[];
+    publishedAt: Date | null;
+    bibliography?: string;
+    citationStyle?: CitationStyle | null;
+  } = {
+    title,
+    body: content,
+    tags,
+    publishedAt,
+  };
+
+  if ("bibliography" in body && body.bibliography !== undefined) {
+    if (body.bibliography === null) {
+      out.bibliography = "";
+    } else if (typeof body.bibliography === "string") {
+      if (body.bibliography.length > 2_000_000) {
+        throw new ApiHttpError(400, "bibliography too large");
+      }
+      out.bibliography = body.bibliography.replace(/\r\n?/g, "\n");
+    } else {
+      throw new ApiHttpError(400, "invalid bibliography");
+    }
+  }
+
+  if ("citationStyle" in body && body.citationStyle !== undefined) {
+    if (body.citationStyle === null || body.citationStyle === "") {
+      out.citationStyle = null;
+    } else if (typeof body.citationStyle === "string") {
+      const normalized = body.citationStyle.trim().toLowerCase();
+      if (!normalized) {
+        out.citationStyle = null;
+      } else if (isCitationStyle(normalized)) {
+        out.citationStyle = normalized;
+      } else {
+        throw new ApiHttpError(400, "invalid citation style");
+      }
+    } else {
+      throw new ApiHttpError(400, "invalid citation style");
+    }
+  }
+
+  return out;
+}

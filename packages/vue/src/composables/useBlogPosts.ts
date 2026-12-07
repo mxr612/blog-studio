@@ -3,7 +3,7 @@ import type {
   BlogPage,
   PublicBlogClient,
   PublicBlogPost,
-} from "@blog-studio/protocol";
+} from "@mxr612/blog-sdk";
 import { useBlogClient } from "./useBlogClient.js";
 
 export function useBlogPosts(

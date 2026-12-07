@@ -94,7 +94,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { siteDisplayName } from "../core/site-utils.mjs";
+import { siteDisplayName } from "@mxr612/blog-cli/site-utils";
 import AddSiteModal from "./components/AddSiteModal.vue";
 import CommentsView from "./components/CommentsView.vue";
 import LinksView from "./components/LinksView.vue";

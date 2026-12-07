@@ -924,11 +924,11 @@ import WorkspaceShell from "./WorkspaceShell.vue";
 import {
   isBlankDraft,
   normalizeBodyForCompare,
-} from "../../core/draft-compare.mjs";
+} from "@mxr612/blog-cli/draft-compare";
 import {
   mergeBibtexPools,
   pruneBibtexForMarkdown,
-} from "../../core/bibtex.mjs";
+} from "@mxr612/blog-cli/bibtex";
 import {
   normalizeCitationStyle,
   parseBibtexEntries,

@@ -2,7 +2,7 @@ import { inject, provide, type InjectionKey } from "vue";
 import {
   createPublicBlogClient,
   type PublicBlogClient,
-} from "@blog-studio/protocol";
+} from "@mxr612/blog-sdk";
 
 export const BLOG_CLIENT_KEY: InjectionKey<PublicBlogClient> =
   Symbol("blog-studio-client");

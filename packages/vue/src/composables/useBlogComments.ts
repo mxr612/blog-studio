@@ -10,7 +10,7 @@ import type {
   PublicComment,
   SubmitCommentInput,
   SubmitCommentResult,
-} from "@blog-studio/protocol";
+} from "@mxr612/blog-sdk";
 import { useBlogClient } from "./useBlogClient.js";
 
 export type CommentSubmitPhase = "idle" | "verifying" | "sending";

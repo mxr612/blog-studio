@@ -2,7 +2,7 @@ import { mkdtemp, rm, stat, writeFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_IMAGE_BYTES } from "../core/frontmatter.mjs";
+import { MAX_IMAGE_BYTES } from "@mxr612/blog-cli/frontmatter";
 import {
   cleanupUploadedLocalAssets,
   hasExistingLocalImages,

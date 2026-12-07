@@ -8,13 +8,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createPublicBlogClient,
   encodePostId,
-} from "@blog-studio/protocol";
+} from "@mxr612/blog-sdk";
 import {
   createBlogServer,
   createLocalFileUploadStore,
   SqliteBlogStore,
-} from "@blog-studio/server";
-import { createPostsClient } from "../apps/studio/core/client.mjs";
+} from "@mxr612/blog-sdk/server";
+import { createPostsClient } from "@mxr612/blog-cli/client";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
@@ -199,7 +199,7 @@ async function runConformanceSuite(baseUrl: string, token: string) {
 }
 
 describe("Cross-stack Protocol v2 conformance", () => {
-  it("interoperates end-to-end with @blog-studio/server + SqliteBlogStore", async () => {
+  it("interoperates end-to-end with @mxr612/blog-sdk/server + SqliteBlogStore", async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bs-conf-node-"));
     const dbPath = path.join(tmpDir, "blog.sqlite");
     const uploadDir = path.join(tmpDir, "uploads");

@@ -17,25 +17,25 @@ import {
   buildCliBundleFromFiles,
   DEFAULT_CLI_VERSION_META as CLI_VERSION_META,
   type CliBundlePayload,
-} from "@blog-studio/server";
+} from "@mxr612/blog-sdk/server";
 import {
   CLI_NAME,
   MANAGED_INSTALL_DIR_NAME,
   PRODUCT_NAME,
   SKILL_NAME,
-} from "../core/brand.mjs";
+} from "@mxr612/blog-cli/brand";
 import {
   parseCliArgs,
   runCli,
   splitEditorCommand,
-} from "../core/cli.mjs";
+} from "@mxr612/blog-cli/cli";
 import {
   formatPostMarkdown,
   type PostRecord,
-} from "../core/frontmatter.mjs";
+} from "@mxr612/blog-cli/frontmatter";
 
 async function getLocalCliBundle(): Promise<CliBundlePayload> {
-  const studioRoot = path.resolve("apps/studio");
+  const studioRoot = path.resolve("packages/cli");
   const files: Array<{ path: string; content: Buffer }> = [];
   async function walk(dirName: string) {
     const entries = await readdir(path.join(studioRoot, dirName), {

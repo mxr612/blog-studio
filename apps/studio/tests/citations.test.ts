@@ -6,7 +6,7 @@ import {
   parseBibtex,
   parseCitationCluster,
   renderMarkdownWithCitations,
-} from "@blog-studio/server";
+} from "@mxr612/blog-sdk/server";
 import {
   applyInlineCitationAutocomplete,
   formatStudioCitations,
@@ -50,7 +50,7 @@ const sampleBib = `
 describe("citation parsing & CSL rendering", () => {
   it("keeps server and Studio CSL data bundles identical", async () => {
     const serverBundle = await readFile(
-      path.resolve("packages/server/src/csl-data.json"),
+      path.resolve("packages/sdk/src/server/csl-data.json"),
       "utf8",
     );
     const studioBundle = await readFile(

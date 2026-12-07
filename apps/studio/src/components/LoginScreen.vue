@@ -66,7 +66,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { siteDisplayName, siteHostLabel } from "../../core/site-utils.mjs";
+import { siteDisplayName, siteHostLabel } from "@mxr612/blog-cli/site-utils";
 import type { StudioConfigView, StudioSiteEntry } from "../types/studio";
 import SiteAuthForm from "./SiteAuthForm.vue";
 

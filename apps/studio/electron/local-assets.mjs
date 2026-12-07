@@ -15,7 +15,7 @@ import {
   imageExtensionForMime,
   MAX_IMAGE_BYTES,
   rewriteMarkdownImages,
-} from "../core/frontmatter.mjs";
+} from "@mxr612/blog-cli/frontmatter";
 
 export const LOCAL_ASSETS_DIR = ".assets";
 

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { draftMatchesPublished } from "@blog-studio/server";
+import { draftMatchesPublished } from "@mxr612/blog-sdk/server";
 import {
   normalizeBodyForCompare,
   stagedDraftMatchesLive,
-} from "../core/draft-compare.mjs";
+} from "@mxr612/blog-cli/draft-compare";
 
 const live = {
   title: "道别是一件难事",

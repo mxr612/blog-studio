@@ -1,0 +1,92 @@
+{
+  "name": "@mxr612/blog-sdk",
+  "version": "1.2.0",
+  "description": "All-in-one TypeScript SDK for Blog Studio Protocol v2: isomorphic protocol client, Node/Web Standard server + SQLite adapter, Markdown/BibTeX renderer, and Nuxt/H3 integration",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/mxr612/blog-studio#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mxr612/blog-studio.git",
+    "directory": "packages/sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/mxr612/blog-studio/issues"
+  },
+  "keywords": [
+    "blog",
+    "markdown",
+    "bibtex",
+    "citations",
+    "katex",
+    "pow",
+    "nuxt",
+    "sqlite",
+    "blog-studio"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "import": "./dist/markdown.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    },
+    "./nuxt": {
+      "types": "./dist/nuxt.d.ts",
+      "import": "./dist/nuxt.js"
+    }
+  },
+  "main": "./dist/protocol.js",
+  "types": "./dist/protocol.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node -e \"import('node:fs').then(m=>m.rmSync('dist',{recursive:true,force:true}))\" && tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@citation-js/core": "^0.9.0",
+    "@citation-js/plugin-bibtex": "^0.9.0",
+    "bcryptjs": "^3.0.3",
+    "citeproc": "^2.4.63",
+    "katex": "^0.16.47",
+    "marked": "^18.0.12",
+    "sanitize-html": "^2.17.7"
+  },
+  "peerDependencies": {
+    "h3": "^1.8.0 || ^2.0.0",
+    "nuxt": "^3.12.0 || ^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "h3": {
+      "optional": true
+    },
+    "nuxt": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^3.0.0",
+    "@types/sanitize-html": "^2.16.1"
+  }
+}

@@ -15,7 +15,7 @@ import {
   createEditHistoryStore,
   mergeHistories,
   normalizeHistoryEntry,
-} from "../core/edit-history.mjs";
+} from "@mxr612/blog-cli/edit-history";
 
 const base = {
   title: "T",
