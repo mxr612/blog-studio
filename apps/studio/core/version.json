@@ -1,0 +1,19 @@
+{
+  "version": "1.2.0",
+  "protocolVersion": 2,
+  "minCliVersion": "1.0.0",
+  "capabilities": [
+    "posts.stagedDraft",
+    "posts.deferredSlug",
+    "posts.scheduledPublish",
+    "posts.autoEnrich",
+    "posts.hidden",
+    "comments.multiStatus",
+    "comments.spamRules",
+    "backups.s3",
+    "cli.manifest",
+    "cli.bundle",
+    "cli.multiSite",
+    "cli.siteFeatures"
+  ]
+}

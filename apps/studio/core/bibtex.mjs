@@ -1,0 +1,539 @@
+/**
+ * Pure BibTeX & Markdown citation scanning, tree-shaking, field sanitization,
+ * and sidecar `.bib` path utilities.
+ *
+ * Intentionally dependency-free and free of `node:*` imports so both Electron
+ * main/CLI and the Vite browser renderer can import it directly.
+ */
+
+const KEY_SEGMENT_RE =
+  /^(?<prefix>[\s\S]*?)(?<![A-Za-z0-9_])(?<suppress>-?)@(?<rawKey>[A-Za-z0-9_][A-Za-z0-9_:.#$%&+?<>~/-]*)(?<after>[\s\S]*)$/;
+
+export const DEFAULT_STRIPPED_BIB_FIELDS = new Set([
+  "file",
+  "abstract",
+  "annote",
+  "annotation",
+  "keywords",
+  "mendeley-tags",
+  "groups",
+  "local-url",
+  "pdf",
+  "timestamp",
+  "date-added",
+  "date-modified",
+]);
+
+/**
+ * Derive the sibling sidecar `.bib` file path for a local Markdown post file.
+ * @param {string} mdFilePath
+ * @returns {string}
+ */
+export function sidecarBibPathForMarkdown(mdFilePath) {
+  return /\.md$/i.test(mdFilePath)
+    ? mdFilePath.replace(/\.md$/i, ".bib")
+    : `${mdFilePath}.bib`;
+}
+
+/**
+ * Split a BibTeX string into raw `@type{...}` blocks cleanly.
+ * @param {string} bibtex
+ * @returns {{ declarations: string[], entries: Array<{ key: string, raw: string }> }}
+ */
+export function splitBibtexEntries(bibtex) {
+  const text = String(bibtex ?? "").replace(/\r\n?/g, "\n");
+  /** @type {string[]} */
+  const declarations = [];
+  /** @type {Array<{ key: string, raw: string }>} */
+  const entries = [];
+
+  let i = 0;
+  while (i < text.length) {
+    const atIdx = text.indexOf("@", i);
+    if (atIdx < 0) break;
+
+    const headerMatch = /^@([A-Za-z]+)\s*([{(])/.exec(text.slice(atIdx));
+    if (!headerMatch?.[1] || !headerMatch[2]) {
+      i = atIdx + 1;
+      continue;
+    }
+
+    const entryType = headerMatch[1].toLowerCase();
+    const openChar = headerMatch[2];
+    const closeChar = openChar === "{" ? "}" : ")";
+    const bodyStart = atIdx + headerMatch[0].length;
+
+    let pos = bodyStart;
+    let depth = 1;
+    let inTopQuote = false;
+
+    while (pos < text.length && depth > 0) {
+      const ch = text[pos];
+      if (ch === "\\" && pos + 1 < text.length) {
+        pos += 2;
+        continue;
+      }
+      if (depth === 1 && ch === '"') {
+        inTopQuote = !inTopQuote;
+        pos += 1;
+        continue;
+      }
+      if (!inTopQuote) {
+        if (ch === openChar || (openChar === "{" && ch === "{")) {
+          depth += 1;
+        } else if (ch === closeChar) {
+          depth -= 1;
+          if (depth === 0) {
+            pos += 1;
+            break;
+          }
+        }
+      }
+      pos += 1;
+    }
+
+    if (depth !== 0) {
+      i = atIdx + 1;
+      continue;
+    }
+
+    const raw = text.slice(atIdx, pos).trim();
+    i = pos;
+
+    if (entryType === "comment") continue;
+    if (entryType === "string" || entryType === "preamble") {
+      declarations.push(raw);
+      continue;
+    }
+
+    const keyMatch = /^[^,\s{}()]+/.exec(text.slice(bodyStart));
+    const key = keyMatch?.[0]?.trim() ?? "";
+    if (key) {
+      entries.push({ key, raw });
+    }
+  }
+
+  return { declarations, entries };
+}
+
+/**
+ * Merge and deduplicate BibTeX chunks by citation key, preserving order.
+ * Earlier chunks win when keys collide.
+ * @param {string[]} chunks
+ * @returns {string}
+ */
+export function dedupeBibtexEntries(chunks) {
+  /** @type {string[]} */
+  const declarations = [];
+  const seenDecl = new Set();
+  /** @type {string[]} */
+  const orderedEntries = [];
+  const seenKeys = new Set();
+
+  for (const chunk of chunks) {
+    if (!chunk || !chunk.trim()) continue;
+    const parsed = splitBibtexEntries(chunk);
+    for (const decl of parsed.declarations) {
+      if (!seenDecl.has(decl)) {
+        seenDecl.add(decl);
+        declarations.push(decl);
+      }
+    }
+    for (const entry of parsed.entries) {
+      if (!seenKeys.has(entry.key)) {
+        seenKeys.add(entry.key);
+        orderedEntries.push(entry.raw);
+      }
+    }
+  }
+
+  return [...declarations, ...orderedEntries].join("\n\n");
+}
+
+/**
+ * Merge nullable/optional BibTeX sources into a single deduplicated pool.
+ * Earlier non-empty sources take precedence for duplicate keys.
+ * @param {...(string | null | undefined)} chunks
+ * @returns {string}
+ */
+export function mergeBibtexPools(...chunks) {
+  const valid = chunks.filter(
+    (c) => typeof c === "string" && c.trim().length > 0,
+  );
+  if (valid.length === 0) return "";
+  return dedupeBibtexEntries(/** @type {string[]} */ (valid));
+}
+
+/**
+ * Parse cited keys out of a bracketed Pandoc citation cluster body.
+ * Matches `server/utils/citations.ts`'s `parseCitationCluster`.
+ * @param {string} raw
+ * @returns {string[] | null}
+ */
+function parseClusterKeys(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("^") || !trimmed.includes("@")) {
+    return null;
+  }
+
+  const segments = trimmed.split(";");
+  /** @type {string[]} */
+  const keys = [];
+
+  for (const seg of segments) {
+    const segment = seg.trim();
+    if (!segment) return null;
+    const match = KEY_SEGMENT_RE.exec(segment);
+    if (!match?.groups) return null;
+
+    const rawKey = match.groups.rawKey ?? "";
+    const rawAfter = match.groups.after ?? "";
+    const cleanKey = rawKey.replace(/[.,;:]+$/, "");
+    if (!cleanKey) return null;
+    const keyTail = rawKey.slice(cleanKey.length);
+    const afterText = `${keyTail}${rawAfter}`;
+
+    if (/(?<![A-Za-z0-9_])-?@[A-Za-z0-9_]/.test(afterText)) {
+      return null;
+    }
+    keys.push(cleanKey);
+  }
+
+  return keys.length > 0 ? keys : null;
+}
+
+/**
+ * Extract deduplicated citation keys cited in a Markdown document in order of
+ * first appearance, skipping code blocks, inline code, math, links, and images.
+ * @param {string} markdown
+ * @returns {string[]}
+ */
+export function extractCitedKeysFromMarkdown(markdown) {
+  if (typeof markdown !== "string" || !markdown.includes("@")) return [];
+  const normalized = markdown.replace(/\r\n?/g, "\n");
+  /** @type {string[]} */
+  const ordered = [];
+  const seen = new Set();
+
+  let i = 0;
+  let atLineStart = true;
+  /** @type {{ char: string, count: number } | null} */
+  let fence = null;
+  let inlineBackticks = 0;
+
+  while (i < normalized.length) {
+    if (atLineStart) {
+      const rest = normalized.slice(i);
+      const fenceMatch = /^ {0,3}(`{3,}|~{3,})([^\n]*)/.exec(rest);
+      if (fenceMatch?.[1]) {
+        const marker = fenceMatch[1];
+        const char = marker[0] ?? "`";
+        const count = marker.length;
+        const tail = (fenceMatch[2] ?? "").trim();
+        if (!fence) {
+          if (!(char === "`" && tail.includes("`"))) {
+            fence = { char, count };
+          }
+        } else if (fence.char === char && count >= fence.count && tail === "") {
+          fence = null;
+        }
+        const nl = normalized.indexOf("\n", i);
+        if (nl < 0) break;
+        i = nl + 1;
+        atLineStart = true;
+        continue;
+      }
+
+      if (!fence && /^ {0,3}\[[^\]\n]+\]:/.test(rest)) {
+        const nl = normalized.indexOf("\n", i);
+        if (nl < 0) break;
+        i = nl + 1;
+        atLineStart = true;
+        continue;
+      }
+    }
+
+    const ch = normalized[i] ?? "";
+    if (fence) {
+      atLineStart = ch === "\n";
+      i += 1;
+      continue;
+    }
+
+    if (ch === "`") {
+      let count = 0;
+      while (normalized[i + count] === "`") count += 1;
+      if (inlineBackticks === 0) inlineBackticks = count;
+      else if (inlineBackticks === count) inlineBackticks = 0;
+      i += count;
+      atLineStart = false;
+      continue;
+    }
+
+    if (inlineBackticks > 0) {
+      if (ch === "\n" && normalized[i + 1] === "\n") {
+        inlineBackticks = 0;
+      }
+      atLineStart = ch === "\n";
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\\" && i + 1 < normalized.length) {
+      if (normalized[i + 1] === "[") {
+        const closeMath = normalized.indexOf("\\]", i + 2);
+        if (closeMath >= 0) {
+          atLineStart = false;
+          i = closeMath + 2;
+          continue;
+        }
+      }
+      atLineStart = false;
+      i += 2;
+      continue;
+    }
+
+    if (ch === "$") {
+      if (normalized[i + 1] === "$") {
+        const closeDisplay = normalized.indexOf("$$", i + 2);
+        if (closeDisplay >= 0) {
+          const slice = normalized.slice(i, closeDisplay + 2);
+          atLineStart = slice.endsWith("\n");
+          i = closeDisplay + 2;
+          continue;
+        }
+      } else {
+        const nl = normalized.indexOf("\n", i + 1);
+        const closeInline = normalized.indexOf("$", i + 1);
+        if (closeInline > i + 1 && (nl < 0 || closeInline < nl)) {
+          atLineStart = false;
+          i = closeInline + 1;
+          continue;
+        }
+      }
+    }
+
+    if (ch === "!" && normalized[i + 1] === "[") {
+      atLineStart = false;
+      i += 2;
+      continue;
+    }
+
+    if (ch === "[") {
+      let close = i + 1;
+      let validEnd = -1;
+      while (close < normalized.length) {
+        const c = normalized[close];
+        if (c === "\\") {
+          close += 2;
+          continue;
+        }
+        if (c === "\n" && normalized[close + 1] === "\n") break;
+        if (c === "[") break;
+        if (c === "]") {
+          validEnd = close;
+          break;
+        }
+        close += 1;
+      }
+
+      if (validEnd > i + 1) {
+        const afterBracket = normalized[validEnd + 1];
+        // `]:` only starts a link definition at line start (skipped above).
+        const isMarkdownLink = afterBracket === "(" || afterBracket === "[";
+        if (!isMarkdownLink) {
+          const inner = normalized.slice(i + 1, validEnd);
+          const keys = parseClusterKeys(inner);
+          if (keys) {
+            for (const key of keys) {
+              if (!seen.has(key)) {
+                seen.add(key);
+                ordered.push(key);
+              }
+            }
+            i = validEnd + 1;
+            atLineStart = false;
+            continue;
+          }
+        }
+      }
+    }
+
+    atLineStart = ch === "\n";
+    i += 1;
+  }
+
+  return ordered;
+}
+
+/**
+ * Strip local-only, private, or bloated fields (e.g. `file`, `abstract`,
+ * `annote`, `keywords`, `bdsk-*`) from a raw BibTeX entry while preserving all
+ * bibliographic rendering fields verbatim.
+ * @param {string} rawEntry
+ * @param {Iterable<string>} [extraStripFields]
+ * @returns {string}
+ */
+export function stripBibtexFields(rawEntry, extraStripFields) {
+  const raw = String(rawEntry ?? "").trim();
+  const headerMatch = /^(@[A-Za-z]+\s*([{(]))/.exec(raw);
+  if (!headerMatch?.[1] || !headerMatch[2]) return raw;
+
+  const header = headerMatch[1];
+  const openChar = headerMatch[2];
+  const closeChar = openChar === "{" ? "}" : ")";
+  if (!raw.endsWith(closeChar)) return raw;
+
+  const stripSet = extraStripFields
+    ? new Set([
+        ...DEFAULT_STRIPPED_BIB_FIELDS,
+        ...[...extraStripFields].map((f) => String(f).toLowerCase()),
+      ])
+    : DEFAULT_STRIPPED_BIB_FIELDS;
+
+  const inner = raw.slice(header.length, -1);
+
+  // Locate first top-level comma separating citation key from field assignments.
+  let commaPos = -1;
+  let braceDepth = 0;
+  let inTopQuote = false;
+  for (let p = 0; p < inner.length; p += 1) {
+    const ch = inner[p];
+    if (ch === "\\" && p + 1 < inner.length) {
+      p += 1;
+      continue;
+    }
+    if (braceDepth === 0 && ch === '"') {
+      inTopQuote = !inTopQuote;
+      continue;
+    }
+    if (!inTopQuote) {
+      if (ch === "{") braceDepth += 1;
+      else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
+      else if (ch === "," && braceDepth === 0) {
+        commaPos = p;
+        break;
+      }
+    }
+  }
+
+  if (commaPos < 0) return raw;
+  const keyPart = inner.slice(0, commaPos).trim();
+  if (!keyPart) return raw;
+
+  const fieldsBody = inner.slice(commaPos + 1);
+  /** @type {string[]} */
+  const segments = [];
+  let segStart = 0;
+  braceDepth = 0;
+  inTopQuote = false;
+
+  for (let p = 0; p < fieldsBody.length; p += 1) {
+    const ch = fieldsBody[p];
+    if (ch === "\\" && p + 1 < fieldsBody.length) {
+      p += 1;
+      continue;
+    }
+    if (braceDepth === 0 && ch === '"') {
+      inTopQuote = !inTopQuote;
+      continue;
+    }
+    if (!inTopQuote) {
+      if (ch === "{") braceDepth += 1;
+      else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
+      else if (ch === "," && braceDepth === 0) {
+        segments.push(fieldsBody.slice(segStart, p));
+        segStart = p + 1;
+      }
+    }
+  }
+  segments.push(fieldsBody.slice(segStart));
+
+  /** @type {string[]} */
+  const keptFields = [];
+  for (const seg of segments) {
+    const trimmed = seg.trim();
+    if (!trimmed) continue;
+    const fieldMatch = /^([A-Za-z0-9_:-]+)\s*=/.exec(trimmed);
+    if (fieldMatch?.[1]) {
+      const name = fieldMatch[1].toLowerCase();
+      if (stripSet.has(name) || name.startsWith("bdsk-")) {
+        continue;
+      }
+    }
+    keptFields.push(trimmed);
+  }
+
+  if (keptFields.length === 0) {
+    return `${header}${keyPart}\n${closeChar}`;
+  }
+  return `${header}${keyPart},\n  ${keptFields.join(",\n  ")}\n${closeChar}`;
+}
+
+/**
+ * Tree-shake a BibTeX source pool down to only the entries cited in `markdown`,
+ * stripping bloated/private fields and dropping unused `@string` macros.
+ * @param {string} markdown
+ * @param {string | null | undefined} [sourceBibtex]
+ * @param {string | null | undefined} [fallbackBibtex]
+ * @returns {string}
+ */
+export function pruneBibtexForMarkdown(markdown, sourceBibtex, fallbackBibtex) {
+  const citedKeys = extractCitedKeysFromMarkdown(markdown ?? "");
+  if (citedKeys.length === 0) return "";
+
+  const primary = splitBibtexEntries(sourceBibtex ?? "");
+  const fallback = fallbackBibtex
+    ? splitBibtexEntries(fallbackBibtex)
+    : { declarations: [], entries: [] };
+
+  /** @type {Map<string, string>} */
+  const byKey = new Map();
+  for (const entry of primary.entries) {
+    if (!byKey.has(entry.key)) byKey.set(entry.key, entry.raw);
+  }
+  for (const entry of fallback.entries) {
+    if (!byKey.has(entry.key)) byKey.set(entry.key, entry.raw);
+  }
+
+  /** @type {string[]} */
+  const keptEntries = [];
+  for (const key of citedKeys) {
+    const raw = byKey.get(key);
+    if (raw) {
+      keptEntries.push(stripBibtexFields(raw));
+    }
+  }
+
+  if (keptEntries.length === 0) return "";
+
+  const allDecls = [...primary.declarations, ...fallback.declarations];
+  const seenDecl = new Set();
+  const entriesBlob = keptEntries.join("\n\n");
+  /** @type {string[]} */
+  const keptDeclarations = [];
+
+  for (const decl of allDecls) {
+    if (seenDecl.has(decl)) continue;
+    seenDecl.add(decl);
+    if (/^@preamble\b/i.test(decl)) {
+      keptDeclarations.push(decl);
+      continue;
+    }
+    const strMatch = /^@string\s*[{(]\s*([A-Za-z0-9_:-]+)\s*=/i.exec(decl);
+    if (!strMatch?.[1]) {
+      keptDeclarations.push(decl);
+      continue;
+    }
+    const macro = strMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const tokenRe = new RegExp(
+      `(?<![A-Za-z0-9_-])${macro}(?![A-Za-z0-9_-])`,
+      "i",
+    );
+    if (tokenRe.test(entriesBlob)) {
+      keptDeclarations.push(decl);
+    }
+  }
+
+  return [...keptDeclarations, ...keptEntries].join("\n\n");
+}

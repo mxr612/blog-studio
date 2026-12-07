@@ -1,0 +1,33 @@
+{
+  "name": "blog-studio/php-sdk",
+  "description": "Zero-Node standalone PHP SDK (REST router, SQLite store, Markdown/BibTeX renderer, PoW anti-spam, AI enrichment, and view helpers) for Blog Studio Protocol v2.",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.2",
+    "ext-dom": "*",
+    "ext-json": "*",
+    "ext-mbstring": "*",
+    "ext-pdo": "*",
+    "ext-pdo_sqlite": "*"
+  },
+  "suggest": {
+    "ext-curl": "Required to call OpenAI-compatible AI summary and translation endpoints"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^10.5"
+  },
+  "autoload": {
+    "psr-4": {
+      "BlogStudio\\Blog\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "BlogStudio\\Blog\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit"
+  }
+}

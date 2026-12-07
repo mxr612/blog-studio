@@ -1,0 +1,174 @@
+{
+  "name": "@blog-studio/studio",
+  "private": true,
+  "version": "1.2.0",
+  "description": "Local-first desktop writing studio, CLI, and AI Agent Skill for Blog Studio Protocol v2",
+  "author": "mxr612 & contributors",
+  "homepage": "https://github.com/mxr612/blog-studio",
+  "license": "MIT",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "bin": {
+    "blog-studio": "./bin/blog-studio.mjs"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "typecheck": "vue-tsc --noEmit",
+    "setup": "node bin/blog-studio.mjs cli install && node bin/blog-studio.mjs skill install",
+    "icons": "python3 scripts/generate-icons.py",
+    "pack": "vite build && electron-builder --dir -c.mac.identity=null",
+    "dist:mac": "vite build && electron-builder --mac dmg zip",
+    "dist:win": "vite build && electron-builder --win nsis portable",
+    "dist:linux": "vite build && electron-builder --linux AppImage deb"
+  },
+  "devDependencies": {
+    "@blog-studio/protocol": "workspace:*",
+    "@blog-studio/server": "workspace:*",
+    "@blog-studio/vue": "workspace:*",
+    "@citation-js/core": "^0.9.0",
+    "@citation-js/plugin-bibtex": "^0.9.0",
+    "@milkdown/crepe": "^7.23.1",
+    "@milkdown/kit": "7.23.1",
+    "@types/node": "^22.15.0",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "citeproc": "^2.4.63",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "katex": "^0.16.47",
+    "mermaid": "^12.4.1",
+    "typescript": "^5.9.3",
+    "vite": "^6.1.1",
+    "vite-plugin-vue-devtools": "^8.2.1",
+    "vue": "^3.5.47",
+    "vue-tsc": "^3.4.0"
+  },
+  "build": {
+    "appId": "dev.blogstudio.app",
+    "productName": "Blog Studio",
+    "copyright": "Copyright © 2026 mxr612 & contributors",
+    "asar": true,
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "dist/renderer/**/*",
+      "electron/**/*",
+      "core/**/*",
+      "bin/**/*",
+      "skill/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin"
+      },
+      {
+        "from": "core",
+        "to": "core"
+      },
+      {
+        "from": "skill",
+        "to": "skill"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.icns",
+      "darkModeSupport": true,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "dmg": {
+      "title": "${productName} ${version}",
+      "icon": "build/icon.icns",
+      "iconSize": 100,
+      "background": "build/dmg-background.png",
+      "writeUpdateInfo": false,
+      "window": {
+        "width": 540,
+        "height": 360
+      },
+      "contents": [
+        {
+          "x": 145,
+          "y": 175,
+          "type": "file"
+        },
+        {
+          "x": 395,
+          "y": 175,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Blog Studio",
+      "artifactName": "${productName}-${version}-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-${arch}-portable.${ext}"
+    },
+    "linux": {
+      "icon": "build/icons",
+      "executableName": "blog-studio",
+      "category": "Office;Utility;",
+      "maintainer": "mxr612 & contributors",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "desktop": {
+        "entry": {
+          "Name": "Blog Studio",
+          "Comment": "Local-first desktop writing studio for Blog Studio Protocol v2",
+          "StartupWMClass": "blog-studio"
+        }
+      },
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    }
+  }
+}

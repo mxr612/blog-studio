@@ -1,0 +1,13 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+allowBuilds:
+  electron: true
+  electron-winstaller: false
+  esbuild: true
+minimumReleaseAgeExclude:
+  - "@vue/language-core@3.4.0"
+  - "vue-tsc@3.4.0"
+onlyBuiltDependencies:
+  - electron
+  - esbuild

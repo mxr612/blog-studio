@@ -1,0 +1,1366 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BlogStudio\Blog;
+
+use BlogStudio\Blog\Auth\AdminAuthenticatorInterface;
+use Closure;
+use PDO;
+
+/**
+ * Instance-based Protocol v2 HTTP router for standalone PHP backends.
+ */
+final class BlogApiRouter
+{
+    private const UPLOAD_NAME_PATTERN = '/\A[0-9a-f-]+\.(?:png|jpe?g|gif|webp)\z/i';
+
+    private readonly PDO $pdo;
+    private readonly BlogStore $store;
+    private readonly BlogAuth $auth;
+    private readonly CommentPow $pow;
+    private readonly RateLimiter $rateLimiter;
+    private readonly BlogAi $ai;
+
+    /** @var array<string,array{bytes:string,contentType:string}> */
+    private array $memoryUploads = [];
+
+    public function __construct(
+        private readonly BlogConfig $config,
+        ?PDO $pdo = null,
+        ?BlogStore $store = null,
+        ?BlogAuth $auth = null,
+        ?CommentPow $pow = null,
+        ?RateLimiter $rateLimiter = null,
+        ?BlogAi $ai = null,
+        ?AdminAuthenticatorInterface $authenticator = null,
+    ) {
+        if ($pdo !== null) {
+            $this->pdo = $pdo;
+            BlogDatabase::ensureSchema($pdo);
+        } else {
+            $this->pdo = BlogDatabase::open($config->sqlitePath);
+        }
+        $this->store = $store ?? new BlogStore($this->pdo, $config->siteKey);
+        $this->auth = $auth ?? new BlogAuth($this->pdo, $config, $authenticator);
+        $this->pow = $pow ?? new CommentPow($this->pdo);
+        $this->rateLimiter = $rateLimiter ?? new RateLimiter($this->pdo);
+        $this->ai = $ai ?? new BlogAi($config, $this->store);
+    }
+
+    public function getPdo(): PDO
+    {
+        return $this->pdo;
+    }
+
+    public function getStore(): BlogStore
+    {
+        return $this->store;
+    }
+
+    public function getAuth(): BlogAuth
+    {
+        return $this->auth;
+    }
+
+    public function getAi(): BlogAi
+    {
+        return $this->ai;
+    }
+
+    public function getViewHelper(): BlogViewHelper
+    {
+        return new BlogViewHelper($this->store, $this->config);
+    }
+
+    public function isHandledPath(string $path): bool
+    {
+        $normalized = '/' . ltrim((string) (parse_url($path, PHP_URL_PATH) ?: $path), '/');
+        $uploadPrefix = $this->uploadUrlPrefix();
+
+        return $normalized === '/api'
+            || str_starts_with($normalized, '/api/')
+            || str_starts_with($normalized, $uploadPrefix . '/');
+    }
+
+    public function handleFromGlobals(): BlogApiResponse
+    {
+        $rawBody = file_get_contents('php://input');
+
+        return $this->handle(
+            $_SERVER,
+            $_GET,
+            $_COOKIE,
+            is_string($rawBody) ? $rawBody : null,
+            $_FILES
+        );
+    }
+
+    /**
+     * @param array<string,mixed> $server
+     * @param array<string,mixed> $query
+     * @param array<string,mixed> $cookies
+     * @param array<string,mixed>|null $files
+     */
+    public function handle(
+        array $server,
+        array $query = [],
+        array $cookies = [],
+        ?string $rawBody = null,
+        ?array $files = null,
+    ): BlogApiResponse {
+        $method = strtoupper((string) ($server['REQUEST_METHOD'] ?? 'GET'));
+        $rawPath = (string) (parse_url((string) ($server['REQUEST_URI'] ?? '/'), PHP_URL_PATH) ?: '/');
+        $uploadPrefix = $this->uploadUrlPrefix();
+
+        if (str_starts_with($rawPath, $uploadPrefix . '/')) {
+            return $this->handleServeUpload($method, substr($rawPath, strlen($uploadPrefix) + 1));
+        }
+
+        $apiPath = rtrim($rawPath, '/');
+        if ($apiPath === '') {
+            $apiPath = '/';
+        }
+        $isAdminRoute = $apiPath === '/api/admin' || str_starts_with($apiPath, '/api/admin/');
+        $clientIp = self::extractClientIp($server);
+
+        try {
+            if ($apiPath === '/api/admin/login' && $method === 'POST') {
+                return $this->handleLogin($server, $clientIp, $rawBody);
+            }
+            if ($apiPath === '/api/admin/logout' && $method === 'POST') {
+                return $this->jsonResponse(
+                    200,
+                    ['ok' => true],
+                    ['Set-Cookie' => BlogAuth::buildSessionCookie('', 0, self::isSecureRequest($server))],
+                    true
+                );
+            }
+
+            $auth = $this->auth->authenticateRequest($server, $cookies);
+            if ($isAdminRoute) {
+                if ($auth === null) {
+                    return $this->errorResponse(401, 'Unauthorized', null, true);
+                }
+
+                return $this->handleAdminRoute($apiPath, $method, $server, $query, $rawBody, $files, $auth);
+            }
+
+            return $this->handlePublicRoute($apiPath, $method, $query, $rawBody, $clientIp, $auth !== null);
+        } catch (ApiHttpException $e) {
+            return $this->errorResponse($e->statusCode, $e->getMessage(), $e->data, $isAdminRoute);
+        } catch (\Throwable $e) {
+            error_log('[blog-api] unexpected error: ' . $e->getMessage());
+
+            return $this->errorResponse(500, 'Internal Server Error', null, $isAdminRoute);
+        }
+    }
+
+    /**
+     * @param array<string,mixed> $server
+     */
+    private function handleLogin(array $server, string $clientIp, ?string $rawBody): BlogApiResponse
+    {
+        $bucket = 'login:' . $clientIp;
+        if (!$this->rateLimiter->hit($bucket, 15 * 60_000, 10)) {
+            throw new ApiHttpException(429, 'Too many attempts');
+        }
+        $body = self::decodeJsonBody($rawBody);
+        $username = is_string($body['username'] ?? null) ? trim($body['username']) : '';
+        $password = is_string($body['password'] ?? null) ? $body['password'] : '';
+        if ($username === '' || $password === '' || !$this->auth->verifyCredentials($username, $password)) {
+            throw new ApiHttpException(401, 'Invalid credentials');
+        }
+        $this->rateLimiter->clear($bucket);
+        $token = $this->auth->createSessionToken($username);
+
+        return $this->jsonResponse(
+            200,
+            ['ok' => true],
+            ['Set-Cookie' => BlogAuth::buildSessionCookie($token, BlogAuth::SESSION_TTL_SECONDS, self::isSecureRequest($server))],
+            true
+        );
+    }
+
+    /**
+     * @param array<string,mixed> $server
+     * @param array<string,mixed> $query
+     * @param array<string,mixed>|null $files
+     * @param array{username:string,authType:string} $auth
+     */
+    private function handleAdminRoute(
+        string $apiPath,
+        string $method,
+        array $server,
+        array $query,
+        ?string $rawBody,
+        ?array $files,
+        array $auth,
+    ): BlogApiResponse {
+        if ($apiPath === '/api/admin/cli/manifest' && $method === 'GET') {
+            $meta = $this->cliVersionMeta();
+
+            return $this->jsonResponse(200, [
+                'version' => $meta['version'],
+                'protocolVersion' => $meta['protocolVersion'],
+                'minCliVersion' => $meta['minCliVersion'],
+                'features' => $this->config->features,
+                'capabilities' => BlogHelper::filterCapabilitiesForFeatures($meta['capabilities'], $this->config->features),
+                'bundleSha256' => '',
+                'skillSha256' => '',
+                'files' => [],
+            ], [], true);
+        }
+
+        if ($apiPath === '/api/admin/cli/bundle' && $method === 'GET') {
+            return $this->errorResponse(501, 'CLI bundle distribution is not hosted on this site', null, true);
+        }
+
+        if ($apiPath === '/api/admin/upload' && $method === 'POST') {
+            $this->requireFeature('posts');
+
+            return $this->handleAdminUpload($files);
+        }
+
+        if ($apiPath === '/api/admin/posts') {
+            $this->requireFeature('posts');
+            if ($method === 'GET') {
+                return $this->jsonResponse(200, $this->store->listAdminPosts(), [], true);
+            }
+            if ($method === 'POST') {
+                return $this->handleAdminPostCreate($rawBody);
+            }
+        }
+
+        if (preg_match('#\A/api/admin/posts/([^/]+)/draft\z#', $apiPath, $m) === 1) {
+            $this->requireFeature('posts');
+            $id = self::requireObjectId(rawurldecode($m[1]), 'post not found');
+            if ($method === 'PUT') {
+                return $this->handleAdminPostDraftSave($id, $rawBody);
+            }
+            if ($method === 'DELETE') {
+                return $this->handleAdminPostDraftDiscard($id);
+            }
+        }
+
+        if (preg_match('#\A/api/admin/posts/([^/]+)/summary\z#', $apiPath, $m) === 1 && $method === 'POST') {
+            $this->requireFeature('posts');
+
+            return $this->handleAdminPostSummary(self::requireObjectId(rawurldecode($m[1]), 'post not found'));
+        }
+
+        if (preg_match('#\A/api/admin/posts/([^/]+)/translate\z#', $apiPath, $m) === 1 && $method === 'POST') {
+            $this->requireFeature('posts');
+
+            return $this->handleAdminPostTranslate(self::requireObjectId(rawurldecode($m[1]), 'post not found'));
+        }
+
+        if (preg_match('#\A/api/admin/posts/([^/]+)\z#', $apiPath, $m) === 1) {
+            $this->requireFeature('posts');
+            $id = self::requireObjectId(rawurldecode($m[1]), 'post not found');
+            if ($method === 'GET') {
+                $post = $this->store->getPostById($id);
+                if ($post === null) {
+                    throw new ApiHttpException(404, 'post not found');
+                }
+
+                return $this->jsonResponse(200, $post, [], true);
+            }
+            if ($method === 'PUT') {
+                return $this->handleAdminPostUpdate($id, $rawBody);
+            }
+            if ($method === 'DELETE') {
+                $archived = $this->store->archivePost($id);
+                if ($archived === null) {
+                    throw new ApiHttpException(404, 'post not found');
+                }
+
+                return $this->jsonResponse(200, $archived, [], true);
+            }
+        }
+
+        if ($apiPath === '/api/admin/comments' && $method === 'GET') {
+            $this->requireFeature('comments');
+            $page = max(1, (int) ($query['page'] ?? 1));
+            $rawStatus = is_string($query['status'] ?? null) ? $query['status'] : null;
+
+            return $this->jsonResponse(200, $this->store->listAdminComments($page, $rawStatus), [], true);
+        }
+
+        if (preg_match('#\A/api/admin/comments/([^/]+)\z#', $apiPath, $m) === 1 && $method === 'PATCH') {
+            $this->requireFeature('comments');
+            $id = self::requireObjectId(rawurldecode($m[1]), 'Comment not found');
+
+            return $this->handleAdminCommentModerate($id, $server, $rawBody, $auth['username']);
+        }
+
+        if ($apiPath === '/api/admin/comment-spam-rules') {
+            $this->requireFeature('comments');
+            if ($method === 'GET') {
+                return $this->jsonResponse(200, $this->store->listSpamRules(), [], true);
+            }
+            if ($method === 'POST') {
+                return $this->handleAdminSpamRuleCreate($rawBody);
+            }
+        }
+
+        if (preg_match('#\A/api/admin/comment-spam-rules/([^/]+)\z#', $apiPath, $m) === 1 && $method === 'DELETE') {
+            $this->requireFeature('comments');
+            $id = self::requireObjectId(rawurldecode($m[1]), 'Spam rule not found');
+            if (!$this->store->deleteSpamRule($id)) {
+                throw new ApiHttpException(404, 'Spam rule not found');
+            }
+
+            return $this->jsonResponse(200, ['ok' => true], [], true);
+        }
+
+        if ($apiPath === '/api/admin/links') {
+            $this->requireFeature('links');
+            if ($method === 'GET') {
+                return $this->jsonResponse(200, $this->store->listAdminLinks(), [], true);
+            }
+            if ($method === 'POST') {
+                $input = self::validateLinkInput(self::decodeJsonBody($rawBody));
+
+                return $this->jsonResponse(200, $this->store->createLink($input), [], true);
+            }
+        }
+
+        if (preg_match('#\A/api/admin/links/([^/]+)\z#', $apiPath, $m) === 1) {
+            $this->requireFeature('links');
+            $id = self::requireObjectId(rawurldecode($m[1]), 'link not found');
+            if ($method === 'PUT') {
+                $input = self::validateLinkInput(self::decodeJsonBody($rawBody));
+                $updated = $this->store->updateLink($id, $input);
+                if ($updated === null) {
+                    throw new ApiHttpException(404, 'link not found');
+                }
+
+                return $this->jsonResponse(200, $updated, [], true);
+            }
+            if ($method === 'DELETE') {
+                if (!$this->store->deleteLink($id)) {
+                    throw new ApiHttpException(404, 'link not found');
+                }
+
+                return $this->jsonResponse(200, ['ok' => true], [], true);
+            }
+        }
+
+        throw new ApiHttpException(404, 'Not found');
+    }
+
+    /**
+     * @param array<string,mixed> $query
+     */
+    private function handlePublicRoute(
+        string $apiPath,
+        string $method,
+        array $query,
+        ?string $rawBody,
+        string $clientIp,
+        bool $isAdmin,
+    ): BlogApiResponse {
+        if ($apiPath === '/api/comments/challenge' && $method === 'GET') {
+            $this->requireFeature('comments');
+            if (!$this->rateLimiter->hit('pow_challenge:' . $clientIp, 60_000, 20)) {
+                return $this->errorResponse(429, 'Too many verification requests', null, false, ['Cache-Control' => 'no-store']);
+            }
+            $slug = trim((string) ($query['slug'] ?? ''));
+            if ($slug === '' || strlen($slug) > 200) {
+                return $this->errorResponse(400, 'slug is required', null, false, ['Cache-Control' => 'no-store']);
+            }
+            $challenge = $this->pow->createChallenge(
+                $this->auth->getSessionSecret(),
+                $slug,
+                $this->config->powMaxNumber,
+                $this->config->powTtlMs
+            );
+
+            return $this->jsonResponse(200, $challenge, ['Cache-Control' => 'no-store'], false);
+        }
+
+        if ($apiPath === '/api/posts' && $method === 'GET') {
+            $this->requireFeature('posts');
+            $page = max(1, (int) ($query['page'] ?? 1));
+            $locale = is_string($query['locale'] ?? null) && trim($query['locale']) !== ''
+                ? trim($query['locale'])
+                : null;
+            $posts = $this->store->listPublishedPosts($locale);
+            $paged = BlogHelper::paginatePosts($posts, $page, 10);
+            $paged['items'] = array_map(BlogHelper::toPublicPost(...), $paged['items']);
+
+            return $this->jsonResponse(200, $paged, [], false);
+        }
+
+        if ($apiPath === '/api/links' && $method === 'GET') {
+            $this->requireFeature('links');
+
+            return $this->jsonResponse(200, $this->store->listPublicLinks(), [], false);
+        }
+
+        if (preg_match('#\A/api/posts/([^/]+)/comments\z#', $apiPath, $m) === 1) {
+            $this->requireFeature('posts');
+            $this->requireFeature('comments');
+            $slug = trim(rawurldecode($m[1]));
+            $post = $this->store->findPublicPost($slug, $isAdmin);
+            if ($post === null) {
+                throw new ApiHttpException(404, 'Post not found');
+            }
+
+            if ($method === 'GET') {
+                return $this->jsonResponse(200, $this->store->listPublicComments((string) $post['id']), [], false);
+            }
+            if ($method === 'POST') {
+                return $this->handlePublicCommentSubmit((string) $post['id'], $slug, $clientIp, $rawBody);
+            }
+        }
+
+        if (preg_match('#\A/api/posts/([^/]+)\z#', $apiPath, $m) === 1 && $method === 'GET') {
+            $this->requireFeature('posts');
+            $slug = trim(rawurldecode($m[1]));
+            $post = $this->store->findPublicPost($slug, $isAdmin);
+            if ($post === null) {
+                throw new ApiHttpException(404, 'Post not found');
+            }
+            $rawLocale = is_string($query['locale'] ?? null) && trim($query['locale']) !== ''
+                ? trim($query['locale'])
+                : null;
+            $localized = BlogHelper::localizePost($post, $rawLocale);
+            $renderLocale = ($rawLocale === 'zh' || $rawLocale === 'en')
+                ? $rawLocale
+                : (($localized['sourceLocale'] ?? '') === 'zh' ? 'zh' : 'en');
+            $renderedBody = BibtexCitations::renderMarkdownWithCitations((string) ($localized['body'] ?? ''), [
+                'bibliography' => $localized['bibliography'] ?? null,
+                'citationStyle' => $localized['citationStyle'] ?? null,
+                'locale' => $renderLocale,
+            ]);
+            $pub = BlogHelper::toPublicPost($localized);
+            $pub['body'] = $renderedBody;
+
+            return $this->jsonResponse(200, $pub, [], false);
+        }
+
+        throw new ApiHttpException(404, 'Not found');
+    }
+
+    private function handleAdminPostCreate(?string $rawBody): BlogApiResponse
+    {
+        $raw = self::decodeJsonBody($rawBody);
+        $input = self::validatePostInput($raw);
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $nowIso = BlogHelper::formatIso($now) ?? BlogHelper::nowIso();
+        $resolvedPub = BlogHelper::resolvePublishedAt(
+            $input['status'],
+            self::requestedPublishedAt($raw, $input['publishedAt'], null),
+            $now
+        );
+        $author = BlogHelper::prepareAuthorTranslations(null, $input['title'], $input['summary'], $input['body'], $nowIso);
+
+        $created = $this->store->createPost([
+            'title' => $input['title'],
+            'body' => $input['body'],
+            'summary' => $input['summary'],
+            'status' => $input['status'],
+            'tags' => $input['tags'],
+            'bibliography' => $input['bibliography'],
+            'citationStyle' => $input['citationStyle'],
+            'slug' => PostUrl::resolvePostSlug(null, $input['status'], $input['title']),
+            'sourceLocale' => $author['sourceLocale'],
+            'translations' => $author['translations'],
+            'publishedAt' => $resolvedPub,
+            'now' => $nowIso,
+        ]);
+
+        $enrichment = BlogHelper::needsAutoEnrichment(
+            $input['status'],
+            $input['title'],
+            $input['body'],
+            $input['summary'],
+            $author['sourceLocale'],
+            $author['sourceHash'],
+            $author['translations'],
+            false
+        );
+        $afterSend = $this->makeAfterSendEnrichment((string) $created['id'], $enrichment['needsSummary'], $enrichment['needsTranslation']);
+
+        return $this->jsonResponse(200, $created, [], true, $afterSend);
+    }
+
+    private function handleAdminPostUpdate(string $id, ?string $rawBody): BlogApiResponse
+    {
+        $current = $this->store->getPostById($id);
+        if ($current === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+
+        $raw = self::decodeJsonBody($rawBody);
+        $input = self::validatePostInput($raw);
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $nowIso = BlogHelper::formatIso($now) ?? BlogHelper::nowIso();
+
+        $nextBibliography = $input['bibliographyProvided'] ? $input['bibliography'] : ($current['bibliography'] ?? null);
+        $nextCitationStyle = $input['citationStyleProvided'] ? $input['citationStyle'] : ($current['citationStyle'] ?? null);
+
+        $prevPubDt = is_string($current['publishedAt'] ?? null) ? BlogHelper::parseDateTime($current['publishedAt']) : null;
+        $nextPubIso = BlogHelper::resolvePublishedAt(
+            $input['status'],
+            self::requestedPublishedAt($raw, $input['publishedAt'], $prevPubDt),
+            $now
+        );
+
+        $coreChanged = (string) ($current['title'] ?? '') !== $input['title']
+            || (string) ($current['body'] ?? '') !== $input['body'];
+        $summaryRes = BlogHelper::resolveUpdateSummary(
+            array_key_exists('summary', $raw) ? $raw['summary'] : null,
+            (string) ($current['summary'] ?? ''),
+            $coreChanged
+        );
+        $effectiveSummary = $summaryRes['effectiveSummary'];
+
+        $nextSnapshot = [
+            'title' => $input['title'],
+            'body' => $input['body'],
+            'summary' => $effectiveSummary,
+            'status' => $input['status'],
+            'tags' => $input['tags'],
+            'publishedAt' => $nextPubIso,
+            'bibliography' => $nextBibliography,
+            'citationStyle' => $nextCitationStyle,
+        ];
+        $contentChanged = BlogHelper::publicContentChanged($current, $nextSnapshot);
+        $nextContentUpdatedAt = $contentChanged
+            ? $nowIso
+            : (string) ($current['contentUpdatedAt'] ?? $current['updatedAt']);
+
+        $author = BlogHelper::prepareAuthorTranslations(
+            is_array($current['translations'] ?? null) ? $current['translations'] : null,
+            $input['title'],
+            $effectiveSummary,
+            $input['body'],
+            $nowIso
+        );
+
+        $updated = $this->store->updatePost($id, [
+            'title' => $input['title'],
+            'body' => $input['body'],
+            'summary' => $effectiveSummary,
+            'status' => $input['status'],
+            'tags' => $input['tags'],
+            'bibliography' => $nextBibliography,
+            'citationStyle' => $nextCitationStyle,
+            'slug' => PostUrl::resolvePostSlug((string) $current['slug'], $input['status'], $input['title']),
+            'sourceLocale' => $author['sourceLocale'],
+            'translations' => $author['translations'],
+            'publishedAt' => $nextPubIso,
+            'updatedAt' => $nowIso,
+            'contentUpdatedAt' => $nextContentUpdatedAt,
+        ]);
+        if ($updated === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+
+        $enrichment = BlogHelper::needsAutoEnrichment(
+            $input['status'],
+            $input['title'],
+            $input['body'],
+            $effectiveSummary,
+            $author['sourceLocale'],
+            $author['sourceHash'],
+            $author['translations'],
+            $summaryRes['regenerateSummary']
+        );
+        $afterSend = $this->makeAfterSendEnrichment($id, $enrichment['needsSummary'], $enrichment['needsTranslation']);
+
+        return $this->jsonResponse(200, $updated, [], true, $afterSend);
+    }
+
+    private function handleAdminPostDraftSave(string $id, ?string $rawBody): BlogApiResponse
+    {
+        $current = $this->store->getPostById($id);
+        if ($current === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+        if (!BlogHelper::isLivePostStatus((string) $current['status'])) {
+            throw new ApiHttpException(400, 'staged drafts are only supported on published or hidden posts');
+        }
+
+        $parsed = self::parseDraftInput(
+            self::decodeJsonBody($rawBody),
+            is_string($current['publishedAt'] ?? null) ? $current['publishedAt'] : null
+        );
+        $nowIso = BlogHelper::nowIso();
+
+        if (BlogHelper::draftMatchesPublished($parsed, $current)) {
+            $nextDraft = null;
+        } else {
+            $nextDraft = [
+                'title' => $parsed['title'],
+                'body' => $parsed['body'],
+                'tags' => $parsed['tags'],
+                'publishedAt' => $parsed['publishedAt'],
+                'updatedAt' => $nowIso,
+            ];
+            if (array_key_exists('bibliography', $parsed)) {
+                $nextDraft['bibliography'] = $parsed['bibliography'];
+            }
+            if (array_key_exists('citationStyle', $parsed)) {
+                $nextDraft['citationStyle'] = $parsed['citationStyle'];
+            }
+        }
+
+        $updated = $this->store->savePostDraft(
+            $id,
+            $nextDraft,
+            (string) ($current['contentUpdatedAt'] ?? $current['updatedAt'])
+        );
+        if ($updated === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+
+        return $this->jsonResponse(200, $updated, [], true);
+    }
+
+    private function handleAdminPostDraftDiscard(string $id): BlogApiResponse
+    {
+        $updated = $this->store->discardPostDraft($id);
+        if ($updated === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+
+        return $this->jsonResponse(200, $updated, [], true);
+    }
+
+    private function handleAdminPostSummary(string $id): BlogApiResponse
+    {
+        $post = $this->store->getPostById($id);
+        if ($post === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+        $detected = BlogHelper::detectLocale((string) $post['title'], (string) $post['summary'], (string) $post['body']);
+        try {
+            $summaries = $this->ai->generateBilingualSummary((string) $post['title'], (string) $post['body'], $detected);
+        } catch (\Throwable $e) {
+            $msg = $e->getMessage();
+            if ($msg === 'ai_not_configured') {
+                throw new ApiHttpException(502, 'AI provider is not configured');
+            }
+            if ($msg === 'ai_timeout') {
+                throw new ApiHttpException(502, 'summary provider timed out; retry later');
+            }
+            throw new ApiHttpException(502, 'summary provider failed; retry later');
+        }
+
+        $now = BlogHelper::nowIso();
+        $merged = BlogHelper::applyBilingualSummaries(
+            is_array($post['translations'] ?? null) ? $post['translations'] : null,
+            (string) $post['title'],
+            (string) $post['summary'],
+            (string) $post['body'],
+            $summaries,
+            $now
+        );
+        $updated = $this->store->updateEnrichment(
+            $id,
+            $merged['sourceLocale'],
+            $merged['sourceSummary'],
+            $merged['translations'],
+            (string) ($post['contentUpdatedAt'] ?? $post['updatedAt']),
+            $now
+        );
+        if ($updated === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+
+        $needsTranslation = BlogHelper::needsAutoTranslation(
+            (string) $updated['status'],
+            (string) $updated['title'],
+            (string) $updated['body'],
+            $merged['sourceLocale'],
+            $merged['sourceHash'],
+            is_array($updated['translations'] ?? null) ? $updated['translations'] : null
+        );
+        $afterSend = $this->makeAfterSendEnrichment($id, false, $needsTranslation);
+
+        return $this->jsonResponse(200, $updated, [], true, $afterSend);
+    }
+
+    private function handleAdminPostTranslate(string $id): BlogApiResponse
+    {
+        $post = $this->store->getPostById($id);
+        if ($post === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+        $now = BlogHelper::nowIso();
+        $author = BlogHelper::prepareAuthorTranslations(
+            is_array($post['translations'] ?? null) ? $post['translations'] : null,
+            (string) $post['title'],
+            (string) $post['summary'],
+            (string) $post['body'],
+            $now
+        );
+        $target = $author['target'];
+        try {
+            $translated = $this->ai->translatePost(
+                [
+                    'title' => (string) $post['title'],
+                    'summary' => (string) $post['summary'],
+                    'body' => (string) $post['body'],
+                ],
+                $author['sourceLocale'],
+                $target
+            );
+        } catch (\Throwable $e) {
+            $msg = $e->getMessage();
+            if ($msg === 'ai_not_configured') {
+                throw new ApiHttpException(502, 'AI provider is not configured');
+            }
+            if ($msg === 'ai_timeout') {
+                throw new ApiHttpException(502, 'translation timed out; retry later');
+            }
+            throw new ApiHttpException(502, 'translation failed; retry later');
+        }
+
+        $existingTrans = is_array($post['translations'] ?? null) ? $post['translations'] : [];
+        $prevTarget = is_array($existingTrans[$target] ?? null) ? $existingTrans[$target] : [];
+        $translations = $author['translations'];
+        $translations[$target] = [
+            'title' => $translated['title'],
+            'summary' => trim((string) ($post['summary'] ?? '')) === ''
+                ? ''
+                : (($prevTarget['summary'] ?? '') !== '' ? $prevTarget['summary'] : $translated['summary']),
+            'body' => $translated['body'],
+            'source' => 'ai',
+            'status' => 'ready',
+            'contentHash' => $author['sourceHash'],
+            'updatedAt' => $now,
+        ];
+
+        $updated = $this->store->updateEnrichment(
+            $id,
+            $author['sourceLocale'],
+            null,
+            $translations,
+            $now,
+            $now
+        );
+        if ($updated === null) {
+            throw new ApiHttpException(404, 'post not found');
+        }
+
+        return $this->jsonResponse(200, $updated, [], true);
+    }
+
+    /**
+     * @param array<string,mixed>|null $files
+     */
+    private function handleAdminUpload(?array $files): BlogApiResponse
+    {
+        $sourceFiles = $files ?? $_FILES;
+        $file = $sourceFiles['file'] ?? null;
+        if (!is_array($file)) {
+            throw new ApiHttpException(400, 'file is required');
+        }
+        $err = (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+            throw new ApiHttpException(413, 'file too large');
+        }
+        $tmpName = is_string($file['tmp_name'] ?? null) ? $file['tmp_name'] : '';
+        $origName = is_string($file['name'] ?? null) ? trim($file['name']) : '';
+        if ($err !== UPLOAD_ERR_OK || $origName === '' || $tmpName === '' || !is_file($tmpName)) {
+            throw new ApiHttpException(400, 'file is required');
+        }
+
+        $clientType = is_string($file['type'] ?? null) ? strtolower(trim($file['type'])) : '';
+        if ($clientType !== '' && !in_array($clientType, ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], true)) {
+            throw new ApiHttpException(415, 'unsupported image type');
+        }
+
+        $bytes = file_get_contents($tmpName);
+        if (!is_string($bytes) || $bytes === '') {
+            throw new ApiHttpException(400, 'file is required');
+        }
+        if (strlen($bytes) > BlogHelper::MAX_IMAGE_BYTES) {
+            throw new ApiHttpException(413, 'file too large');
+        }
+
+        $extension = BlogHelper::detectImageExtension($bytes);
+        if ($extension === null) {
+            throw new ApiHttpException(415, 'unsupported image type');
+        }
+
+        $filename = PostUrl::uuidV4() . $extension;
+        if ($this->config->uploadDir !== null && trim($this->config->uploadDir) !== '') {
+            $dir = rtrim($this->config->uploadDir, '/\\');
+            if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+                throw new \RuntimeException('Failed to create uploads directory');
+            }
+            if (file_put_contents($dir . '/' . $filename, $bytes, LOCK_EX) === false) {
+                throw new \RuntimeException('Failed to store uploaded image');
+            }
+        } else {
+            $this->memoryUploads[$filename] = [
+                'bytes' => $bytes,
+                'contentType' => BlogHelper::imageMimeType($filename),
+            ];
+        }
+
+        return $this->jsonResponse(200, ['url' => $this->uploadUrlPrefix() . '/' . $filename], [], true);
+    }
+
+    /**
+     * @param array<string,mixed> $server
+     */
+    private function handleAdminCommentModerate(
+        string $id,
+        array $server,
+        ?string $rawBody,
+        string $adminUsername,
+    ): BlogApiResponse {
+        $body = self::decodeJsonBody($rawBody);
+        $status = is_string($body['status'] ?? null) ? trim($body['status']) : '';
+        if (!in_array($status, ['pending', 'approved', 'rejected', 'spam'], true)) {
+            throw new ApiHttpException(400, 'invalid moderation status');
+        }
+        $comment = $this->store->getCommentById($id);
+        if ($comment === null) {
+            throw new ApiHttpException(404, 'Comment not found');
+        }
+
+        $this->store->updateCommentStatus($id, $status);
+
+        $reply = is_string($body['reply'] ?? null) ? mb_substr(trim($body['reply']), 0, 5000, 'UTF-8') : '';
+        if ($reply !== '') {
+            $this->store->createComment([
+                'postId' => (string) $comment['post_id'],
+                'parentId' => (string) $comment['id'],
+                'author' => $adminUsername !== '' ? $adminUsername : 'admin',
+                'body' => $reply,
+                'status' => 'approved',
+            ]);
+        }
+
+        $cascadedCount = 0;
+        $addedRules = [];
+        if ($status === 'spam') {
+            $excludeDomains = $this->config->ownDomainHints();
+            $httpHost = trim((string) ($server['HTTP_HOST'] ?? ''));
+            if ($httpHost !== '') {
+                $excludeDomains[] = preg_replace('/:\d+\z/', '', strtolower($httpHost)) ?? $httpHost;
+            }
+            $signals = CommentSpam::extractSpamSignalsFromComment($comment, $excludeDomains);
+            if ($signals !== []) {
+                $this->store->upsertSpamRules($signals);
+                $cascadedCount = $this->store->sweepMatchingComments($signals, (string) $comment['id']);
+                foreach ($signals as $signal) {
+                    $addedRules[] = [
+                        'kind' => $signal['kind'],
+                        'value' => $signal['value'],
+                    ];
+                }
+            }
+        }
+
+        return $this->jsonResponse(200, [
+            'ok' => true,
+            'status' => $status,
+            'replied' => $reply !== '',
+            'cascadedCount' => $cascadedCount,
+            'addedRules' => $addedRules,
+        ], [], true);
+    }
+
+    private function handleAdminSpamRuleCreate(?string $rawBody): BlogApiResponse
+    {
+        $body = self::decodeJsonBody($rawBody);
+        $kind = is_string($body['kind'] ?? null) ? trim($body['kind']) : '';
+        $value = is_string($body['value'] ?? null) ? $body['value'] : '';
+        if ($kind !== 'email' && $kind !== 'domain') {
+            throw new ApiHttpException(400, 'invalid rule kind');
+        }
+        $normalized = $kind === 'email'
+            ? CommentSpam::normalizeSpamEmail($value)
+            : CommentSpam::extractRootDomain($value);
+        if ($normalized === null) {
+            throw new ApiHttpException(400, 'invalid spam rule value');
+        }
+        $rule = ['kind' => $kind, 'value' => $normalized, 'key' => $kind . ':' . $normalized];
+        $this->store->upsertSpamRules([$rule]);
+        $cascadedCount = $this->store->sweepMatchingComments([$rule]);
+        $rules = $this->store->listSpamRules();
+        $createdRule = null;
+        foreach ($rules as $item) {
+            if (($item['key'] ?? '') === $rule['key']) {
+                $createdRule = $item;
+                break;
+            }
+        }
+
+        return $this->jsonResponse(200, ['ok' => true, 'rule' => $createdRule, 'cascadedCount' => $cascadedCount], [], true);
+    }
+
+    private function handlePublicCommentSubmit(string $postId, string $slug, string $clientIp, ?string $rawBody): BlogApiResponse
+    {
+        if (!$this->rateLimiter->hit('comment_burst:' . $clientIp, 60_000, 10)) {
+            throw new ApiHttpException(429, 'Please wait before commenting again');
+        }
+        $body = self::decodeJsonBody($rawBody);
+        if (CommentPow::isHoneypotTriggered($body['subject'] ?? null)) {
+            return $this->jsonResponse(200, ['ok' => true, 'status' => 'pending'], [], false);
+        }
+
+        $author = self::cleanString($body['author'] ?? null, 80);
+        $email = self::cleanString($body['email'] ?? null, 160);
+        $url = self::cleanString($body['url'] ?? null, 300);
+        $text = self::cleanString($body['body'] ?? null, 5000);
+        if ($author === '' || $text === '') {
+            throw new ApiHttpException(400, 'author and body are required');
+        }
+        if ($email !== '' && preg_match('/\A\S+@\S+\.\S+\z/u', $email) !== 1) {
+            throw new ApiHttpException(400, 'invalid email');
+        }
+        if ($url !== '' && preg_match('/\Ahttps?:\/\//i', $url) !== 1) {
+            throw new ApiHttpException(400, 'invalid url');
+        }
+
+        $secret = $this->auth->getSessionSecret();
+        $powCheck = $this->pow->verify($body['pow'] ?? null, $secret, $slug, false);
+        if (!$powCheck['ok']) {
+            throw new ApiHttpException(400, $powCheck['reason'], ['code' => 'POW_INVALID']);
+        }
+        if (!$this->rateLimiter->hit('comment_submit:' . $clientIp, 30_000, 1)) {
+            throw new ApiHttpException(429, 'Please wait before commenting again');
+        }
+        if (!$this->pow->consumeReplay($powCheck['signature'], $powCheck['expiresAt'])) {
+            throw new ApiHttpException(400, 'Verification challenge already used', ['code' => 'POW_INVALID']);
+        }
+
+        $rules = $this->store->listSpamRules();
+        $autoSpam = CommentSpam::matchesSpamRules([
+            'email' => $email !== '' ? $email : null,
+            'url' => $url !== '' ? $url : null,
+            'body' => $text,
+        ], $rules);
+
+        $this->store->createComment([
+            'postId' => $postId,
+            'author' => $author,
+            'email' => $email !== '' ? $email : null,
+            'url' => $url !== '' ? $url : null,
+            'body' => $text,
+            'status' => $autoSpam ? 'spam' : 'pending',
+        ]);
+
+        return $this->jsonResponse(200, ['ok' => true, 'status' => 'pending'], [], false);
+    }
+
+    private function handleServeUpload(string $method, string $encodedName): BlogApiResponse
+    {
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return $this->errorResponse(405, 'Method not allowed');
+        }
+        $name = rawurldecode($encodedName);
+        if ($name === '' || preg_match(self::UPLOAD_NAME_PATTERN, $name) !== 1) {
+            return $this->errorResponse(400, 'Invalid file name');
+        }
+
+        $bytes = null;
+        $contentType = BlogHelper::imageMimeType($name);
+        if ($this->config->uploadDir !== null && trim($this->config->uploadDir) !== '') {
+            $path = rtrim($this->config->uploadDir, '/\\') . '/' . $name;
+            if (!is_file($path)) {
+                return $this->errorResponse(404, 'File not found');
+            }
+            $loaded = file_get_contents($path);
+            if (!is_string($loaded)) {
+                return $this->errorResponse(404, 'File not found');
+            }
+            $bytes = $loaded;
+        } elseif (isset($this->memoryUploads[$name])) {
+            $bytes = $this->memoryUploads[$name]['bytes'];
+            $contentType = $this->memoryUploads[$name]['contentType'];
+        } else {
+            return $this->errorResponse(404, 'File not found');
+        }
+
+        $headers = [
+            'Content-Type' => $contentType,
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Length' => (string) strlen($bytes),
+            'Cache-Control' => 'public, max-age=31536000, immutable',
+        ];
+
+        return new BlogApiResponse(200, $headers, $method === 'HEAD' ? '' : $bytes);
+    }
+
+    private function requireFeature(string $feature): void
+    {
+        if (!$this->config->hasFeature($feature)) {
+            throw new ApiHttpException(404, 'Feature disabled', ['code' => 'FEATURE_DISABLED', 'feature' => $feature]);
+        }
+    }
+
+    private function makeAfterSendEnrichment(string $postId, bool $needsSummary, bool $needsTranslation): ?Closure
+    {
+        if ((!$needsSummary && !$needsTranslation) || !$this->ai->isConfigured()) {
+            return null;
+        }
+
+        return function () use ($postId, $needsSummary): void {
+            $this->ai->runAutoEnrichment($postId, $needsSummary);
+        };
+    }
+
+    /**
+     * @return array{version:string,protocolVersion:int,minCliVersion:string,capabilities:list<string>}
+     */
+    private function cliVersionMeta(): array
+    {
+        $custom = $this->config->cliVersionMeta;
+        $version = is_string($custom['version'] ?? null) && $custom['version'] !== ''
+            ? $custom['version']
+            : BlogHelper::CLI_VERSION;
+        $minCliVersion = is_string($custom['minCliVersion'] ?? null) && $custom['minCliVersion'] !== ''
+            ? $custom['minCliVersion']
+            : BlogHelper::MIN_CLI_VERSION;
+        $protocolVersion = is_int($custom['protocolVersion'] ?? null) && $custom['protocolVersion'] > 0
+            ? $custom['protocolVersion']
+            : BlogHelper::PROTOCOL_VERSION;
+        $capabilities = is_array($custom['capabilities'] ?? null)
+            ? array_values(array_map('strval', $custom['capabilities']))
+            : BlogHelper::DEFAULT_CAPABILITIES;
+
+        return [
+            'version' => $version,
+            'protocolVersion' => $protocolVersion,
+            'minCliVersion' => $minCliVersion,
+            'capabilities' => $capabilities,
+        ];
+    }
+
+    /**
+     * @param array<string,string> $extraHeaders
+     */
+    private function jsonResponse(
+        int $status,
+        mixed $data,
+        array $extraHeaders = [],
+        bool $includeProtocolHeaders = false,
+        ?Closure $afterSend = null,
+    ): BlogApiResponse {
+        $meta = $this->cliVersionMeta();
+        $headers = array_merge(
+            ['Content-Type' => 'application/json; charset=utf-8'],
+            $includeProtocolHeaders
+                ? BlogHelper::buildProtocolHeaders(
+                    $this->config->headerPrefix,
+                    $this->config->emitLegacyHeaders,
+                    $meta['version'],
+                    $meta['minCliVersion'],
+                    $meta['protocolVersion'],
+                )
+                : [],
+            $extraHeaders
+        );
+        $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        return new BlogApiResponse($status, $headers, $json !== false ? $json : 'null', $afterSend);
+    }
+
+    /**
+     * @param array<string,mixed>|null $data
+     * @param array<string,string> $extraHeaders
+     */
+    private function errorResponse(
+        int $statusCode,
+        string $message,
+        ?array $data = null,
+        bool $includeProtocolHeaders = false,
+        array $extraHeaders = [],
+    ): BlogApiResponse {
+        $payload = ['statusCode' => $statusCode, 'statusMessage' => $message];
+        if ($data !== null) {
+            $payload['data'] = $data;
+        }
+
+        return $this->jsonResponse($statusCode, $payload, $extraHeaders, $includeProtocolHeaders);
+    }
+
+    private function uploadUrlPrefix(): string
+    {
+        $prefix = '/' . trim($this->config->uploadUrlPrefix, '/');
+
+        return $prefix === '/' ? '/uploads' : $prefix;
+    }
+
+    private static function requireObjectId(string $id, string $message): string
+    {
+        if (!PostUrl::isObjectId($id)) {
+            throw new ApiHttpException(404, $message);
+        }
+
+        return strtolower($id);
+    }
+
+    /**
+     * @return array<string,mixed>
+     */
+    private static function decodeJsonBody(?string $rawBody): array
+    {
+        if ($rawBody === null || trim($rawBody) === '') {
+            return [];
+        }
+        $decoded = json_decode($rawBody, true);
+        if (!is_array($decoded) || array_is_list($decoded)) {
+            throw new ApiHttpException(400, 'invalid request body');
+        }
+
+        return $decoded;
+    }
+
+    /**
+     * @param array<string,mixed> $body
+     * @return array{
+     *   title:string,
+     *   body:string,
+     *   summary:string,
+     *   status:string,
+     *   tags:list<string>,
+     *   publishedAt:?\DateTimeImmutable,
+     *   bibliography:?string,
+     *   bibliographyProvided:bool,
+     *   citationStyle:?string,
+     *   citationStyleProvided:bool
+     * }
+     */
+    private static function validatePostInput(array $body): array
+    {
+        $title = is_string($body['title'] ?? null) ? trim($body['title']) : '';
+        $content = is_string($body['body'] ?? null) ? $body['body'] : '';
+        $status = $body['status'] ?? null;
+        if (!is_string($status) || !in_array($status, BlogHelper::POST_STATUSES, true)) {
+            throw new ApiHttpException(400, 'invalid post status');
+        }
+        if (BlogHelper::isLivePostStatus($status) && ($title === '' || trim($content) === '')) {
+            throw new ApiHttpException(400, 'title and body are required');
+        }
+
+        $tags = BlogHelper::normalizeTags($body['tags'] ?? []);
+        $publishedAt = null;
+        if (isset($body['publishedAt']) && is_string($body['publishedAt']) && trim($body['publishedAt']) !== '') {
+            $publishedAt = BlogHelper::parseDateTime($body['publishedAt']);
+            if ($publishedAt === null) {
+                throw new ApiHttpException(400, 'invalid published date');
+            }
+        } elseif (array_key_exists('publishedAt', $body) && $body['publishedAt'] !== null && $body['publishedAt'] !== '') {
+            throw new ApiHttpException(400, 'invalid published date');
+        }
+
+        $bibliography = null;
+        $bibliographyProvided = array_key_exists('bibliography', $body);
+        if ($bibliographyProvided) {
+            if ($body['bibliography'] === null) {
+                $bibliography = null;
+            } elseif (is_string($body['bibliography'])) {
+                if (strlen($body['bibliography']) > BlogHelper::MAX_BIBLIOGRAPHY_BYTES) {
+                    throw new ApiHttpException(400, 'bibliography too large');
+                }
+                $normalized = str_replace(["\r\n", "\r"], "\n", $body['bibliography']);
+                $bibliography = trim($normalized) !== '' ? $normalized : null;
+            } else {
+                throw new ApiHttpException(400, 'invalid bibliography');
+            }
+        }
+
+        $citationStyle = null;
+        $citationStyleProvided = array_key_exists('citationStyle', $body);
+        if ($citationStyleProvided) {
+            if ($body['citationStyle'] === null || $body['citationStyle'] === '') {
+                $citationStyle = null;
+            } elseif (is_string($body['citationStyle'])) {
+                $trimmedStyle = strtolower(trim($body['citationStyle']));
+                if ($trimmedStyle === '') {
+                    $citationStyle = null;
+                } else {
+                    $normalizedStyle = BlogHelper::normalizeCitationStyle($trimmedStyle);
+                    if ($normalizedStyle === null) {
+                        throw new ApiHttpException(400, 'invalid citation style');
+                    }
+                    $citationStyle = $normalizedStyle;
+                }
+            } else {
+                throw new ApiHttpException(400, 'invalid citation style');
+            }
+        }
+
+        return [
+            'title' => $title,
+            'body' => $content,
+            'summary' => is_string($body['summary'] ?? null) ? trim($body['summary']) : '',
+            'status' => $status,
+            'tags' => $tags,
+            'publishedAt' => $publishedAt,
+            'bibliography' => $bibliography,
+            'bibliographyProvided' => $bibliographyProvided,
+            'citationStyle' => $citationStyle,
+            'citationStyleProvided' => $citationStyleProvided,
+        ];
+    }
+
+    /**
+     * @param array<string,mixed> $body
+     * @return array{
+     *   title:string,
+     *   body:string,
+     *   tags:list<string>,
+     *   publishedAt:?string,
+     *   bibliography?:string,
+     *   citationStyle?:?string
+     * }
+     */
+    private static function parseDraftInput(array $body, ?string $fallbackPublishedAt): array
+    {
+        $title = is_string($body['title'] ?? null) ? trim($body['title']) : '';
+        $content = is_string($body['body'] ?? null) ? $body['body'] : '';
+        $tags = BlogHelper::normalizeTags($body['tags'] ?? []);
+
+        if (!array_key_exists('publishedAt', $body)) {
+            $publishedAt = $fallbackPublishedAt !== null && $fallbackPublishedAt !== ''
+                ? BlogHelper::formatIso(BlogHelper::parseDateTime($fallbackPublishedAt))
+                : null;
+        } elseif ($body['publishedAt'] === null || $body['publishedAt'] === '') {
+            $publishedAt = null;
+        } elseif (is_string($body['publishedAt'])) {
+            $parsed = BlogHelper::parseDateTime($body['publishedAt']);
+            if ($parsed === null) {
+                throw new ApiHttpException(400, 'invalid published date');
+            }
+            $publishedAt = BlogHelper::formatIso($parsed);
+        } else {
+            throw new ApiHttpException(400, 'invalid published date');
+        }
+
+        $out = [
+            'title' => $title,
+            'body' => $content,
+            'tags' => $tags,
+            'publishedAt' => $publishedAt,
+        ];
+
+        if (array_key_exists('bibliography', $body)) {
+            if ($body['bibliography'] === null) {
+                $out['bibliography'] = '';
+            } elseif (is_string($body['bibliography'])) {
+                if (strlen($body['bibliography']) > BlogHelper::MAX_BIBLIOGRAPHY_BYTES) {
+                    throw new ApiHttpException(400, 'bibliography too large');
+                }
+                $out['bibliography'] = str_replace(["\r\n", "\r"], "\n", $body['bibliography']);
+            } else {
+                throw new ApiHttpException(400, 'invalid bibliography');
+            }
+        }
+
+        if (array_key_exists('citationStyle', $body)) {
+            if ($body['citationStyle'] === null || $body['citationStyle'] === '') {
+                $out['citationStyle'] = null;
+            } elseif (is_string($body['citationStyle'])) {
+                $trimmed = strtolower(trim($body['citationStyle']));
+                if ($trimmed === '') {
+                    $out['citationStyle'] = null;
+                } else {
+                    $normalizedStyle = BlogHelper::normalizeCitationStyle($trimmed);
+                    if ($normalizedStyle === null) {
+                        throw new ApiHttpException(400, 'invalid citation style');
+                    }
+                    $out['citationStyle'] = $normalizedStyle;
+                }
+            } else {
+                throw new ApiHttpException(400, 'invalid citation style');
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param array<string,mixed> $body
+     * @return array{name:string,url:string,description:?string,image:?string,sort:int,isActive:bool}
+     */
+    private static function validateLinkInput(array $body): array
+    {
+        $name = is_string($body['name'] ?? null) ? trim($body['name']) : '';
+        $url = is_string($body['url'] ?? null) ? trim($body['url']) : '';
+        if ($name === '' || preg_match('/\Ahttps?:\/\//i', $url) !== 1) {
+            throw new ApiHttpException(400, 'name and a valid http(s) url are required');
+        }
+        $sort = is_numeric($body['sort'] ?? null) ? (int) $body['sort'] : 0;
+
+        return [
+            'name' => $name,
+            'url' => $url,
+            'description' => is_string($body['description'] ?? null) && trim($body['description']) !== ''
+                ? trim($body['description'])
+                : null,
+            'image' => is_string($body['image'] ?? null) && trim($body['image']) !== ''
+                ? trim($body['image'])
+                : null,
+            'sort' => $sort,
+            'isActive' => ($body['isActive'] ?? true) !== false,
+        ];
+    }
+
+    /**
+     * @param array<string,mixed> $rawBody
+     */
+    private static function requestedPublishedAt(
+        array $rawBody,
+        ?\DateTimeImmutable $parsed,
+        ?\DateTimeImmutable $fallback,
+    ): ?\DateTimeImmutable {
+        if ($parsed !== null) {
+            return $parsed;
+        }
+        if (array_key_exists('publishedAt', $rawBody) && ($rawBody['publishedAt'] === null || $rawBody['publishedAt'] === '')) {
+            return null;
+        }
+
+        return $fallback;
+    }
+
+    private static function cleanString(mixed $raw, int $maxLength): string
+    {
+        if (!is_string($raw)) {
+            return '';
+        }
+
+        return mb_substr(trim($raw), 0, $maxLength, 'UTF-8');
+    }
+
+    /**
+     * @param array<string,mixed> $server
+     */
+    private static function extractClientIp(array $server): string
+    {
+        $forwarded = $server['HTTP_X_FORWARDED_FOR'] ?? null;
+        if (is_string($forwarded) && trim($forwarded) !== '') {
+            $parts = array_values(array_filter(array_map('trim', explode(',', $forwarded)), static fn(string $p): bool => $p !== ''));
+            if ($parts !== []) {
+                return $parts[count($parts) - 1];
+            }
+        }
+        $addr = trim((string) ($server['REMOTE_ADDR'] ?? ''));
+
+        return $addr !== '' ? $addr : '127.0.0.1';
+    }
+
+    /**
+     * @param array<string,mixed> $server
+     */
+    private static function isSecureRequest(array $server): bool
+    {
+        $https = strtolower((string) ($server['HTTPS'] ?? ''));
+        $proto = strtolower((string) ($server['HTTP_X_FORWARDED_PROTO'] ?? ''));
+
+        return $https === 'on' || $https === '1' || $proto === 'https';
+    }
+}

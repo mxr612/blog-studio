@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.output/
+release/
+coverage/
+vendor/
+composer.lock
+.phpunit.result.cache
+build/phpunit-cache/
+.DS_Store
+*.sqlite
+*.sqlite3
+*.sqlite-*
+.env
+.env.*
+!.env.example

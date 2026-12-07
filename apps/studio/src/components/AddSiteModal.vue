@@ -1,0 +1,93 @@
+<template>
+  <Teleport to="body">
+    <div
+      v-if="open"
+      class="modal-backdrop"
+      @click.self="emit('close')"
+    >
+      <div
+        class="modal-card add-site-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-site-modal-title"
+      >
+        <div class="modal-header">
+          <h3 id="add-site-modal-title" class="modal-title">
+            {{ initialUrl ? "重新登录站点" : "添加站点" }}
+          </h3>
+          <button
+            class="btn btn-quiet btn-sm modal-close"
+            type="button"
+            aria-label="关闭"
+            @click="emit('close')"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <SiteAuthForm
+            :initial-url="initialUrl"
+            :initial-alias="initialAlias"
+            :initial-username="initialUsername"
+            :start-at-credentials="startAtCredentials"
+            url-title=""
+            submit-title=""
+            show-cancel
+            @authenticated="(cfg, count) => emit('authenticated', cfg, count)"
+            @cancel="emit('close')"
+          />
+        </div>
+      </div>
+    </div>
+  </Teleport>
+</template>
+
+<script setup lang="ts">
+import { onBeforeUnmount, watch } from "vue";
+import type { StudioConfigView } from "../types/studio";
+import SiteAuthForm from "./SiteAuthForm.vue";
+
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    initialUrl?: string;
+    initialAlias?: string;
+    initialUsername?: string;
+    startAtCredentials?: boolean;
+  }>(),
+  {
+    initialUrl: "",
+    initialAlias: "",
+    initialUsername: "admin",
+    startAtCredentials: false,
+  },
+);
+
+const emit = defineEmits<{
+  close: [];
+  authenticated: [config: StudioConfigView, postCount: number | null];
+}>();
+
+function onKeyDown(event: KeyboardEvent) {
+  if (event.key === "Escape" && props.open) {
+    emit("close");
+  }
+}
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (isOpen) {
+      window.addEventListener("keydown", onKeyDown);
+    } else {
+      window.removeEventListener("keydown", onKeyDown);
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeyDown);
+});
+</script>

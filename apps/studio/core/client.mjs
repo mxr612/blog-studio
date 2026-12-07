@@ -1,0 +1,1213 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  CLI_NAME,
+  EXAMPLE_SITE_URL,
+  readProtocolHeader,
+} from "./brand.mjs";
+import {
+  extractManifestFeatures,
+  normalizeBaseUrl,
+  resolveEffectiveSiteFeatures,
+} from "./config.mjs";
+import {
+  CITATION_STYLES,
+  decodePostId,
+  detectImageMime,
+  isLivePostStatus,
+  isObjectId,
+  MAX_IMAGE_BYTES,
+  parseDateTimeInput,
+  POST_STATUSES,
+} from "./frontmatter.mjs";
+
+/** @typedef {import("./frontmatter.mjs").PostRecord} PostRecord */
+/** @typedef {import("./frontmatter.mjs").PostStatus} PostStatus */
+/** @typedef {import("./frontmatter.mjs").CitationStyle} CitationStyle */
+
+/**
+ * Error codes returned by the posts client and CLI.
+ * @typedef {"AUTH_REQUIRED" | "UNAUTHORIZED" | "NOT_FOUND" | "VALIDATION_ERROR" | "USAGE_ERROR" | "CONFLICT" | "AMBIGUOUS_REF" | "RATE_LIMITED" | "SERVER_ERROR" | "NETWORK_ERROR"} ApiErrorCode
+ */
+
+export class ApiError extends Error {
+  /**
+   * @param {ApiErrorCode} code
+   * @param {string} message
+   * @param {number} [status]
+   * @param {Record<string, unknown>} [details]
+   */
+  constructor(code, message, status, details) {
+    super(message);
+    this.name = "ApiError";
+    /** @type {ApiErrorCode} */
+    this.code = code;
+    /** @type {number | undefined} */
+    this.status = status;
+    /** @type {Record<string, unknown> | undefined} */
+    this.details = details;
+  }
+}
+
+/**
+ * Deterministic process exit code for an error:
+ * - 0: success
+ * - 1: runtime / network / server / AI provider failure
+ * - 2: usage / validation / conflict / ambiguous reference
+ * - 3: authentication / authorization error
+ * - 4: post or resource not found
+ * @param {unknown} error
+ * @returns {number}
+ */
+export function errorExitCode(error) {
+  if (error instanceof ApiError) {
+    if (
+      error.code === "AUTH_REQUIRED" ||
+      error.code === "UNAUTHORIZED" ||
+      error.status === 401 ||
+      error.status === 403
+    ) {
+      return 3;
+    }
+    if (error.code === "NOT_FOUND" || error.status === 404) {
+      return 4;
+    }
+    if (
+      error.code === "USAGE_ERROR" ||
+      error.code === "VALIDATION_ERROR" ||
+      error.code === "CONFLICT" ||
+      error.code === "AMBIGUOUS_REF" ||
+      error.status === 400 ||
+      error.status === 409 ||
+      error.status === 413 ||
+      error.status === 415
+    ) {
+      return 2;
+    }
+    return 1;
+  }
+  return 1;
+}
+
+/**
+ * Extract the `admin_session` cookie value from a Fetch `Response`.
+ * @param {Response} response
+ * @returns {string | null}
+ */
+export function extractAdminSessionCookie(response) {
+  const headers = response?.headers;
+  if (!headers) return null;
+
+  /** @type {string[]} */
+  let rawCookies = [];
+  if (typeof headers.getSetCookie === "function") {
+    rawCookies = headers.getSetCookie();
+  } else if (typeof headers.get === "function") {
+    const headerValue = headers.get("set-cookie");
+    if (headerValue) rawCookies = [headerValue];
+  }
+
+  for (const entry of rawCookies) {
+    const match = /(?:^|,\s*)admin_session=([^;]+)/.exec(entry);
+    if (match?.[1]) return match[1].trim();
+  }
+  return null;
+}
+
+/**
+ * Probe whether a base URL exposes the Blog Studio admin API before prompting for credentials.
+ * Uses `GET /api/admin/posts` so login rate-limits are not consumed.
+ * @param {string} rawUrl
+ * @param {typeof globalThis.fetch} [fetchImpl]
+ * @returns {Promise<{ ok: true, baseUrl: string }>}
+ */
+export async function probeSite(rawUrl, fetchImpl = globalThis.fetch) {
+  const baseUrl = normalizeBaseUrl(rawUrl);
+  let response;
+  try {
+    response = await fetchImpl(`${baseUrl}/api/admin/posts`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw Object.assign(
+      new ApiError("NETWORK_ERROR", `无法连接到 ${baseUrl}: ${detail}`),
+      { cause: error },
+    );
+  }
+  if (response.status === 401 || response.ok) {
+    return { ok: true, baseUrl };
+  }
+  throw new ApiError(
+    "SERVER_ERROR",
+    `站点返回异常状态 (${response.status})`,
+    response.status,
+  );
+}
+
+/**
+ * Normalize and deduplicate a tag list.
+ * @param {unknown[]} rawTags
+ * @returns {string[]}
+ */
+function normalizeTags(rawTags) {
+  /** @type {string[]} */
+  const out = [];
+  const seen = new Set();
+  for (const raw of rawTags) {
+    if (typeof raw !== "string") continue;
+    const tag = raw.trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+  }
+  return out;
+}
+
+/**
+ * Build a validated payload for `POST /api/admin/posts`.
+ * @param {{
+ *   title?: unknown,
+ *   summary?: unknown,
+ *   body?: unknown,
+ *   status?: unknown,
+ *   tags?: unknown,
+ *   publishedAt?: unknown,
+ *   bibliography?: unknown,
+ *   citationStyle?: unknown,
+ * }} input
+ * @returns {{
+ *   title: string,
+ *   summary: string,
+ *   body: string,
+ *   status: PostStatus,
+ *   tags: string[],
+ *   publishedAt: string | null,
+ *   bibliography?: string | null,
+ *   citationStyle?: CitationStyle | null,
+ * }}
+ */
+export function buildCreatePayload(input) {
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  const body = typeof input.body === "string" ? input.body : "";
+  const summary = typeof input.summary === "string" ? input.summary.trim() : "";
+  const status = /** @type {PostStatus} */ (
+    input.status === undefined || input.status === null ? "draft" : input.status
+  );
+
+  if (!POST_STATUSES.includes(status)) {
+    throw new ApiError(
+      "VALIDATION_ERROR",
+      `invalid post status "${String(status)}"; expected one of ${POST_STATUSES.join(", ")}`,
+      400,
+    );
+  }
+  if (isLivePostStatus(status)) {
+    if (!title) {
+      throw new ApiError("VALIDATION_ERROR", "title is required", 400);
+    }
+    if (!body.trim()) {
+      throw new ApiError("VALIDATION_ERROR", "body is required", 400);
+    }
+  }
+
+  const tags = Array.isArray(input.tags) ? normalizeTags(input.tags) : [];
+
+  let publishedAt = /** @type {string | null} */ (null);
+  if (typeof input.publishedAt === "string" && input.publishedAt.trim()) {
+    const parsed = parseDateTimeInput(input.publishedAt);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new ApiError(
+        "VALIDATION_ERROR",
+        `invalid publishedAt "${input.publishedAt}"`,
+        400,
+      );
+    }
+    if (isLivePostStatus(status)) {
+      publishedAt = parsed.toISOString();
+    }
+  }
+
+  const payload = {
+    title,
+    summary,
+    body,
+    status,
+    tags,
+    publishedAt,
+  };
+  if (input.bibliography !== undefined) {
+    payload.bibliography = normalizeBibliographyInput(input.bibliography);
+  }
+  if (input.citationStyle !== undefined) {
+    payload.citationStyle = normalizeCitationStyleInput(input.citationStyle);
+  }
+  return payload;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function normalizeBibliographyInput(raw) {
+  if (raw === null) return null;
+  if (typeof raw !== "string") {
+    throw new ApiError("VALIDATION_ERROR", "invalid bibliography", 400);
+  }
+  const normalized = raw.replace(/\r\n?/g, "\n");
+  return normalized.trim() ? normalized : null;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {CitationStyle | null}
+ */
+function normalizeCitationStyleInput(raw) {
+  if (raw === null || raw === "") return null;
+  if (typeof raw !== "string") {
+    throw new ApiError("VALIDATION_ERROR", "invalid citationStyle", 400);
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (!CITATION_STYLES.includes(/** @type {CitationStyle} */ (trimmed))) {
+    throw new ApiError(
+      "VALIDATION_ERROR",
+      `invalid citationStyle "${trimmed}"; expected one of ${CITATION_STYLES.join(", ")}`,
+      400,
+    );
+  }
+  return /** @type {CitationStyle} */ (trimmed);
+}
+
+/**
+ * Resolve updated tag array from base tags and replace/add/remove patch fields.
+ * @param {string[] | undefined} existingTags
+ * @param {{ tags?: string[], addTags?: string[], removeTags?: string[] }} patch
+ * @returns {string[]}
+ */
+function mergeTagPatch(existingTags, patch) {
+  const baseTags = Array.isArray(patch.tags)
+    ? patch.tags
+    : Array.isArray(existingTags)
+      ? existingTags
+      : [];
+  const added = Array.isArray(patch.addTags) ? patch.addTags : [];
+  const removedSet = new Set(
+    Array.isArray(patch.removeTags)
+      ? patch.removeTags.map((t) => t.trim()).filter(Boolean)
+      : [],
+  );
+  return normalizeTags([...baseTags, ...added]).filter(
+    (tag) => !removedSet.has(tag),
+  );
+}
+
+/**
+ * Resolve `publishedAt` for update/draft payloads while validating incoming timestamps.
+ * @param {string | null | undefined} fallbackPublishedAt
+ * @param {{ publishedAt?: string | null, hasPublishedAt?: boolean, clearPublishedAt?: boolean }} patch
+ * @param {boolean} allowTimestamp
+ * @returns {string | null}
+ */
+function resolveMergedPublishedAt(fallbackPublishedAt, patch, allowTimestamp) {
+  if (!allowTimestamp || patch.clearPublishedAt) {
+    return null;
+  }
+  if (patch.hasPublishedAt) {
+    if (patch.publishedAt === null || patch.publishedAt === "") {
+      return null;
+    }
+    const parsed = parseDateTimeInput(String(patch.publishedAt));
+    if (Number.isNaN(parsed.getTime())) {
+      throw new ApiError(
+        "VALIDATION_ERROR",
+        `invalid publishedAt "${String(patch.publishedAt)}"`,
+        400,
+      );
+    }
+    return parsed.toISOString();
+  }
+  return fallbackPublishedAt ?? null;
+}
+
+/**
+ * Merge partial edits onto an existing post without dropping fields such as
+ * `publishedAt` on partial updates of published articles.
+ * @param {PostRecord} existing
+ * @param {{
+ *   title?: string,
+ *   summary?: string,
+ *   body?: string,
+ *   status?: PostStatus | string,
+ *   tags?: string[],
+ *   addTags?: string[],
+ *   removeTags?: string[],
+ *   publishedAt?: string | null,
+ *   hasPublishedAt?: boolean,
+ *   clearPublishedAt?: boolean,
+ *   bibliography?: string | null,
+ *   citationStyle?: CitationStyle | string | null,
+ * }} [patch]
+ * @returns {{
+ *   title: string,
+ *   summary: string,
+ *   body: string,
+ *   status: PostStatus,
+ *   tags: string[],
+ *   publishedAt: string | null,
+ *   bibliography?: string | null,
+ *   citationStyle?: CitationStyle | null,
+ * }}
+ */
+export function buildUpdatePayload(existing, patch = {}) {
+  const title = (
+    patch.title !== undefined ? patch.title : (existing.title ?? "")
+  ).trim();
+  const summary = (
+    patch.summary !== undefined ? patch.summary : (existing.summary ?? "")
+  ).trim();
+  const body = patch.body !== undefined ? patch.body : (existing.body ?? "");
+  const status = /** @type {PostStatus} */ (
+    patch.status !== undefined ? patch.status : existing.status
+  );
+
+  if (!POST_STATUSES.includes(status)) {
+    throw new ApiError(
+      "VALIDATION_ERROR",
+      `invalid post status "${String(status)}"; expected one of ${POST_STATUSES.join(", ")}`,
+      400,
+    );
+  }
+  if (isLivePostStatus(status)) {
+    if (!title) {
+      throw new ApiError("VALIDATION_ERROR", "title is required", 400);
+    }
+    if (!body.trim()) {
+      throw new ApiError("VALIDATION_ERROR", "body is required", 400);
+    }
+  }
+
+  const payload = {
+    title,
+    summary,
+    body,
+    status,
+    tags: mergeTagPatch(existing.tags, patch),
+    publishedAt: resolveMergedPublishedAt(
+      existing.publishedAt,
+      patch,
+      isLivePostStatus(status),
+    ),
+  };
+  if (patch.bibliography !== undefined) {
+    payload.bibliography = normalizeBibliographyInput(patch.bibliography);
+  } else if (
+    existing.bibliography !== undefined &&
+    existing.bibliography !== null
+  ) {
+    payload.bibliography = normalizeBibliographyInput(existing.bibliography);
+  }
+  if (patch.citationStyle !== undefined) {
+    payload.citationStyle = normalizeCitationStyleInput(patch.citationStyle);
+  } else if (
+    existing.citationStyle !== undefined &&
+    existing.citationStyle !== null
+  ) {
+    payload.citationStyle = normalizeCitationStyleInput(existing.citationStyle);
+  }
+  return payload;
+}
+
+/**
+ * Merge partial edits onto an existing post's active staged draft (if present)
+ * or live fields when staging changes for `PUT /api/admin/posts/:id/draft`.
+ * @param {PostRecord} existing
+ * @param {{
+ *   title?: string,
+ *   body?: string,
+ *   tags?: string[],
+ *   addTags?: string[],
+ *   removeTags?: string[],
+ *   publishedAt?: string | null,
+ *   hasPublishedAt?: boolean,
+ *   clearPublishedAt?: boolean,
+ *   bibliography?: string | null,
+ *   citationStyle?: CitationStyle | string | null,
+ * }} [patch]
+ * @returns {{
+ *   title: string,
+ *   body: string,
+ *   tags: string[],
+ *   publishedAt: string | null,
+ *   bibliography?: string | null,
+ *   citationStyle?: CitationStyle | null,
+ * }}
+ */
+export function buildDraftPayload(existing, patch = {}) {
+  const staged =
+    isLivePostStatus(existing.status) &&
+    existing.draft &&
+    typeof existing.draft === "object" &&
+    !Array.isArray(existing.draft)
+      ? existing.draft
+      : null;
+  const base = staged ?? existing;
+
+  const title = (
+    patch.title !== undefined ? patch.title : (base.title ?? "")
+  ).trim();
+  const body = patch.body !== undefined ? patch.body : (base.body ?? "");
+  const fallbackPublishedAt =
+    base.publishedAt !== undefined ? base.publishedAt : existing.publishedAt;
+
+  const payload = {
+    title,
+    body,
+    tags: mergeTagPatch(base.tags, patch),
+    publishedAt: resolveMergedPublishedAt(fallbackPublishedAt, patch, true),
+  };
+  if (patch.bibliography !== undefined) {
+    payload.bibliography =
+      patch.bibliography === null
+        ? ""
+        : (normalizeBibliographyInput(patch.bibliography) ?? "");
+  } else if (base.bibliography !== undefined && base.bibliography !== null) {
+    payload.bibliography = base.bibliography;
+  }
+  if (patch.citationStyle !== undefined) {
+    payload.citationStyle = normalizeCitationStyleInput(patch.citationStyle);
+  } else if (base.citationStyle !== undefined && base.citationStyle !== null) {
+    payload.citationStyle = normalizeCitationStyleInput(base.citationStyle);
+  }
+  return payload;
+}
+
+/**
+ * Extract the reference token from an id, slug, Base58 slug, `/blog/...` path, or full URL.
+ * @param {string} rawRef
+ * @returns {string}
+ */
+function normalizePostRef(rawRef) {
+  let text = rawRef.trim();
+  if (!text) return "";
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      text = new URL(text).pathname;
+    } catch {
+      return text;
+    }
+  }
+  const pathMatch = /^(?:\/(?:zh|en))?\/blog\/([^/?#]+)/.exec(text);
+  if (pathMatch?.[1]) return pathMatch[1];
+  return text.replace(/^\/+|\/+$/g, "");
+}
+
+/**
+ * Parse an error response body safely.
+ * @param {Response} response
+ * @returns {Promise<{ statusMessage?: string, message?: string }>}
+ */
+async function readErrorBody(response) {
+  try {
+    const text = await response.text();
+    if (!text) return {};
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object"
+      ? /** @type {{ statusMessage?: string, message?: string }} */ (parsed)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Map a failed HTTP status to a structured {@link ApiError}.
+ * @param {number} status
+ * @param {string} fallbackMessage
+ * @param {{ statusMessage?: string, message?: string }} body
+ * @returns {ApiError}
+ */
+function httpStatusToApiError(status, fallbackMessage, body) {
+  const message = body.statusMessage || body.message || fallbackMessage;
+  if (status === 401 || status === 403) {
+    return new ApiError("UNAUTHORIZED", message, status);
+  }
+  if (status === 404) {
+    return new ApiError("NOT_FOUND", message, status);
+  }
+  if (status === 429) {
+    return new ApiError("RATE_LIMITED", message, status);
+  }
+  if (status === 400 || status === 409 || status === 413 || status === 415) {
+    return new ApiError("VALIDATION_ERROR", message, status);
+  }
+  return new ApiError("SERVER_ERROR", message, status);
+}
+
+/**
+ * Create an HTTP client for `/api/admin/*` endpoints.
+ * @param {{
+ *   baseUrl: string,
+ *   token?: string,
+ *   cookie?: string,
+ *   username?: string,
+ *   password?: string,
+ *   fetchImpl?: typeof globalThis.fetch,
+ *   onCookieUpdate?: (cookie: string) => void | Promise<void>,
+ * }} config
+ */
+export function createPostsClient(config) {
+  const baseUrl = config.baseUrl.replace(/\/+$/, "");
+  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  let token = config.token?.trim() || undefined;
+  let cookie = config.cookie?.trim() || undefined;
+  let username = config.username;
+  let password = config.password;
+  /** @type {{ cliVersion: string, minCliVersion: string, protocolVersion: number } | null} */
+  let lastServerVersion = null;
+
+  /**
+   * Perform a raw HTTP call without automatic auth injection.
+   * @param {string} method
+   * @param {string} endpoint
+   * @param {{ body?: unknown, formData?: FormData, accept?: string, headers?: Record<string, string> }} [opts]
+   * @returns {Promise<Response>}
+   */
+  async function rawFetch(method, endpoint, opts = {}) {
+    const url = `${baseUrl}${endpoint}`;
+    /** @type {Record<string, string>} */
+    const headers = {
+      Accept: opts.accept ?? "application/json",
+      ...(opts.headers ?? {}),
+    };
+    /** @type {BodyInit | undefined} */
+    let requestBody;
+    if (opts.formData) {
+      requestBody = opts.formData;
+    } else if (opts.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      requestBody = JSON.stringify(opts.body);
+    }
+
+    try {
+      return await fetchImpl(url, {
+        method,
+        headers,
+        body: requestBody,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new ApiError(
+        "NETWORK_ERROR",
+        `Request to ${url} failed: ${detail}`,
+      );
+    }
+  }
+
+  /**
+   * Authenticate with username/password and capture the session cookie.
+   * @param {string} [user]
+   * @param {string} [pass]
+   * @returns {Promise<{ cookie: string, username: string }>}
+   */
+  async function login(user = username ?? "admin", pass = password ?? "") {
+    if (!pass) {
+      throw new ApiError(
+        "AUTH_REQUIRED",
+        "Admin password is required to sign in",
+        401,
+      );
+    }
+    const response = await rawFetch("POST", "/api/admin/login", {
+      body: { username: user, password: pass },
+    });
+    if (!response.ok) {
+      const errBody = await readErrorBody(response);
+      throw httpStatusToApiError(
+        response.status,
+        `Login failed with HTTP ${response.status}`,
+        errBody,
+      );
+    }
+    const nextCookie = extractAdminSessionCookie(response);
+    if (!nextCookie) {
+      throw new ApiError(
+        "SERVER_ERROR",
+        "Login succeeded but server did not return an admin_session cookie",
+        response.status,
+      );
+    }
+    cookie = nextCookie;
+    username = user;
+    password = pass;
+    token = undefined;
+    await config.onCookieUpdate?.(nextCookie);
+    return { cookie: nextCookie, username: user };
+  }
+
+  /**
+   * Execute an authenticated request against an `/api/admin/*` route.
+   * @template T
+   * @param {string} method
+   * @param {string} endpoint
+   * @param {{ body?: unknown, formData?: FormData, accept?: string, responseType?: "json" | "buffer", retryAuth?: boolean }} [opts]
+   * @returns {Promise<T>}
+   */
+  async function request(method, endpoint, opts = {}) {
+    const retryAuth = opts.retryAuth ?? true;
+    /** @type {Record<string, string>} */
+    const authHeaders = {};
+    if (token) {
+      authHeaders.Authorization = `Bearer ${token}`;
+    } else if (cookie) {
+      authHeaders.Cookie = `admin_session=${cookie}`;
+    } else if (username && password) {
+      await login(username, password);
+      authHeaders.Cookie = `admin_session=${cookie}`;
+    } else {
+      throw new ApiError(
+        "AUTH_REQUIRED",
+        `No credentials configured for ${baseUrl}. Run "${CLI_NAME} login --url ${baseUrl}" or pass --token.`,
+        401,
+      );
+    }
+
+    const response = await rawFetch(method, endpoint, {
+      body: opts.body,
+      formData: opts.formData,
+      accept: opts.accept,
+      headers: authHeaders,
+    });
+
+    if (
+      response.status === 401 &&
+      !token &&
+      retryAuth &&
+      username &&
+      password
+    ) {
+      cookie = undefined;
+      await login(username, password);
+      return request(method, endpoint, {
+        body: opts.body,
+        formData: opts.formData,
+        accept: opts.accept,
+        responseType: opts.responseType,
+        retryAuth: false,
+      });
+    }
+
+    if (!response.ok) {
+      const errBody = await readErrorBody(response);
+      throw httpStatusToApiError(
+        response.status,
+        `HTTP ${response.status} ${response.statusText || "error"}`,
+        errBody,
+      );
+    }
+
+    const headerCliVersion = readProtocolHeader(response.headers, "cli-version");
+    if (headerCliVersion) {
+      const headerMinCli = readProtocolHeader(
+        response.headers,
+        "min-cli-version",
+      );
+      const headerProtoRaw = readProtocolHeader(
+        response.headers,
+        "protocol-version",
+      );
+      const parsedProto = Number.parseInt(headerProtoRaw ?? "", 10);
+      lastServerVersion = {
+        cliVersion: headerCliVersion,
+        minCliVersion: headerMinCli || "1.0.0",
+        protocolVersion:
+          Number.isFinite(parsedProto) && parsedProto >= 1 ? parsedProto : 1,
+      };
+    }
+
+    if (opts.responseType === "buffer") {
+      const buffer = Buffer.from(await response.arrayBuffer());
+      return /** @type {T} */ ({
+        buffer,
+        contentType: response.headers?.get?.("content-type") ?? "",
+      });
+    }
+
+    const text = await response.text();
+    return /** @type {T} */ (text ? JSON.parse(text) : null);
+  }
+
+  return {
+    baseUrl,
+    authType() {
+      if (token) return "bearer";
+      if (cookie) return "cookie";
+      if (username && password) return "credentials";
+      return "none";
+    },
+    serverVersionInfo() {
+      return lastServerVersion ? { ...lastServerVersion } : null;
+    },
+    /**
+     * Fetch the remote site's CLI & Skill manifest.
+     * @returns {Promise<{
+     *   version: string,
+     *   protocolVersion: number,
+     *   minCliVersion: string,
+     *   features?: { posts: boolean, comments: boolean, links: boolean },
+     *   capabilities: string[],
+     *   bundleSha256: string,
+     *   skillSha256: string,
+     *   files: Array<{ path: string, sha256: string, size: number, executable: boolean }>,
+     * }>}
+     */
+    getCliManifest() {
+      return request("GET", "/api/admin/cli/manifest");
+    },
+    /**
+     * Fetch the verified remote CLI & Skill bundle payload.
+     * @returns {Promise<{
+     *   version: string,
+     *   protocolVersion: number,
+     *   minCliVersion: string,
+     *   capabilities: string[],
+     *   bundleSha256: string,
+     *   skillSha256: string,
+     *   files: Array<{ path: string, sha256: string, size: number, executable: boolean, contentBase64: string }>,
+     * }>}
+     */
+    getCliBundle() {
+      return request("GET", "/api/admin/cli/bundle");
+    },
+    login,
+    async logout() {
+      if (cookie) {
+        await rawFetch("POST", "/api/admin/logout", {
+          headers: { Cookie: `admin_session=${cookie}` },
+        }).catch(() => {});
+      }
+      cookie = undefined;
+    },
+    /** @returns {Promise<PostRecord[]>} */
+    listPosts() {
+      return request("GET", "/api/admin/posts");
+    },
+    /**
+     * @param {string} id
+     * @returns {Promise<PostRecord>}
+     */
+    getPost(id) {
+      return request("GET", `/api/admin/posts/${encodeURIComponent(id)}`);
+    },
+    /**
+     * Resolve a post by 24-hex ObjectId, Base58 slug/URL, full slug, or unique slug/id prefix.
+     * @param {string} ref
+     * @param {PostRecord[]} [cachedPosts]
+     * @returns {Promise<PostRecord>}
+     */
+    async resolvePost(ref, cachedPosts) {
+      const target = normalizePostRef(ref);
+      if (!target) {
+        throw new ApiError("USAGE_ERROR", "Post reference is required", 400);
+      }
+      if (isObjectId(target)) {
+        return this.getPost(target);
+      }
+      const prefix = target.split("-", 1)[0] ?? target;
+      const decoded = decodePostId(prefix);
+      if (decoded) {
+        return this.getPost(decoded);
+      }
+
+      const posts = cachedPosts ?? (await this.listPosts());
+      const exact = posts.find((post) => post.slug === target);
+      if (exact) {
+        if (exact.body !== undefined) return exact;
+        if (exact.id) return this.getPost(exact.id);
+      }
+
+      const matches = posts.filter(
+        (post) =>
+          post.slug.startsWith(target) ||
+          (typeof post.id === "string" && post.id.startsWith(target)),
+      );
+      if (matches.length === 1 && matches[0]) {
+        const hit = matches[0];
+        if (hit.body !== undefined) return hit;
+        if (hit.id) return this.getPost(hit.id);
+      }
+      if (matches.length > 1) {
+        throw new ApiError(
+          "AMBIGUOUS_REF",
+          `Post reference "${ref}" matched ${matches.length} posts: ${matches
+            .slice(0, 5)
+            .map((p) => `${p.slug} (${p.id})`)
+            .join(", ")}`,
+          409,
+          {
+            matches: matches.map((p) => ({
+              id: p.id,
+              slug: p.slug,
+              title: p.title,
+            })),
+          },
+        );
+      }
+      throw new ApiError("NOT_FOUND", `Post "${ref}" not found`, 404);
+    },
+    /**
+     * @param {ReturnType<typeof buildCreatePayload>} payload
+     * @returns {Promise<PostRecord>}
+     */
+    createPost(payload) {
+      return request("POST", "/api/admin/posts", { body: payload });
+    },
+    /**
+     * @param {string} id
+     * @param {ReturnType<typeof buildUpdatePayload>} payload
+     * @returns {Promise<PostRecord>}
+     */
+    updatePost(id, payload) {
+      return request("PUT", `/api/admin/posts/${encodeURIComponent(id)}`, {
+        body: payload,
+      });
+    },
+    /**
+     * @param {string} id
+     * @param {{
+     *   title?: string,
+     *   body?: string,
+     *   tags?: string[],
+     *   publishedAt?: string | null,
+     * }} payload
+     * @returns {Promise<PostRecord>}
+     */
+    savePostDraft(id, payload) {
+      return request(
+        "PUT",
+        `/api/admin/posts/${encodeURIComponent(id)}/draft`,
+        { body: payload },
+      );
+    },
+    /**
+     * @param {string} id
+     * @returns {Promise<PostRecord>}
+     */
+    discardPostDraft(id) {
+      return request(
+        "DELETE",
+        `/api/admin/posts/${encodeURIComponent(id)}/draft`,
+      );
+    },
+    /**
+     * @param {string} id
+     * @returns {Promise<{ ok: boolean, id: string, status: string, updatedAt: string }>}
+     */
+    archivePost(id) {
+      return request("DELETE", `/api/admin/posts/${encodeURIComponent(id)}`);
+    },
+    /**
+     * @param {string} id
+     * @returns {Promise<PostRecord>}
+     */
+    translatePost(id) {
+      return request(
+        "POST",
+        `/api/admin/posts/${encodeURIComponent(id)}/translate`,
+        { body: { fields: ["title", "summary", "body"] } },
+      );
+    },
+    /**
+     * @param {string} id
+     * @returns {Promise<PostRecord>}
+     */
+    summarizePost(id) {
+      return request(
+        "POST",
+        `/api/admin/posts/${encodeURIComponent(id)}/summary`,
+      );
+    },
+    /**
+     * Validate and upload an image to `/api/admin/upload`.
+     * @param {string} filePath
+     * @param {{ buffer?: Buffer | Uint8Array, filename?: string }} [override]
+     * @returns {Promise<{ url: string }>}
+     */
+    async uploadImage(filePath, override = {}) {
+      let buf;
+      if (override.buffer !== undefined) {
+        buf = Buffer.isBuffer(override.buffer)
+          ? override.buffer
+          : Buffer.from(override.buffer);
+      } else {
+        try {
+          buf = await readFile(filePath);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            `Cannot read image file "${filePath}": ${detail}`,
+            400,
+          );
+        }
+      }
+
+      if (buf.length === 0) {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          `Image file "${filePath}" is empty`,
+          400,
+        );
+      }
+      if (buf.length > MAX_IMAGE_BYTES) {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          `Image "${filePath}" is ${buf.length} bytes (max ${MAX_IMAGE_BYTES} bytes)`,
+          413,
+        );
+      }
+
+      const mime = detectImageMime(buf);
+      if (!mime) {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          `Unsupported image format for "${filePath}" (expected PNG, JPEG, GIF, or WebP)`,
+          415,
+        );
+      }
+
+      const filename = override.filename ?? path.basename(filePath);
+      const form = new FormData();
+      form.append(
+        "file",
+        new Blob([new Uint8Array(buf)], { type: mime }),
+        filename,
+      );
+      return request("POST", "/api/admin/upload", { formData: form });
+    },
+    /**
+     * @param {{ page?: number, status?: string }} [query]
+     * @returns {Promise<{
+     *   items: Record<string, unknown>[],
+     *   mode: "pending" | "all",
+     *   page: number,
+     *   pageSize: number,
+     *   total: number,
+     *   totalPages: number,
+     *   labels: (string | null)[],
+     * }>}
+     */
+    listComments(query = {}) {
+      const page = query.page ?? 1;
+      const status =
+        typeof query.status === "string" && query.status.trim()
+          ? `&status=${encodeURIComponent(query.status.trim())}`
+          : "";
+      return request(
+        "GET",
+        `/api/admin/comments?page=${encodeURIComponent(String(page))}${status}`,
+      );
+    },
+    /**
+     * @param {string} id
+     * @param {{ status: string, reply?: string }} payload
+     * @returns {Promise<{
+     *   ok: boolean,
+     *   status: string,
+     *   replied: boolean,
+     *   cascadedCount?: number,
+     *   addedRules?: { kind: string, value: string }[],
+     * }>}
+     */
+    moderateComment(id, payload) {
+      return request("PATCH", `/api/admin/comments/${encodeURIComponent(id)}`, {
+        body: payload,
+      });
+    },
+    /** @returns {Promise<Record<string, unknown>[]>} */
+    listCommentSpamRules() {
+      return request("GET", "/api/admin/comment-spam-rules");
+    },
+    /**
+     * @param {{ kind: "email" | "domain", value: string, applyExisting?: boolean }} payload
+     * @returns {Promise<{ ok: boolean, rule: Record<string, unknown>, cascadedCount: number }>}
+     */
+    createCommentSpamRule(payload) {
+      return request("POST", "/api/admin/comment-spam-rules", {
+        body: payload,
+      });
+    },
+    /**
+     * @param {string} id
+     * @returns {Promise<{ ok: boolean, id: string }>}
+     */
+    deleteCommentSpamRule(id) {
+      return request(
+        "DELETE",
+        `/api/admin/comment-spam-rules/${encodeURIComponent(id)}`,
+      );
+    },
+    /** @returns {Promise<Record<string, unknown>[]>} */
+    listLinks() {
+      return request("GET", "/api/admin/links");
+    },
+    /**
+     * @param {Record<string, unknown>} payload
+     * @returns {Promise<Record<string, unknown>>}
+     */
+    createLink(payload) {
+      return request("POST", "/api/admin/links", { body: payload });
+    },
+    /**
+     * @param {string} id
+     * @param {Record<string, unknown>} payload
+     * @returns {Promise<Record<string, unknown>>}
+     */
+    updateLink(id, payload) {
+      return request("PUT", `/api/admin/links/${encodeURIComponent(id)}`, {
+        body: payload,
+      });
+    },
+    /**
+     * @param {string} id
+     * @returns {Promise<{ ok: boolean }>}
+     */
+    deleteLink(id) {
+      return request("DELETE", `/api/admin/links/${encodeURIComponent(id)}`);
+    },
+    /** @returns {Promise<Record<string, unknown>>} */
+    listBackups() {
+      return request("GET", "/api/admin/backups");
+    },
+    /** @returns {Promise<{ ok: boolean, backup: Record<string, unknown> }>} */
+    createBackup() {
+      return request("POST", "/api/admin/backups");
+    },
+    /**
+     * Download a gzipped backup archive buffer.
+     * @param {string} name
+     * @returns {Promise<{ buffer: Buffer, contentType: string }>}
+     */
+    downloadBackup(name) {
+      return request("GET", `/api/admin/backups/${encodeURIComponent(name)}`, {
+        responseType: "buffer",
+        accept: "application/gzip, application/octet-stream, */*",
+      });
+    },
+    /**
+     * @param {string} name
+     * @returns {Promise<{ ok: boolean, name: string, key: string }>}
+     */
+    deleteBackup(name) {
+      return request(
+        "DELETE",
+        `/api/admin/backups/${encodeURIComponent(name)}`,
+      );
+    },
+    /**
+     * @param {string} name
+     * @param {{ confirm?: boolean, dryRun?: boolean }} payload
+     * @returns {Promise<Record<string, unknown>>}
+     */
+    restoreBackup(name, payload) {
+      return request(
+        "POST",
+        `/api/admin/backups/${encodeURIComponent(name)}/restore`,
+        { body: payload },
+      );
+    },
+  };
+}
+
+/**
+ * Verify admin connectivity and credentials without requiring `posts` to be enabled.
+ * Prefers `/api/admin/cli/manifest` (which reports server `features`) and falls back cleanly
+ * for older servers where manifest returns 404.
+ * @param {ReturnType<typeof createPostsClient>} client
+ * @param {{
+ *   featureOverrides?: Partial<Record<"posts" | "comments" | "links", boolean>> | null,
+ *   includePostCount?: boolean,
+ * }} [options]
+ * @returns {Promise<{
+ *   ok: true,
+ *   manifest: Awaited<ReturnType<ReturnType<typeof createPostsClient>["getCliManifest"]>> | null,
+ *   detectedFeatures: Partial<Record<"posts" | "comments" | "links", boolean>> | null,
+ *   features: { posts: boolean, comments: boolean, links: boolean },
+ *   postCount: number | null,
+ * }>}
+ */
+export async function verifyAdminConnection(
+  client,
+  { featureOverrides, includePostCount = true } = {},
+) {
+  /** @type {Awaited<ReturnType<typeof client.getCliManifest>>} */
+  let manifest;
+  try {
+    manifest = await client.getCliManifest();
+  } catch (error) {
+    if (!(
+      error instanceof ApiError &&
+      (error.code === "NOT_FOUND" || error.status === 404)
+    )) {
+      throw error;
+    }
+    const features = resolveEffectiveSiteFeatures(undefined, featureOverrides);
+    /** @type {number | null} */
+    let postCount = null;
+    if (features.posts) {
+      const posts = await client.listPosts();
+      postCount = posts.length;
+    } else if (features.links) {
+      await client.listLinks();
+    } else if (features.comments) {
+      await client.listComments({ page: 1 });
+    } else {
+      await client.listPosts();
+    }
+    return {
+      ok: true,
+      manifest: null,
+      detectedFeatures: null,
+      features,
+      postCount,
+    };
+  }
+
+  let detectedFeatures = extractManifestFeatures(manifest) ?? null;
+  let features = resolveEffectiveSiteFeatures(
+    detectedFeatures,
+    featureOverrides,
+  );
+  /** @type {number | null} */
+  let postCount = null;
+  if (includePostCount && features.posts) {
+    try {
+      const posts = await client.listPosts();
+      postCount = posts.length;
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.code === "NOT_FOUND" || error.status === 404)
+      ) {
+        detectedFeatures = { ...(detectedFeatures ?? {}), posts: false };
+        features = resolveEffectiveSiteFeatures(
+          detectedFeatures,
+          featureOverrides,
+        );
+        postCount = null;
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    manifest,
+    detectedFeatures,
+    features,
+    postCount,
+  };
+}

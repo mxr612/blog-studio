@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  js-ts-and-conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: pdo, pdo_sqlite, json, dom, mbstring
+          tools: composer:v2
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile || pnpm install
+          composer --working-dir=sdks/php install --no-interaction --no-progress
+      - name: Build & typecheck JS/TS workspace
+        run: |
+          pnpm build
+          pnpm typecheck
+      - name: Run Vitest unit & live PHP conformance suite
+        run: pnpm test
+
+  php-sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php-version: ["8.2", "8.3", "8.4"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: pdo, pdo_sqlite, json, dom, mbstring
+          tools: composer:v2
+      - name: Install Composer dependencies
+        run: composer --working-dir=sdks/php install --no-interaction --no-progress
+      - name: Lint PHP sources & tests
+        run: find sdks/php/src sdks/php/tests -name '*.php' -exec php -l {} +
+      - name: Run PHPUnit suite
+        run: composer --working-dir=sdks/php test

@@ -1,0 +1,39 @@
+{
+  "name": "@blog-studio/nuxt",
+  "version": "1.2.0",
+  "description": "Nuxt / Nitro / H3 integration adapter for Blog Studio Protocol v2",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@blog-studio/protocol": "workspace:*",
+    "@blog-studio/server": "workspace:*",
+    "@blog-studio/vue": "workspace:*"
+  },
+  "peerDependencies": {
+    "h3": "^1.8.0 || ^2.0.0",
+    "nuxt": "^3.12.0 || ^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "h3": {
+      "optional": true
+    },
+    "nuxt": {
+      "optional": true
+    }
+  }
+}

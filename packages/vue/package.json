@@ -1,0 +1,39 @@
+{
+  "name": "@blog-studio/vue",
+  "version": "1.2.0",
+  "description": "Vue 3 composables, prose/citation/Mermaid/lightbox components, and PoW comment widget for Blog Studio Protocol v2",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./dist/blog-prose.css"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "vite build && vue-tsc -p tsconfig.build.json",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@blog-studio/protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "mermaid": "^11.0.0 || ^12.0.0",
+    "vue": "^3.4.0"
+  },
+  "peerDependenciesMeta": {
+    "mermaid": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "mermaid": "^12.4.1",
+    "vite": "^6.1.1"
+  }
+}

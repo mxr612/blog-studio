@@ -1,0 +1,907 @@
+<template>
+  <section class="table-workspace" aria-label="友情链接表格管理">
+    <header class="editor-topbar table-topbar">
+      <div class="topbar-group topbar-left">
+        <span class="topbar-title">友情链接</span>
+        <span class="badge">{{ persistedCount }} 条</span>
+        <span
+          v-if="statusNote"
+          class="muted"
+          style="font-size: 12px"
+          role="status"
+        >
+          {{ statusNote }}
+        </span>
+      </div>
+
+      <div class="topbar-group topbar-right">
+        <div class="table-search-wrap">
+          <input
+            v-model="search"
+            class="table-search-input"
+            type="search"
+            placeholder="过滤名称、URL 或简介..."
+            aria-label="过滤友情链接"
+          />
+          <button
+            v-if="search"
+            class="table-search-clear"
+            type="button"
+            title="清空过滤"
+            aria-label="清空过滤"
+            @click="search = ''"
+          >
+            ×
+          </button>
+        </div>
+        <button
+          class="btn btn-primary btn-sm"
+          type="button"
+          @click="addDraftRow"
+        >
+          + 新增友链
+        </button>
+      </div>
+    </header>
+
+    <div class="table-scroll">
+      <div v-if="loading" class="empty-state">加载友链列表...</div>
+
+      <div v-else-if="rows.length === 0" class="empty-state">
+        <div>还没有添加任何友情链接</div>
+        <button class="btn btn-primary" type="button" @click="addDraftRow">
+          + 新增第一条友链
+        </button>
+      </div>
+
+      <div v-else-if="filteredRows.length === 0" class="empty-state">
+        <div>没有匹配“{{ search.trim() }}”的友链</div>
+        <button class="btn btn-quiet btn-sm" type="button" @click="search = ''">
+          清空过滤条件
+        </button>
+      </div>
+
+      <div v-else class="links-table-card">
+        <div class="links-table-wrap">
+          <table class="links-table">
+            <thead>
+              <tr>
+                <th class="col-drag" aria-label="排序" />
+                <th class="col-name">站点名称</th>
+                <th class="col-url">站点 URL</th>
+                <th class="col-desc">简介</th>
+                <th class="col-image">头像 URL</th>
+                <th class="col-active">公开</th>
+                <th class="col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody ref="tbodyRef">
+              <tr
+                v-for="row in filteredRows"
+                :key="row.key"
+                :data-row-key="row.key"
+                :data-draggable-row="
+                  Boolean(row.id) && !isFiltering ? 'true' : undefined
+                "
+                :class="{
+                  'is-draft-row': !row.id,
+                  'is-dirty': isRowDirty(row),
+                  'is-saving': row.saving,
+                  'is-dragging': draggingKey === row.key,
+                  'drop-before':
+                    dropTarget?.key === row.key &&
+                    dropTarget.position === 'before',
+                  'drop-after':
+                    dropTarget?.key === row.key &&
+                    dropTarget.position === 'after',
+                }"
+              >
+                <td class="col-drag">
+                  <button
+                    class="drag-handle"
+                    type="button"
+                    :disabled="!row.id || isFiltering || reordering"
+                    :title="
+                      !row.id
+                        ? '请先保存后再排序'
+                        : isFiltering
+                          ? '清空搜索条件后可拖拽排序'
+                          : '按住拖拽调整顺序'
+                    "
+                    aria-label="拖拽排序"
+                    @pointerdown.prevent="startRowDrag($event, row.key)"
+                  >
+                    ⋮⋮
+                  </button>
+                </td>
+
+                <td class="col-name">
+                  <div class="cell-name-inner">
+                    <span class="link-avatar" aria-hidden="true">
+                      <img
+                        v-if="hasPreviewableAvatar(row)"
+                        :src="row.image.trim()"
+                        alt=""
+                        @error="row.avatarBroken = true"
+                      />
+                      <span v-else>{{ avatarInitial(row.name) }}</span>
+                    </span>
+                    <input
+                      :ref="(el) => setNameInputRef(row.key, el)"
+                      v-model="row.name"
+                      class="cell-input cell-input-strong"
+                      :class="{ 'cell-invalid': row.errorField === 'name' }"
+                      type="text"
+                      maxlength="120"
+                      placeholder="站点名称 *"
+                      :title="
+                        row.errorField === 'name' ? row.errorMsg : row.name
+                      "
+                      @input="clearRowError(row, 'name')"
+                      @blur="onCellBlur(row)"
+                      @keydown.enter.prevent="onCellEnter(row, $event)"
+                      @keydown.esc.prevent="onCellEscape(row, $event)"
+                    />
+                  </div>
+                </td>
+
+                <td class="col-url">
+                  <div class="cell-url-inner">
+                    <input
+                      v-model="row.url"
+                      class="cell-input cell-input-mono"
+                      :class="{ 'cell-invalid': row.errorField === 'url' }"
+                      type="url"
+                      placeholder="https://example.com *"
+                      :title="row.errorField === 'url' ? row.errorMsg : row.url"
+                      @input="clearRowError(row, 'url')"
+                      @blur="onCellBlur(row)"
+                      @keydown.enter.prevent="onCellEnter(row, $event)"
+                      @keydown.esc.prevent="onCellEscape(row, $event)"
+                    />
+                    <button
+                      v-if="isValidHttpUrl(row.url)"
+                      class="cell-open-btn"
+                      type="button"
+                      title="在浏览器中打开"
+                      aria-label="在浏览器中打开"
+                      @click="openExternalUrl(row.url)"
+                    >
+                      ↗
+                    </button>
+                  </div>
+                </td>
+
+                <td class="col-desc">
+                  <input
+                    v-model="row.description"
+                    class="cell-input"
+                    type="text"
+                    maxlength="300"
+                    placeholder="一句话简介（可选）"
+                    :title="row.description"
+                    @blur="onCellBlur(row)"
+                    @keydown.enter.prevent="onCellEnter(row, $event)"
+                    @keydown.esc.prevent="onCellEscape(row, $event)"
+                  />
+                </td>
+
+                <td class="col-image">
+                  <input
+                    v-model="row.image"
+                    class="cell-input cell-input-mono"
+                    type="url"
+                    placeholder="https://.../avatar.png"
+                    :title="row.image"
+                    @input="row.avatarBroken = false"
+                    @blur="onCellBlur(row)"
+                    @keydown.enter.prevent="onCellEnter(row, $event)"
+                    @keydown.esc.prevent="onCellEscape(row, $event)"
+                  />
+                </td>
+
+                <td class="col-active">
+                  <button
+                    class="switch-btn"
+                    :class="{ active: row.isActive }"
+                    type="button"
+                    role="switch"
+                    :aria-checked="row.isActive"
+                    :disabled="row.saving"
+                    :title="
+                      row.isActive
+                        ? '当前公开展示，点击隐藏'
+                        : '当前已隐藏，点击公开'
+                    "
+                    @click="toggleRowActive(row)"
+                  >
+                    <span class="switch-thumb" />
+                  </button>
+                </td>
+
+                <td class="col-actions">
+                  <div class="row-actions">
+                    <template v-if="!row.id">
+                      <button
+                        class="btn btn-primary btn-xs"
+                        type="button"
+                        :disabled="row.saving"
+                        @click="commitRow(row, { silentInvalid: false })"
+                      >
+                        {{ row.saving ? "保存中" : "保存" }}
+                      </button>
+                      <button
+                        class="btn btn-quiet btn-xs"
+                        type="button"
+                        :disabled="row.saving"
+                        @click="discardDraftRow(row)"
+                      >
+                        取消
+                      </button>
+                    </template>
+                    <template v-else>
+                      <button
+                        v-if="isRowDirty(row) || row.errorField"
+                        class="btn btn-primary btn-xs"
+                        type="button"
+                        :disabled="row.saving"
+                        @click="commitRow(row, { silentInvalid: false })"
+                      >
+                        {{ row.saving ? "保存中" : "保存" }}
+                      </button>
+                      <button
+                        class="btn btn-quiet btn-xs btn-text-danger"
+                        type="button"
+                        :disabled="row.saving"
+                        @click="removeRow(row)"
+                      >
+                        删除
+                      </button>
+                    </template>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <footer class="links-table-footer">
+          <button
+            class="btn btn-quiet btn-sm"
+            type="button"
+            @click="addDraftRow"
+          >
+            + 添加一条友链
+          </button>
+          <span class="muted" style="font-size: 11px">
+            回车或失焦自动保存 · Esc 还原当前行 · 拖拽左侧手柄调整展示顺序
+          </span>
+        </footer>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+  type ComponentPublicInstance,
+} from "vue";
+import type { LinkItem } from "../types/studio";
+
+interface SavedSnapshot {
+  name: string;
+  url: string;
+  description: string;
+  image: string;
+  sort: number;
+  isActive: boolean;
+}
+
+interface EditableLinkRow {
+  key: string;
+  id: string | null;
+  name: string;
+  url: string;
+  description: string;
+  image: string;
+  sort: number;
+  isActive: boolean;
+  saved: SavedSnapshot | null;
+  saving: boolean;
+  pendingSave: boolean;
+  errorField: "name" | "url" | null;
+  errorMsg: string;
+  avatarBroken: boolean;
+}
+
+const props = defineProps<{
+  siteKey: string;
+}>();
+
+const emit = defineEmits<{
+  toast: [message: string, kind?: "info" | "error"];
+}>();
+
+const rows = ref<EditableLinkRow[]>([]);
+const loading = ref(true);
+const reordering = ref(false);
+const search = ref("");
+const statusNote = ref("");
+const tbodyRef = ref<HTMLElement | null>(null);
+const draggingKey = ref<string | null>(null);
+const dropTarget = ref<{ key: string; position: "before" | "after" } | null>(
+  null,
+);
+
+let draftSeq = 0;
+let loadSeq = 0;
+let noteTimer: ReturnType<typeof setTimeout> | null = null;
+const nameInputRefs = new Map<string, HTMLInputElement>();
+let activeDrag: {
+  sourceKey: string;
+  removeListeners: () => void;
+} | null = null;
+
+const isFiltering = computed(() => Boolean(search.value.trim()));
+const persistedCount = computed(
+  () => rows.value.filter((row) => Boolean(row.id)).length,
+);
+const filteredRows = computed(() => {
+  const q = search.value.trim().toLowerCase();
+  if (!q) return rows.value;
+  return rows.value.filter((row) =>
+    [row.name, row.url, row.description].join(" ").toLowerCase().includes(q),
+  );
+});
+
+function setNameInputRef(
+  key: string,
+  el: Element | ComponentPublicInstance | null,
+) {
+  if (el instanceof HTMLInputElement) {
+    nameInputRefs.set(key, el);
+  } else {
+    nameInputRefs.delete(key);
+  }
+}
+
+function flashStatus(message: string) {
+  statusNote.value = message;
+  if (noteTimer) clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => {
+    statusNote.value = "";
+  }, 2200);
+}
+
+function isAuthError(err: unknown) {
+  return err instanceof Error && err.message.includes("AUTH_REQUIRED");
+}
+
+function isValidHttpUrl(value: string): boolean {
+  return /^https?:\/\/\S+$/i.test(value.trim());
+}
+
+function hasPreviewableAvatar(row: EditableLinkRow): boolean {
+  return !row.avatarBroken && isValidHttpUrl(row.image);
+}
+
+function avatarInitial(name: string): string {
+  const trimmed = name.trim();
+  return trimmed ? Array.from(trimmed)[0]!.toUpperCase() : "?";
+}
+
+function snapshotFromItem(item: LinkItem): SavedSnapshot {
+  return {
+    name: item.name,
+    url: item.url,
+    description: item.description ?? "",
+    image: item.image ?? "",
+    sort: item.sort,
+    isActive: item.isActive,
+  };
+}
+
+function toEditableRow(item: LinkItem, key?: string): EditableLinkRow {
+  const snap = snapshotFromItem(item);
+  return {
+    key: key ?? item.id,
+    id: item.id,
+    ...snap,
+    saved: { ...snap },
+    saving: false,
+    pendingSave: false,
+    errorField: null,
+    errorMsg: "",
+    avatarBroken: false,
+  };
+}
+
+function isRowDirty(row: EditableLinkRow): boolean {
+  if (!row.saved) {
+    return Boolean(
+      row.name.trim() ||
+      row.url.trim() ||
+      row.description.trim() ||
+      row.image.trim(),
+    );
+  }
+  return (
+    row.name.trim() !== row.saved.name ||
+    row.url.trim() !== row.saved.url ||
+    row.description.trim() !== row.saved.description ||
+    row.image.trim() !== row.saved.image ||
+    row.isActive !== row.saved.isActive
+  );
+}
+
+function clearRowError(row: EditableLinkRow, field: "name" | "url") {
+  if (row.errorField === field) {
+    row.errorField = null;
+    row.errorMsg = "";
+  }
+}
+
+function validateRow(
+  row: EditableLinkRow,
+): { ok: true } | { ok: false; field: "name" | "url"; message: string } {
+  if (!row.name.trim()) {
+    return { ok: false, field: "name", message: "请输入站点名称" };
+  }
+  if (!/^https?:\/\/\S+$/i.test(row.url.trim())) {
+    return {
+      ok: false,
+      field: "url",
+      message: "请输入有效的 http(s):// 站点链接",
+    };
+  }
+  return { ok: true };
+}
+
+function nextSortValue(): number {
+  let maxSort = -10;
+  for (const row of rows.value) {
+    if (row.id && row.sort > maxSort) {
+      maxSort = row.sort;
+    }
+  }
+  return maxSort + 10;
+}
+
+function mergeRemoteLinks(remote: LinkItem[], preserveDirty: boolean) {
+  const sorted = [...remote].sort(
+    (a, b) => a.sort - b.sort || a.name.localeCompare(b.name),
+  );
+  const existingById = new Map(
+    rows.value
+      .filter((row): row is EditableLinkRow & { id: string } => Boolean(row.id))
+      .map((row) => [row.id, row]),
+  );
+
+  const nextPersisted = sorted.map((item) => {
+    const existing = existingById.get(item.id);
+    if (
+      preserveDirty &&
+      existing &&
+      (existing.saving || isRowDirty(existing))
+    ) {
+      existing.saved = snapshotFromItem(item);
+      existing.sort = item.sort;
+      return existing;
+    }
+    return toEditableRow(item, existing?.key);
+  });
+
+  const unsavedDrafts = preserveDirty
+    ? rows.value.filter((row) => !row.id)
+    : [];
+  rows.value = [...nextPersisted, ...unsavedDrafts];
+}
+
+async function load(silent = false) {
+  const seq = ++loadSeq;
+  const reqSiteKey = props.siteKey;
+  if (!silent && rows.value.length === 0) {
+    loading.value = true;
+  }
+  try {
+    const list = await window.studio.listLinks();
+    if (seq !== loadSeq || props.siteKey !== reqSiteKey) return;
+    mergeRemoteLinks(list, silent);
+  } catch (err) {
+    if (seq === loadSeq && props.siteKey === reqSiteKey && !silent && !isAuthError(err)) {
+      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    }
+  } finally {
+    if (seq === loadSeq) {
+      loading.value = false;
+    }
+  }
+}
+
+async function addDraftRow() {
+  if (search.value) {
+    search.value = "";
+  }
+  const key = `draft-${++draftSeq}`;
+  rows.value.push({
+    key,
+    id: null,
+    name: "",
+    url: "",
+    description: "",
+    image: "",
+    sort: nextSortValue(),
+    isActive: true,
+    saved: null,
+    saving: false,
+    pendingSave: false,
+    errorField: null,
+    errorMsg: "",
+    avatarBroken: false,
+  });
+  await nextTick();
+  nameInputRefs.get(key)?.focus();
+}
+
+function discardDraftRow(row: EditableLinkRow) {
+  rows.value = rows.value.filter((item) => item.key !== row.key);
+}
+
+async function commitRow(
+  row: EditableLinkRow,
+  options: { silentInvalid?: boolean } = {},
+) {
+  if (row.saving) {
+    row.pendingSave = true;
+    return;
+  }
+
+  if (row.id && !isRowDirty(row)) {
+    row.errorField = null;
+    row.errorMsg = "";
+    return;
+  }
+
+  const check = validateRow(row);
+  if (!check.ok) {
+    if (options.silentInvalid) return;
+    row.errorField = check.field;
+    row.errorMsg = check.message;
+    emit("toast", check.message, "error");
+    return;
+  }
+
+  row.errorField = null;
+  row.errorMsg = "";
+  row.saving = true;
+  const wasNew = !row.id;
+
+  try {
+    const saved = await window.studio.saveLink({
+      id: row.id ?? undefined,
+      payload: {
+        name: row.name.trim(),
+        url: row.url.trim(),
+        description: row.description.trim(),
+        image: row.image.trim(),
+        sort: row.sort,
+        isActive: row.isActive,
+      },
+    });
+    row.id = saved.id;
+    row.name = saved.name;
+    row.url = saved.url;
+    row.description = saved.description ?? "";
+    row.image = saved.image ?? "";
+    row.sort = saved.sort;
+    row.isActive = saved.isActive;
+    row.saved = snapshotFromItem(saved);
+    row.avatarBroken = false;
+    flashStatus(wasNew ? "已创建友链" : "已保存");
+  } catch (err) {
+    if (!isAuthError(err)) {
+      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    }
+  } finally {
+    row.saving = false;
+    if (row.pendingSave) {
+      row.pendingSave = false;
+      void commitRow(row, options);
+    }
+  }
+}
+
+function onCellBlur(row: EditableLinkRow) {
+  if (!row.id) {
+    return;
+  }
+  void commitRow(row, { silentInvalid: false });
+}
+
+async function onCellEnter(row: EditableLinkRow, event: KeyboardEvent) {
+  await commitRow(row, { silentInvalid: false });
+  if (!row.errorField && event.target instanceof HTMLInputElement) {
+    event.target.blur();
+  }
+}
+
+function onCellEscape(row: EditableLinkRow, event: KeyboardEvent) {
+  if (!row.id) {
+    if (!isRowDirty(row)) {
+      discardDraftRow(row);
+    } else if (event.target instanceof HTMLInputElement) {
+      event.target.blur();
+    }
+    return;
+  }
+  if (row.saved) {
+    row.name = row.saved.name;
+    row.url = row.saved.url;
+    row.description = row.saved.description;
+    row.image = row.saved.image;
+    row.isActive = row.saved.isActive;
+    row.avatarBroken = false;
+  }
+  row.errorField = null;
+  row.errorMsg = "";
+  if (event.target instanceof HTMLInputElement) {
+    event.target.blur();
+  }
+}
+
+async function toggleRowActive(row: EditableLinkRow) {
+  row.isActive = !row.isActive;
+  if (!row.id) return;
+  const previous = row.saved?.isActive ?? !row.isActive;
+  await commitRow(row, { silentInvalid: false });
+  if (row.errorField) {
+    row.isActive = previous;
+  }
+}
+
+async function removeRow(row: EditableLinkRow) {
+  if (!row.id) {
+    discardDraftRow(row);
+    return;
+  }
+  const label = row.name.trim() || row.url.trim() || "该友链";
+  if (!window.confirm(`确定删除友链“${label}”吗？`)) return;
+  row.saving = true;
+  try {
+    await window.studio.deleteLink(row.id);
+    rows.value = rows.value.filter((item) => item.key !== row.key);
+    flashStatus("已删除友链");
+  } catch (err) {
+    row.saving = false;
+    if (!isAuthError(err)) {
+      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    }
+  }
+}
+
+function openExternalUrl(url: string) {
+  const trimmed = url.trim();
+  if (!isValidHttpUrl(trimmed)) return;
+  void window.studio.openExternal(trimmed);
+}
+
+function cleanupDrag() {
+  if (activeDrag) {
+    activeDrag.removeListeners();
+    activeDrag = null;
+  }
+  draggingKey.value = null;
+  dropTarget.value = null;
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
+}
+
+async function persistReorderedSort() {
+  const persisted = rows.value.filter((row) => Boolean(row.id));
+  const drafts = rows.value.filter((row) => !row.id);
+  const changed = persisted
+    .map((row, index) => ({ row, nextSort: index * 10 }))
+    .filter(({ row, nextSort }) => (row.saved?.sort ?? row.sort) !== nextSort);
+
+  if (changed.length === 0) return;
+
+  reordering.value = true;
+  statusNote.value = "正在保存排序...";
+  for (const { row, nextSort } of changed) {
+    row.sort = nextSort;
+  }
+  rows.value = [...persisted, ...drafts];
+
+  try {
+    await Promise.all(
+      changed.map(async ({ row, nextSort }) => {
+        const snap = row.saved;
+        const base =
+          snap ??
+          snapshotFromItem({
+            id: row.id!,
+            name: row.name.trim() || "Untitled",
+            url: row.url.trim(),
+            description: row.description.trim() || null,
+            image: row.image.trim() || null,
+            sort: nextSort,
+            isActive: row.isActive,
+          });
+        const saved = await window.studio.saveLink({
+          id: row.id!,
+          payload: {
+            name: base.name,
+            url: base.url,
+            description: base.description,
+            image: base.image,
+            sort: nextSort,
+            isActive: base.isActive,
+          },
+        });
+        row.sort = saved.sort;
+        if (row.saved) {
+          row.saved.sort = saved.sort;
+        }
+      }),
+    );
+    flashStatus("排序已保存");
+  } catch (err) {
+    await load(true);
+    if (!isAuthError(err)) {
+      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    }
+  } finally {
+    reordering.value = false;
+  }
+}
+
+function startRowDrag(event: PointerEvent, rowKey: string) {
+  if (event.button !== 0 && event.pointerType === "mouse") return;
+  if (isFiltering.value || reordering.value) return;
+  const sourceRow = rows.value.find((item) => item.key === rowKey);
+  if (!sourceRow?.id) return;
+
+  cleanupDrag();
+  draggingKey.value = rowKey;
+  document.body.style.cursor = "grabbing";
+  document.body.style.userSelect = "none";
+
+  const persistedKeys = rows.value
+    .filter((item) => Boolean(item.id))
+    .map((item) => item.key);
+  const fromPersistedIdx = persistedKeys.indexOf(rowKey);
+
+  const updateTargetAtY = (clientY: number) => {
+    const tbody = tbodyRef.value;
+    if (!tbody) return;
+    const rowEls = Array.from(
+      tbody.querySelectorAll<HTMLTableRowElement>(
+        'tr[data-draggable-row="true"]',
+      ),
+    );
+    if (rowEls.length === 0) return;
+
+    let chosen: { key: string; position: "before" | "after" } | null = null;
+    for (const el of rowEls) {
+      const key = el.dataset.rowKey;
+      if (!key) continue;
+      const rect = el.getBoundingClientRect();
+      const midY = rect.top + rect.height / 2;
+      if (clientY < midY) {
+        chosen = { key, position: "before" };
+        break;
+      }
+      chosen = { key, position: "after" };
+    }
+    if (!chosen || chosen.key === rowKey) {
+      dropTarget.value = null;
+      return;
+    }
+    const targetPersistedIdx = persistedKeys.indexOf(chosen.key);
+    const isAdjacentNoop =
+      (targetPersistedIdx === fromPersistedIdx - 1 &&
+        chosen.position === "after") ||
+      (targetPersistedIdx === fromPersistedIdx + 1 &&
+        chosen.position === "before");
+    dropTarget.value = isAdjacentNoop ? null : chosen;
+  };
+
+  const onPointerMove = (moveEvent: PointerEvent) => {
+    updateTargetAtY(moveEvent.clientY);
+  };
+
+  const finishDrag = () => {
+    const currentDrop = dropTarget.value;
+    cleanupDrag();
+    if (!currentDrop || currentDrop.key === rowKey) return;
+
+    const persisted = rows.value.filter((item) => Boolean(item.id));
+    const drafts = rows.value.filter((item) => !item.id);
+    const fromIdx = persisted.findIndex((item) => item.key === rowKey);
+    const toIdx = persisted.findIndex((item) => item.key === currentDrop.key);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    const [moved] = persisted.splice(fromIdx, 1);
+    if (!moved) return;
+    const adjustedTargetIdx = fromIdx < toIdx ? toIdx - 1 : toIdx;
+    const insertIdx =
+      currentDrop.position === "after"
+        ? adjustedTargetIdx + 1
+        : adjustedTargetIdx;
+    persisted.splice(insertIdx, 0, moved);
+    rows.value = [...persisted, ...drafts];
+    void persistReorderedSort();
+  };
+
+  const onPointerCancel = () => {
+    cleanupDrag();
+  };
+
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", finishDrag, { once: true });
+  window.addEventListener("pointercancel", onPointerCancel, { once: true });
+
+  activeDrag = {
+    sourceKey: rowKey,
+    removeListeners: () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", onPointerCancel);
+    },
+  };
+}
+
+const unsubscribers: (() => void)[] = [];
+
+function onWindowFocus() {
+  void load(true);
+}
+
+// Kept alive across tab switches: refresh in place (no spinner once rows
+// exist) each time the tab is shown instead of remounting.
+onActivated(() => {
+  // Silent once loaded so unsaved row edits survive switching tabs.
+  void load(rows.value.length > 0);
+});
+
+watch(
+  () => props.siteKey,
+  () => {
+    cleanupDrag();
+    rows.value = [];
+    search.value = "";
+    statusNote.value = "";
+    loading.value = true;
+    void load(false);
+  },
+);
+
+onMounted(() => {
+  window.addEventListener("focus", onWindowFocus);
+  unsubscribers.push(
+    () => window.removeEventListener("focus", onWindowFocus),
+    window.studio.onBridgeRefresh(() => {
+      void load(true);
+    }),
+    window.studio.onConfigChanged((next) => {
+      const nextKey = `${next.baseUrl}\0${next.username ?? ""}`;
+      if (nextKey === props.siteKey) {
+        void load(true);
+      }
+    }),
+  );
+});
+
+onBeforeUnmount(() => {
+  cleanupDrag();
+  if (noteTimer) clearTimeout(noteTimer);
+  for (const unsub of unsubscribers) unsub();
+});
+</script>
