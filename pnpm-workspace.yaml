@@ -1,6 +1,7 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "sdks/*"
 allowBuilds:
   electron: true
   electron-winstaller: false

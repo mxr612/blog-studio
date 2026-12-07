@@ -11,7 +11,7 @@ on:
         required: false
         type: string
       publish_npm:
-        description: "Publish npm packages (@mxr612/blog-sdk, blog-cli, blog-vue)"
+        description: "Publish npm packages (@mxr612/blog-sdk, blog-cli, blog-vue, blog-php-sdk)"
         required: false
         default: true
         type: boolean
@@ -55,6 +55,7 @@ jobs:
             "packages/sdk/package.json",
             "packages/cli/package.json",
             "packages/vue/package.json",
+            "sdks/php/package.json",
             "apps/studio/package.json",
           ];
           const versions = files.map((f) => [f, JSON.parse(fs.readFileSync(f, "utf8")).version]);
@@ -117,7 +118,7 @@ jobs:
             printf "//registry.npmjs.org/:_authToken=%s\n" "$NPM_TOKEN" > ~/.npmrc
           fi
           PACK_DIR="$(mktemp -d)"
-          for pkg_dir in packages/sdk packages/cli packages/vue; do
+          for pkg_dir in packages/sdk packages/cli packages/vue sdks/php; do
             name=$(node -p "require('./${pkg_dir}/package.json').name")
             ver=$(node -p "require('./${pkg_dir}/package.json').version")
             if npm view "${name}@${ver}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then

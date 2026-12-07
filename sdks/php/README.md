@@ -8,6 +8,18 @@ Provides:
 - **`MarkdownRenderer`** & **`BibtexCitations`**: Pure-PHP GFM Markdown, LaTeX math hoisting (`math-block` / `math-inline`), Mermaid fences, sanitized `html-embed`, and BibTeX/Pandoc citations (`apa`, `ieee`, `gb-t-7714`, `chicago`).
 - **`BlogViewHelper`** + [`assets/blog-post.js`](./assets/blog-post.js): Template rendering helpers + vanilla JS enhancer for PoW comments, citation hover popovers, image lightbox, KaTeX, and Mermaid.
 
+## Installation
+
+Distributed via both **Composer** (`mxr612/blog-php-sdk`) and **npm** (`@mxr612/blog-php-sdk`, shipping the zero-dependency `src/` PSR-4 files and `assets/blog-post.js` for projects that stage assets via `pnpm` / Node without running Composer in production):
+
+```bash
+# Composer
+composer require mxr612/blog-php-sdk
+
+# or npm / pnpm (register `BlogStudio\Blog\` PSR-4 autoload pointing to staged `src/`)
+pnpm add -D @mxr612/blog-php-sdk
+```
+
 ## Quickstart
 
 ```php

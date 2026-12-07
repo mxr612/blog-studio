@@ -1,0 +1,39 @@
+{
+  "name": "@mxr612/blog-php-sdk",
+  "version": "1.2.1",
+  "description": "Zero-Node standalone PHP SDK (REST router, SQLite store, Markdown/BibTeX renderer, PoW anti-spam, AI enrichment, and view helpers) for Blog Studio Protocol v2.",
+  "license": "MIT",
+  "homepage": "https://github.com/mxr612/blog-studio#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mxr612/blog-studio.git",
+    "directory": "sdks/php"
+  },
+  "bugs": {
+    "url": "https://github.com/mxr612/blog-studio/issues"
+  },
+  "keywords": [
+    "php",
+    "blog",
+    "markdown",
+    "bibtex",
+    "citations",
+    "sqlite",
+    "pow",
+    "blog-studio"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    "./assets/blog-post.js": "./assets/blog-post.js"
+  },
+  "files": [
+    "src",
+    "assets",
+    "composer.json",
+    "README.md",
+    "LICENSE"
+  ]
+}

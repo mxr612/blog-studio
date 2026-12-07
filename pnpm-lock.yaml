@@ -161,6 +161,8 @@ importers:
         specifier: ^6.1.1
         version: 6.4.6(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)
 
+  sdks/php: {}
+
 packages:
 
   '@antfu/install-pkg@2.1.0':
