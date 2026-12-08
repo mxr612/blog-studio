@@ -1,61 +1,40 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
+  embedCitationFrontmatter,
   encodePostId,
-  solvePowChallenge,
-  type PowChallenge,
+  extractCitationFrontmatter,
 } from "../src/protocol/index.js";
 import {
-  buildRssXml,
+  ApiHttpError,
   createBlogServer,
-  createLocalFileUploadStore,
-  MemoryBlogStore,
-  SqliteBlogStore,
-  type BlogStorageAdapter,
+  renderMarkdownWithCitations,
 } from "../src/server/index.js";
+import {
+  createStoreOnlyUploadAdapter,
+  MemoryBlogStore,
+  MemoryUploadStore,
+  testRenderMarkdown,
+} from "./fixtures/memory-store.js";
 
 const PNG_1X1 = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
   "hex",
 );
 
-const tempDirs: string[] = [];
-const closeCallbacks: Array<() => void> = [];
+const SAMPLE_BIB = [
+  "@article{smith2024,",
+  "  author = {Smith, Alice},",
+  "  title = {Test Paper},",
+  "  journal = {J},",
+  "  year = {2024}",
+  "}",
+].join("\n");
 
-afterEach(() => {
-  while (closeCallbacks.length > 0) {
-    closeCallbacks.pop()?.();
-  }
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-describe.each([
-  {
-    name: "MemoryBlogStore",
-    create: (): { store: BlogStorageAdapter; uploadDir: string } => {
-      const dir = mkdtempSync(path.join(os.tmpdir(), "bs-mem-"));
-      tempDirs.push(dir);
-      return { store: new MemoryBlogStore(), uploadDir: dir };
-    },
-  },
-  {
-    name: "SqliteBlogStore",
-    create: (): { store: BlogStorageAdapter; uploadDir: string } => {
-      const dir = mkdtempSync(path.join(os.tmpdir(), "bs-sql-"));
-      tempDirs.push(dir);
-      const store = new SqliteBlogStore(path.join(dir, "blog.sqlite"));
-      closeCallbacks.push(() => store.close());
-      return { store, uploadDir: path.join(dir, "uploads") };
-    },
-  },
-])("Protocol v2 server E2E ($name)", ({ create }) => {
-  it("handles auth, posts lifecycle, staged drafts, AI, uploads, PoW comments, spam cascade, links, and RSS", async () => {
-    const { store, uploadDir } = create();
+describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
+  it("handles auth, citation frontmatter, staged drafts, AI preservation, uploads, comment hooks, spam cascade, and links", async () => {
+    const store = new MemoryBlogStore();
+    const uploads = new MemoryUploadStore();
+    const rateHits = new Map<string, number>();
 
     const aiFetch: typeof globalThis.fetch = async (input, init) => {
       const url = String(input);
@@ -64,6 +43,12 @@ describe.each([
         messages: Array<{ content: string }>;
       };
       const sys = reqBody.messages[0]?.content ?? "";
+      const userPayload = JSON.parse(reqBody.messages[1]?.content ?? "{}") as {
+        body?: string;
+      };
+      // Citation YAML frontmatter must be stripped before reaching the LLM
+      expect(userPayload.body ?? "").not.toContain("@article{smith2024");
+
       if (sys.includes("summaries")) {
         return new Response(
           JSON.stringify({
@@ -101,7 +86,7 @@ describe.each([
 
     const server = createBlogServer({
       store,
-      uploads: createLocalFileUploadStore(uploadDir),
+      uploads,
       auth: {
         username: "admin",
         password: "secret-password",
@@ -113,7 +98,24 @@ describe.each([
         model: "test-model",
         fetch: aiFetch,
       },
-      pow: { maxNumber: 1000, ttlMs: 60_000 },
+      renderPostBody: (body, { locale }) =>
+        renderMarkdownWithCitations(body, {
+          locale,
+          renderMarkdown: testRenderMarkdown,
+        }),
+      verifyCommentSubmission: ({ body }) => {
+        if (body.guard !== "allow") {
+          throw new ApiHttpError(400, "guard failed", { code: "GUARD_FAILED" });
+        }
+      },
+      checkRateLimit: (bucket, _windowMs, max) => {
+        const count = (rateHits.get(bucket) ?? 0) + 1;
+        rateHits.set(bucket, count);
+        return count <= max;
+      },
+      clearRateLimit: (bucket) => {
+        rateHits.delete(bucket);
+      },
       domains: ["example.com"],
     });
 
@@ -149,11 +151,16 @@ describe.each([
       res: Response,
     ): Promise<T> => (await res.json()) as T;
 
-    // 1. Unauthorized & protocol headers
+    // 1. Unauthorized & v2.0.0 protocol headers
     const unauth = await req("GET", "/api/admin/posts");
     expect(unauth.status).toBe(401);
-    expect(unauth.headers.get("x-blog-studio-cli-version")).toBe("1.2.0");
-    expect(unauth.headers.get("x-mxr612-cli-version")).toBe("1.2.0");
+    expect(unauth.headers.get("x-blog-studio-cli-version")).toBe("2.0.0");
+    expect(unauth.headers.get("x-mxr612-cli-version")).toBe("2.0.0");
+
+    // /api/comments/challenge is not part of the slimmed SDK
+    expect((await req("GET", "/api/comments/challenge?slug=demo")).status).toBe(
+      404,
+    );
 
     // 2. Login rate limiting + cookie login
     for (let i = 0; i < 10; i++) {
@@ -186,13 +193,14 @@ describe.each([
     });
     expect(manifestRes.status).toBe(200);
     const manifest = await readJson(manifestRes);
+    expect(manifest.version).toBe("2.0.0");
     expect(manifest.features).toEqual({
       posts: true,
       comments: true,
       links: true,
     });
 
-    // 4. Create draft -> publish -> staged draft -> discard -> update
+    // 4. Create draft -> empty stripped body rejected on live post -> publish with citation frontmatter -> staged draft
     const draftRes = await req("POST", "/api/admin/posts", {
       headers: cookieHeader,
       body: { status: "draft", title: "Temp", body: "Initial" },
@@ -201,24 +209,42 @@ describe.each([
     const draftPost = await readJson(draftRes);
     expect(draftPost.slug.startsWith("draft-")).toBe(true);
 
+    // Live post with ONLY frontmatter and empty Markdown body must be rejected
+    const frontmatterOnlyRes = await req("POST", "/api/admin/posts", {
+      headers: bearerHeader,
+      body: {
+        status: "published",
+        title: "Empty Body",
+        body: embedCitationFrontmatter("", {
+          bibliography: SAMPLE_BIB,
+          citationStyle: "apa",
+        }),
+      },
+    });
+    expect(frontmatterOnlyRes.status).toBe(400);
+
+    // Publishing with legacy top-level bibliography folds into body YAML frontmatter
     const pubRes = await req("PUT", `/api/admin/posts/${draftPost.id}`, {
       headers: bearerHeader,
       body: {
         status: "published",
         title: "Agentic Blogs",
-        body: "Hello $x^2$ and [@smith2024].",
+        body: "Hello [@smith2024].",
         tags: ["ai", "blog"],
         publishedAt: "2026-12-01T10:00:00.000Z",
-        bibliography:
-          "@article{smith2024,\n author={Smith, Alice},\n title={Test},\n journal={J},\n year={2024}\n}",
+        bibliography: SAMPLE_BIB,
         citationStyle: "apa",
       },
     });
     expect(pubRes.status).toBe(200);
     const published = await readJson(pubRes);
     expect(published.slug.startsWith("agentic-blogs-")).toBe(true);
+    expect(published.bibliography).toBeUndefined();
+    expect(extractCitationFrontmatter(published.body).bibliography).toBe(
+      SAMPLE_BIB,
+    );
 
-    // Stage identical draft -> clears draft to null
+    // Stage identical draft using frontmatter body -> clears draft to null
     const noopDraftRes = await req(
       "PUT",
       `/api/admin/posts/${published.id}/draft`,
@@ -226,7 +252,10 @@ describe.each([
         headers: bearerHeader,
         body: {
           title: "Agentic Blogs",
-          body: "Hello $x^2$ and [@smith2024].\r\n",
+          body: embedCitationFrontmatter("Hello [@smith2024].\r\n", {
+            bibliography: SAMPLE_BIB,
+            citationStyle: "apa",
+          }),
           tags: ["ai", "blog"],
         },
       },
@@ -252,7 +281,7 @@ describe.each([
     expect(withDraft.draft.title).toBe("Agentic Blogs (2nd Ed)");
     expect(withDraft.title).toBe("Agentic Blogs");
 
-    // 5. AI summary & translate
+    // 5. AI summary & translate (preserves citation frontmatter on translated body)
     const sumRes = await req(
       "POST",
       `/api/admin/posts/${published.id}/summary`,
@@ -269,6 +298,9 @@ describe.each([
     expect(transRes.status).toBe(200);
     const translated = await readJson(transRes);
     expect(translated.translations.zh.title).toBe("Translated Title");
+    expect(
+      extractCitationFrontmatter(translated.translations.zh.body).bibliography,
+    ).toBe(SAMPLE_BIB);
 
     // 6. Public listing & rendered single post
     const publicList = await req("GET", "/api/posts?page=1&locale=zh");
@@ -282,8 +314,8 @@ describe.each([
     const publicGet = await req("GET", `/api/posts/${base58Slug}?locale=en`);
     expect(publicGet.status).toBe(200);
     const publicPost = await readJson(publicGet);
-    expect(publicPost.body).toContain("katex");
     expect(publicPost.body).toContain("Smith, 2024");
+    expect(publicPost.body).toContain("references-hanging");
 
     // 7. Image upload & download
     const form = new FormData();
@@ -301,16 +333,20 @@ describe.each([
     expect(imgGet.headers.get("content-type")).toBe("image/png");
     expect(Buffer.from(await imgGet.arrayBuffer()).equals(PNG_1X1)).toBe(true);
 
-    // 8. Comment PoW + honeypot + moderation + spam rule cascade
-    const chRes = await req(
-      "GET",
-      `/api/comments/challenge?slug=${encodeURIComponent(base58Slug)}`,
-      { ip: "10.0.0.9" },
+    // 8. Comment verification hook + honeypot + moderation + spam rule cascade
+    const rejectedComment = await req(
+      "POST",
+      `/api/posts/${base58Slug}/comments`,
+      {
+        ip: "10.0.0.8",
+        body: {
+          author: "Bot",
+          body: "Blocked by host guard",
+        },
+      },
     );
-    expect(chRes.status).toBe(200);
-    const challenge = (await chRes.json()) as PowChallenge;
-    const sol = await solvePowChallenge(challenge);
-    expect(sol).not.toBeNull();
+    expect(rejectedComment.status).toBe(400);
+    expect((await readJson(rejectedComment)).data.code).toBe("GUARD_FAILED");
 
     const commentRes = await req("POST", `/api/posts/${base58Slug}/comments`, {
       ip: "10.0.0.9",
@@ -319,22 +355,10 @@ describe.each([
         email: "bob@spammy.org",
         url: "https://spammy.org/promo",
         body: "Hello from Bob",
-        pow: sol,
+        guard: "allow",
       },
     });
     expect(commentRes.status).toBe(200);
-
-    // Replay rejected
-    const replayRes = await req("POST", `/api/posts/${base58Slug}/comments`, {
-      ip: "10.0.0.10",
-      body: {
-        author: "Bob2",
-        body: "Replay attempt",
-        pow: sol,
-      },
-    });
-    expect(replayRes.status).toBe(400);
-    expect((await readJson(replayRes)).data.code).toBe("POW_INVALID");
 
     // Admin comments list & approve with reply
     const adminCommentsRes = await req("GET", "/api/admin/comments", {
@@ -381,22 +405,55 @@ describe.each([
       headers: bearerHeader,
     });
     expect(linkDel.status).toBe(200);
+  });
 
-    // 10. RSS XML
-    const rss = buildRssXml({
-      title: "Demo Blog",
-      description: "Test feed",
-      origin: "https://example.com",
-      feedLink: "https://example.com/en/rss.xml",
-      locale: "en",
-      posts: await store.listPublishedPosts({ locale: "en" }),
+  it("returns 501 when uploads adapter is omitted and skips /uploads serving for store-only adapters", async () => {
+    const store = new MemoryBlogStore();
+    const unconfigured = createBlogServer({
+      store,
+      auth: { apiToken: "tok" },
     });
-    expect(rss).toContain("<rss version=\"2.0\"");
-    expect(rss).toContain("Agentic Blogs");
+
+    const form = new FormData();
+    form.append("file", new Blob([PNG_1X1], { type: "image/png" }), "dot.png");
+    const errRes = await unconfigured.handle(
+      new Request("https://example.com/api/admin/upload", {
+        method: "POST",
+        headers: { authorization: "Bearer tok" },
+        body: form,
+      }),
+    );
+    expect(errRes.status).toBe(501);
+    expect(unconfigured.isHandledPath("/uploads/foo.png")).toBe(false);
+
+    const s3Only = createBlogServer({
+      store,
+      uploads: createStoreOnlyUploadAdapter("https://cdn.example.test/assets"),
+      auth: { apiToken: "tok" },
+    });
+    expect(s3Only.isHandledPath("/uploads/foo.png")).toBe(false);
+
+    const form2 = new FormData();
+    form2.append("file", new Blob([PNG_1X1], { type: "image/png" }), "dot.png");
+    const okRes = await s3Only.handle(
+      new Request("https://example.com/api/admin/upload", {
+        method: "POST",
+        headers: { authorization: "Bearer tok" },
+        body: form2,
+      }),
+    );
+    expect(okRes.status).toBe(200);
+    const okJson = (await okRes.json()) as { url: string };
+    expect(okJson.url.startsWith("https://cdn.example.test/assets/")).toBe(true);
+
+    const notServed = await s3Only.handle(
+      new Request("https://example.com/uploads/anything.png"),
+    );
+    expect(notServed.status).toBe(404);
   });
 
   it("enforces feature flags on admin endpoints", async () => {
-    const { store } = create();
+    const store = new MemoryBlogStore();
     const server = createBlogServer({
       store,
       auth: { apiToken: "tok" },

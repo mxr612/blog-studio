@@ -76,7 +76,11 @@ import {
   readPostBibPool,
   writePostBibPool,
 } from "./bib-cache.mjs";
-import { sidecarBibPathForMarkdown } from "@mxr612/blog-cli/bibtex";
+import {
+  embedCitationFrontmatter,
+  extractCitationFrontmatter,
+  sidecarBibPathForMarkdown,
+} from "@mxr612/blog-cli/bibtex";
 import {
   clearPostZoteroBinding,
   exportZoteroCollectionBib,
@@ -640,45 +644,80 @@ function postsContentDiffers(local, remote) {
  */
 async function saveOrDropStagedDraft(client, postId, payload) {
   const live = await client.getPost(postId);
-  if (live && stagedDraftMatchesLive(payload, live)) {
+  if (live && stagedDraftMatchesLive(payload, unpackPostCitations(live))) {
     return live.draft ? client.discardPostDraft(postId) : live;
   }
   return client.savePostDraft(postId, payload);
 }
 
-function effectiveWorkingPost(remote) {
+function unpackPostCitations(remote) {
+  if (!remote || typeof remote !== "object") return remote;
+  const bodyExt = extractCitationFrontmatter(remote.body ?? "");
+  const bibliography =
+    bodyExt.bibliography ??
+    (typeof remote.bibliography === "string" ? remote.bibliography : "");
+  const citationStyle = normalizeCitationStyle(
+    bodyExt.citationStyle ?? remote.citationStyle,
+  );
+  let draft = remote.draft;
   if (
-    remote &&
-    isLivePostStatus(remote.status) &&
     remote.draft &&
     typeof remote.draft === "object" &&
     !Array.isArray(remote.draft)
   ) {
-    const d = remote.draft;
-    return {
-      ...remote,
-      title: typeof d.title === "string" ? d.title : (remote.title ?? ""),
-      body: typeof d.body === "string" ? d.body : (remote.body ?? ""),
-      tags: Array.isArray(d.tags) ? d.tags : (remote.tags ?? []),
-      publishedAt:
-        d.publishedAt !== undefined ? d.publishedAt : remote.publishedAt,
-      bibliography:
-        typeof d.bibliography === "string"
-          ? d.bibliography
-          : (remote.bibliography ?? ""),
-      citationStyle: normalizeCitationStyle(
-        d.citationStyle !== undefined ? d.citationStyle : remote.citationStyle,
-      ),
-      updatedAt:
-        typeof d.updatedAt === "string" && d.updatedAt
-          ? d.updatedAt
-          : remote.updatedAt,
+    const dExt = extractCitationFrontmatter(remote.draft.body ?? "");
+    const dBib =
+      typeof remote.draft.bibliography === "string"
+        ? remote.draft.bibliography
+        : (dExt.bibliography ?? "");
+    const dStyle = normalizeCitationStyle(
+      dExt.citationStyle ?? remote.draft.citationStyle,
+    );
+    draft = {
+      ...remote.draft,
+      body: dExt.body,
+      bibliography: dBib,
+      citationStyle: dStyle,
     };
   }
   return {
     ...remote,
-    bibliography: remote?.bibliography ?? "",
-    citationStyle: normalizeCitationStyle(remote?.citationStyle),
+    body: bodyExt.body,
+    bibliography,
+    citationStyle,
+    ...(remote.draft !== undefined ? { draft } : {}),
+  };
+}
+
+function effectiveWorkingPost(remote) {
+  const unpacked = unpackPostCitations(remote);
+  if (
+    unpacked &&
+    isLivePostStatus(unpacked.status) &&
+    unpacked.draft &&
+    typeof unpacked.draft === "object" &&
+    !Array.isArray(unpacked.draft)
+  ) {
+    const d = unpacked.draft;
+    return {
+      ...unpacked,
+      title: typeof d.title === "string" ? d.title : (unpacked.title ?? ""),
+      body: typeof d.body === "string" ? d.body : (unpacked.body ?? ""),
+      tags: Array.isArray(d.tags) ? d.tags : (unpacked.tags ?? []),
+      publishedAt:
+        d.publishedAt !== undefined ? d.publishedAt : unpacked.publishedAt,
+      bibliography: typeof d.bibliography === "string" ? d.bibliography : "",
+      citationStyle: normalizeCitationStyle(d.citationStyle),
+      updatedAt:
+        typeof d.updatedAt === "string" && d.updatedAt
+          ? d.updatedAt
+          : unpacked.updatedAt,
+    };
+  }
+  return {
+    ...unpacked,
+    bibliography: unpacked?.bibliography ?? "",
+    citationStyle: normalizeCitationStyle(unpacked?.citationStyle),
   };
 }
 
@@ -826,12 +865,14 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
         client,
         workspaceDir,
       );
-      const draftPayload = {
-        title,
-        body: uploadedBody,
-        tags: fresh.tags ?? [],
+      const packedDraftBody = embedCitationFrontmatter(uploadedBody, {
         bibliography: fresh.bibliography ?? "",
         citationStyle: normalizeCitationStyle(fresh.citationStyle),
+      });
+      const draftPayload = {
+        title,
+        body: packedDraftBody,
+        tags: fresh.tags ?? [],
         ...(fresh.hasPublishedAt
           ? { publishedAt: fresh.publishedAt ?? null }
           : {}),
@@ -840,7 +881,7 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
       // trailing blanks is not an edit: drop any staged draft instead of
       // saving one, and leave the post alone when there is none.
       let updated;
-      if (stagedDraftMatchesLive(draftPayload, remote)) {
+      if (stagedDraftMatchesLive(draftPayload, unpackPostCitations(remote))) {
         if (!remote.draft) continue;
         updated = await client.discardPostDraft(fresh.id);
       } else {
@@ -862,10 +903,11 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
 }
 
 function enrichPost(post) {
+  const unpacked = unpackPostCitations(post);
   return {
-    ...post,
-    translationStatus: translationStatusOf(post),
-    publicPath: isLivePostStatus(post.status) ? publicPostPath(post) : "",
+    ...unpacked,
+    translationStatus: translationStatusOf(unpacked),
+    publicPath: isLivePostStatus(unpacked.status) ? publicPostPath(unpacked) : "",
   };
 }
 
@@ -1786,13 +1828,15 @@ function registerIpcHandlers() {
           client,
           workspaceDir,
         );
-        const payload = {
-          title: String(input?.title ?? ""),
-          body,
-          tags: Array.isArray(input?.tags) ? input.tags : [],
+        const packedDraftBody = embedCitationFrontmatter(body, {
           bibliography:
             typeof input?.bibliography === "string" ? input.bibliography : "",
           citationStyle: normalizeCitationStyle(input?.citationStyle),
+        });
+        const payload = {
+          title: String(input?.title ?? ""),
+          body: packedDraftBody,
+          tags: Array.isArray(input?.tags) ? input.tags : [],
           ...(input?.hasPublishedAt
             ? { publishedAt: input.publishedAt ?? null }
             : {}),

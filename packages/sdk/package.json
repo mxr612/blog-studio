@@ -1,7 +1,7 @@
 {
   "name": "@mxr612/blog-sdk",
-  "version": "1.2.0",
-  "description": "All-in-one TypeScript SDK for Blog Studio Protocol v2: isomorphic protocol client, Node/Web Standard server + SQLite adapter, Markdown/BibTeX renderer, and Nuxt/H3 integration",
+  "version": "2.0.0",
+  "description": "Storage-agnostic, renderer-agnostic TypeScript SDK for Blog Studio Protocol v2: isomorphic protocol client, citation frontmatter/CSL renderer, and pluggable Web Standard/Node server handler",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/mxr612/blog-studio#readme",
@@ -15,13 +15,9 @@
   },
   "keywords": [
     "blog",
-    "markdown",
     "bibtex",
     "citations",
-    "katex",
-    "pow",
-    "nuxt",
-    "sqlite",
+    "protocol-v2",
     "blog-studio"
   ],
   "publishConfig": {
@@ -40,17 +36,13 @@
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
     },
-    "./markdown": {
-      "types": "./dist/markdown.d.ts",
-      "import": "./dist/markdown.js"
+    "./citations": {
+      "types": "./dist/citations.d.ts",
+      "import": "./dist/citations.js"
     },
     "./server": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
-    },
-    "./nuxt": {
-      "types": "./dist/nuxt.d.ts",
-      "import": "./dist/nuxt.js"
     }
   },
   "main": "./dist/protocol.js",
@@ -69,21 +61,7 @@
     "@citation-js/plugin-bibtex": "^0.9.0",
     "bcryptjs": "^3.0.3",
     "citeproc": "^2.4.63",
-    "katex": "^0.16.47",
-    "marked": "^18.0.12",
     "sanitize-html": "^2.17.7"
-  },
-  "peerDependencies": {
-    "h3": "^1.8.0 || ^2.0.0",
-    "nuxt": "^3.12.0 || ^4.0.0"
-  },
-  "peerDependenciesMeta": {
-    "h3": {
-      "optional": true
-    },
-    "nuxt": {
-      "optional": true
-    }
   },
   "devDependencies": {
     "@types/bcryptjs": "^3.0.0",

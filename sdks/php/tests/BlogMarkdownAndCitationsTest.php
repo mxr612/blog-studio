@@ -5,70 +5,43 @@ declare(strict_types=1);
 namespace BlogStudio\Blog\Tests;
 
 use BlogStudio\Blog\BibtexCitations;
-use BlogStudio\Blog\HtmlSanitizer;
-use BlogStudio\Blog\MarkdownRenderer;
+use BlogStudio\Blog\CitationFrontmatter;
+use BlogStudio\Blog\Tests\Fixtures\SimpleMarkdown;
 use PHPUnit\Framework\TestCase;
 
 final class BlogMarkdownAndCitationsTest extends TestCase
 {
-    public function testSanitizerStripsScriptsEventHandlersAndBadSchemes(): void
+    public function testRenderRequiresRenderMarkdownCallback(): void
     {
-        $dirty = '<p onclick="alert(1)">Ok</p>'
-            . '<script>evil()</script>'
-            . '<a href="JaVaScRiPt:alert(2)">Bad</a>'
-            . '<a href="//cdn.example.com/file.js">Proto</a>'
-            . '<img src="data:image/svg+xml;base64,abc" alt="x">'
-            . '<img src="data:image/png;base64,iVBORw0=" alt="ok">';
-
-        $clean = HtmlSanitizer::sanitizeProse($dirty);
-        self::assertStringContainsString('<p>Ok</p>', $clean);
-        self::assertStringNotContainsString('<script', $clean);
-        self::assertStringNotContainsString('onclick', $clean);
-        self::assertStringNotContainsString('javascript', strtolower($clean));
-        self::assertStringContainsString('href="https://cdn.example.com/file.js"', $clean);
-        self::assertStringNotContainsString('image/svg+xml', $clean);
-        self::assertStringContainsString('data:image/png;base64,iVBORw0=', $clean);
+        $this->expectException(\InvalidArgumentException::class);
+        BibtexCitations::renderMarkdownWithCitations('Hello [@smith2024].', []);
     }
 
-    public function testMarkdownRendersGfmTablesMathMermaidAndHtmlEmbed(): void
+    public function testCitationFrontmatterCodecPreservesHorizontalRules(): void
     {
-        $md = <<<'MD'
-## Architecture Overview
+        $bib = "@article{smith2024,\n  author = {Smith, Alice},\n  year = {2024}\n}";
+        $embedded = CitationFrontmatter::embed('Body citing [@smith2024].', $bib, 'ieee');
+        self::assertStringContainsString("citationStyle: ieee", $embedded);
+        self::assertStringContainsString("bibliography: |-", $embedded);
 
-Formula $E = mc^2$ and `inline $not_math$` plus **bold** and ~~strike~~.
+        $extracted = CitationFrontmatter::extract($embedded);
+        self::assertSame('ieee', $extracted['citationStyle']);
+        self::assertSame($bib, $extracted['bibliography']);
+        self::assertSame('Body citing [@smith2024].', $extracted['body']);
+        self::assertNotNull($extracted['frontmatter']);
 
-$$
-\int_0^1 x^2\,dx = \frac{1}{3}
-$$
+        self::assertSame('Plain body', CitationFrontmatter::embed('Plain body', null, 'apa'));
 
-| Name | Score |
-| :--- | ---: |
-| Alpha | 95 |
+        $hrDoc = "---\n\nSection 1\n\n---\n\nSection 2";
+        $hrExtracted = CitationFrontmatter::extract($hrDoc);
+        self::assertNull($hrExtracted['frontmatter']);
+        self::assertSame($hrDoc, $hrExtracted['body']);
 
-```mermaid
-graph TD
-  A --> B
-```
-
-```html-embed
-<figure style="text-align:center"><img src="/uploads/demo.png"><script>bad()</script></figure>
-```
-MD;
-
-        $html = MarkdownRenderer::render($md);
-        self::assertTrue(MarkdownRenderer::hasMath($html));
-        self::assertTrue(MarkdownRenderer::hasMermaid($html));
-        self::assertStringContainsString('<h2 id="architecture-overview">Architecture Overview</h2>', $html);
-        self::assertStringContainsString('<span class="math-inline" data-math-display="false">$E = mc^2$</span>', $html);
-        self::assertStringContainsString('<div class="math-block" data-math-display="true">', $html);
-        self::assertStringContainsString('<code>inline $not_math$</code>', $html);
-        self::assertStringContainsString('<table><thead><tr><th align="left">Name</th><th align="right">Score</th></tr></thead>', $html);
-        self::assertStringContainsString('<div class="mermaid-block"><pre class="mermaid-source"><code class="language-mermaid">', $html);
-        self::assertStringContainsString('<div class="html-embed"><figure', $html);
-        self::assertStringNotContainsString('<script>', $html);
+        $otherYaml = "---\ntitle: Custom\n---\n\nBody";
+        self::assertNull(CitationFrontmatter::extract($otherYaml)['frontmatter']);
     }
 
-    public function testBibtexParserAndPandocCitationRenderingAcrossStyles(): void
+    public function testBibtexParserAndPandocCitationRenderingAcrossStylesAndXssProtection(): void
     {
         $bib = <<<'BIB'
 @article{smith2024,
@@ -92,10 +65,10 @@ MD;
 BIB;
 
         $md = 'Evidence shows [@smith2024, p. 12; @chen2023] and unknown [@missing2020]. Re-citing [@smith2024].';
+        $embeddedMd = CitationFrontmatter::embed($md, $bib, 'apa');
 
-        $apa = BibtexCitations::renderMarkdownWithCitations($md, [
-            'bibliography' => $bib,
-            'citationStyle' => 'apa',
+        $apa = BibtexCitations::renderMarkdownWithCitations($embeddedMd, [
+            'renderMarkdown' => [SimpleMarkdown::class, 'render'],
             'locale' => 'en',
         ]);
         self::assertStringContainsString('Smith &amp; Doe, 2024, p. 12', $apa);
@@ -104,8 +77,10 @@ BIB;
         self::assertStringContainsString('references-hanging', $apa);
         self::assertStringContainsString('https://doi.org/10.1000/test.1', $apa);
         self::assertStringContainsString('reference-backlink', $apa);
+        self::assertStringNotContainsString('citationStyle:', $apa);
 
         $ieee = BibtexCitations::renderMarkdownWithCitations($md, [
+            'renderMarkdown' => [SimpleMarkdown::class, 'render'],
             'bibliography' => $bib,
             'citationStyle' => 'ieee',
             'locale' => 'en',
@@ -114,6 +89,7 @@ BIB;
         self::assertStringContainsString('references-numeric', $ieee);
 
         $gb = BibtexCitations::renderMarkdownWithCitations($md, [
+            'renderMarkdown' => [SimpleMarkdown::class, 'render'],
             'bibliography' => $bib,
             'citationStyle' => 'gb-t-7714',
             'locale' => 'zh',
@@ -122,10 +98,33 @@ BIB;
         self::assertStringContainsString('references-numeric', $gb);
 
         $chicago = BibtexCitations::renderMarkdownWithCitations($md, [
+            'renderMarkdown' => [SimpleMarkdown::class, 'render'],
             'bibliography' => $bib,
             'citationStyle' => 'chicago',
             'locale' => 'en',
         ]);
         self::assertStringContainsString('Smith and Doe 2024, p. 12', $chicago);
+
+        // Pure-PHP citeproc sanitization strips XSS vectors while keeping safe inline tags
+        $evilBib = <<<'BIB'
+@article{evil2024,
+  title = {<script>alert(1)</script><img src=x onerror=alert(2)>Safe Title},
+  author = {Doe, <b onclick="alert(3)">Jane</b>},
+  year = {2024},
+  url = {javascript:alert(4)}
+}
+BIB;
+        $safe = BibtexCitations::renderMarkdownWithCitations('Test [@evil2024].', [
+            'renderMarkdown' => [SimpleMarkdown::class, 'render'],
+            'bibliography' => $evilBib,
+            'citationStyle' => 'apa',
+            'locale' => 'en',
+        ]);
+        self::assertStringNotContainsString('<script', $safe);
+        self::assertStringNotContainsString('<img', $safe);
+        self::assertDoesNotMatchRegularExpression('/<[^>]*\bon\w+\s*=/i', $safe);
+        self::assertDoesNotMatchRegularExpression('/href\s*=\s*["\']?javascript:/i', $safe);
+        self::assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $safe);
+        self::assertStringContainsString('Safe Title', $safe);
     }
 }

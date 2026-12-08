@@ -1,7 +1,7 @@
 {
   "name": "@mxr612/blog-studio",
   "private": true,
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "Local-first desktop writing studio for Blog Studio Protocol v2",
   "author": "mxr612 & contributors",
   "homepage": "https://github.com/mxr612/blog-studio",
@@ -29,7 +29,6 @@
     "@milkdown/crepe": "^7.23.1",
     "@milkdown/kit": "7.23.1",
     "@mxr612/blog-sdk": "workspace:*",
-    "@mxr612/blog-vue": "workspace:*",
     "@types/node": "^22.15.0",
     "@vitejs/plugin-vue": "^6.1.1",
     "citeproc": "^2.4.63",

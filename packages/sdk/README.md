@@ -1,6 +1,8 @@
 # `@mxr612/blog-sdk`
 
-Unified TypeScript SDK for **Blog Studio Protocol v2** with subpath exports for browser/isomorphic code, Node/Web Standard servers, and Nuxt/H3 backends.
+Storage-agnostic and renderer-agnostic TypeScript SDK for **Blog Studio Protocol v2**.
+
+> **v2.0.0 Scope**: Database/SQLite persistence, local upload storage, PoW challenges, rate limiters, RSS generators, Nuxt/H3 adapters, and third-party Markdown/KaTeX/Mermaid rendering live in the host application. `@mxr612/blog-sdk` focuses strictly on the Protocol v2 wire contract, router, BibTeX/CSL citations, and YAML citation frontmatter.
 
 ## Installation
 
@@ -8,13 +10,13 @@ Unified TypeScript SDK for **Blog Studio Protocol v2** with subpath exports for 
 pnpm add @mxr612/blog-sdk
 ```
 
-> Server adapters require **Node >= 22.5.0** (uses built-in `node:sqlite`).
+> Server adapters target **Node >= 22.0.0** and Web Standard `Request`/`Response`.
 
 ## Entry Points
 
-- **`@mxr612/blog-sdk`** (`./protocol`): Zero-Node isomorphic protocol types, Base58 ObjectId URL codec, SHA-256 PoW solver, typed public API client (`createPublicBlogClient`), pagination & draft comparison helpers.
-- **`@mxr612/blog-sdk/server`**: Web Standard + Node HTTP router (`createBlogServer`), `SqliteBlogStore`, `MemoryBlogStore`, `createLocalFileUploadStore`, GFM/KaTeX/Mermaid/BibTeX Markdown renderer & HTML sanitizer, OpenAI-compatible AI enrichment, RSS generator, CLI manifest/bundle builder.
-- **`@mxr612/blog-sdk/nuxt`**: H3/Nitro event handler wrapper (`toH3BlogHandler`) and Nuxt runtime config resolver (`resolveNuxtBlogOptions`).
+- **`@mxr612/blog-sdk`** (`./protocol`): Isomorphic protocol types, Base58 ObjectId URL codec, citation frontmatter codec (`extractCitationFrontmatter`, `stripCitationFrontmatter`, `embedCitationFrontmatter`), pagination, typed public API client (`createPublicBlogClient`), and draft comparison helpers.
+- **`@mxr612/blog-sdk/citations`**: BibTeX parser, Pandoc citation cluster parser/tokenizer, CSL citation renderer (`renderMarkdownWithCitations` requiring a host `renderMarkdown` callback), and YAML citation frontmatter helpers.
+- **`@mxr612/blog-sdk/server`**: Web Standard + Node HTTP router (`createBlogServer` using `BlogStorageAdapter` and optional `BlogUploadAdapter` whose `load?` method is optional for S3/CDN backends), OpenAI-compatible AI enrichment (stripping/preserving citation frontmatter), spam/moderation filters, CLI manifest/bundle helper, and re-exported citation helpers.
 
 ## Quickstart
 
@@ -22,13 +24,20 @@ pnpm add @mxr612/blog-sdk
 import { createServer } from "node:http";
 import {
   createBlogServer,
-  createLocalFileUploadStore,
-  SqliteBlogStore,
+  renderMarkdownWithCitations,
 } from "@mxr612/blog-sdk/server";
+import { myStore, myUploads, renderHostMarkdown } from "./host-adapters.js";
 
 const blog = createBlogServer({
-  store: new SqliteBlogStore("./data/blog.sqlite"),
-  uploads: createLocalFileUploadStore("./data/uploads"),
+  store: myStore,
+  // Optional: omit if uploads are not configured (returns 501 on POST /api/admin/upload)
+  // For S3/CDN uploads, implement store() only and omit load().
+  uploads: myUploads,
+  renderPostBody: (markdown, { locale }) =>
+    renderMarkdownWithCitations(markdown, {
+      locale,
+      renderMarkdown: renderHostMarkdown,
+    }),
   auth: {
     apiToken: process.env.BLOG_ADMIN_API_TOKEN,
     adminUsername: "admin",

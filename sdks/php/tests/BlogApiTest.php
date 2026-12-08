@@ -4,24 +4,27 @@ declare(strict_types=1);
 
 namespace BlogStudio\Blog\Tests;
 
-use BlogStudio\Blog\Auth\PdoAdminAuthenticator;
+use BlogStudio\Blog\Auth\AdminAuthenticatorInterface;
+use BlogStudio\Blog\BibtexCitations;
 use BlogStudio\Blog\BlogAi;
 use BlogStudio\Blog\BlogApiResponse;
 use BlogStudio\Blog\BlogApiRouter;
 use BlogStudio\Blog\BlogAuth;
 use BlogStudio\Blog\BlogConfig;
-use BlogStudio\Blog\BlogDatabase;
 use BlogStudio\Blog\BlogHelper;
-use BlogStudio\Blog\BlogStore;
+use BlogStudio\Blog\CitationFrontmatter;
 use BlogStudio\Blog\PostUrl;
-use BlogStudio\Blog\RateLimiter;
-use PDO;
+use BlogStudio\Blog\Storage\BlogUploadStorageInterface;
+use BlogStudio\Blog\Tests\Fixtures\JsonFileBlogStore;
+use BlogStudio\Blog\Tests\Fixtures\LocalTestUploadStorage;
+use BlogStudio\Blog\Tests\Fixtures\SimpleMarkdown;
 use PHPUnit\Framework\TestCase;
 
 final class BlogApiTest extends TestCase
 {
     private string $tempDir;
-    private PDO $pdo;
+    private JsonFileBlogStore $store;
+    private LocalTestUploadStorage $uploads;
     private BlogConfig $config;
     private BlogApiRouter $router;
 
@@ -33,10 +36,9 @@ final class BlogApiTest extends TestCase
         $this->tempDir = sys_get_temp_dir() . '/blog-studio-php-test-' . bin2hex(random_bytes(4));
         mkdir($this->tempDir, 0775, true);
 
-        $this->pdo = BlogDatabase::open(':memory:');
+        $this->store = new JsonFileBlogStore($this->tempDir . '/store.json');
+        $this->uploads = new LocalTestUploadStorage($this->tempDir . '/uploads', '/uploads');
         $this->config = new BlogConfig(
-            sqlitePath: ':memory:',
-            uploadDir: $this->tempDir . '/uploads',
             siteUrl: 'https://example.com',
             siteTitle: 'Test Blog',
             features: ['posts' => true, 'comments' => true, 'links' => true],
@@ -44,14 +46,12 @@ final class BlogApiTest extends TestCase
             adminUsername: 'admin',
             adminPasswordHash: password_hash('correct-horse', PASSWORD_BCRYPT),
             sessionSecret: 'test-session-secret',
-            powMaxNumber: 20_000,
             ai: ['apiKey' => 'sk-test-123', 'model' => 'gpt-4o-mini'],
         );
 
-        $store = new BlogStore($this->pdo, $this->config->siteKey);
         $ai = new BlogAi(
             $this->config,
-            $store,
+            $this->store,
             function (string $url, array $payload, string $key, int $timeout): array {
                 if ($this->aiTransport !== null) {
                     return ($this->aiTransport)($url, $payload, $key, $timeout);
@@ -60,7 +60,31 @@ final class BlogApiTest extends TestCase
                 return ['status' => 500, 'body' => 'no mock configured'];
             }
         );
-        $this->router = new BlogApiRouter($this->config, $this->pdo, $store, null, null, null, $ai);
+
+        $this->router = new BlogApiRouter(
+            config: $this->config,
+            store: $this->store,
+            uploads: $this->uploads,
+            ai: $ai,
+            renderPostBody: static fn(string $md, array $ctx): string => BibtexCitations::renderMarkdownWithCitations($md, [
+                'renderMarkdown' => [SimpleMarkdown::class, 'render'],
+                'locale' => (string) ($ctx['locale'] ?? 'en'),
+            ]),
+            verifyCommentSubmission: static function (array $body): array {
+                if (($body['guard'] ?? '') !== 'allow') {
+                    return [
+                        'ok' => false,
+                        'status' => 400,
+                        'message' => 'guard failed',
+                        'data' => ['code' => 'GUARD_FAILED'],
+                    ];
+                }
+
+                return ['ok' => true];
+            },
+            checkRateLimit: fn(string $bucket, int $windowMs, int $max): bool => $this->store->hitRateLimit($bucket, $windowMs, $max),
+            clearRateLimit: fn(string $bucket) => $this->store->clearRateLimit($bucket),
+        );
     }
 
     protected function tearDown(): void
@@ -86,29 +110,18 @@ final class BlogApiTest extends TestCase
         unlink($path);
     }
 
-    /**
-     * @param array{salt:string,challenge:string,maxNumber:int} $challenge
-     */
-    private function solveChallenge(array $challenge): int
-    {
-        $salt = (string) $challenge['salt'];
-        $target = (string) $challenge['challenge'];
-        $max = (int) $challenge['maxNumber'];
-        for ($i = 0; $i <= $max; $i++) {
-            if (hash('sha256', $salt . ':' . $i) === $target) {
-                return $i;
-            }
-        }
-        self::fail('Could not solve test PoW challenge');
-    }
-
-    public function testAdminAuthRateLimitDualHeadersManifestAndPdoAuthenticator(): void
+    public function testAdminAuthRateLimitDualHeadersManifestAndCustomAuthenticator(): void
     {
         $unauth = $this->router->handle(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/posts']);
         self::assertSame(401, $unauth->status);
+        self::assertSame('2.0.0', BlogHelper::CLI_VERSION);
         self::assertSame(BlogHelper::CLI_VERSION, $unauth->headers['X-Blog-Studio-Cli-Version'] ?? null);
         self::assertSame(BlogHelper::CLI_VERSION, $unauth->headers['X-Mxr612-Cli-Version'] ?? null);
         self::assertSame((string) BlogHelper::PROTOCOL_VERSION, $unauth->headers['X-Blog-Studio-Protocol-Version'] ?? null);
+
+        // /api/comments/challenge is not handled by the slimmed SDK router
+        $chRes = $this->router->handle(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/comments/challenge'], ['slug' => 'x']);
+        self::assertSame(404, $chRes->status);
 
         for ($i = 0; $i < 10; $i++) {
             $bad = $this->router->handle(
@@ -149,21 +162,24 @@ final class BlogApiTest extends TestCase
         self::assertSame(200, $authedList->status);
         self::assertSame('[]', $authedList->body);
 
-        // PdoAdminAuthenticator verification
-        $this->pdo->exec('CREATE TABLE admin_users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL)');
-        $stmt = $this->pdo->prepare('INSERT INTO admin_users (username, password_hash) VALUES (:u, :h)');
-        $stmt->execute([':u' => 'pdo-admin', ':h' => password_hash('pdo-secret', PASSWORD_BCRYPT)]);
-        $pdoAuth = new PdoAdminAuthenticator($this->pdo);
-        self::assertTrue($pdoAuth->verifyCredentials('pdo-admin', 'pdo-secret'));
-        self::assertFalse($pdoAuth->verifyCredentials('pdo-admin', 'wrong'));
+        // Custom AdminAuthenticatorInterface check
+        $customAuth = new class implements AdminAuthenticatorInterface {
+            public function verifyCredentials(string $username, string $password): bool
+            {
+                return $username === 'custom' && $password === 'pw';
+            }
+        };
+        $blogAuth = new BlogAuth($this->config, $this->store, $customAuth);
+        self::assertTrue($blogAuth->verifyCredentials('custom', 'pw'));
+        self::assertFalse($blogAuth->verifyCredentials('custom', 'nope'));
 
-        // Manifest & unhosted bundle
         $headers = ['HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456'];
         $manifest = $this->router->handle(
             ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/cli/manifest'] + $headers
         );
         self::assertSame(200, $manifest->status);
         $manifestJson = json_decode($manifest->body, true);
+        self::assertSame('2.0.0', $manifestJson['version']);
         self::assertSame(['posts' => true, 'comments' => true, 'links' => true], $manifestJson['features']);
         self::assertContains('links.crud', $manifestJson['capabilities']);
 
@@ -173,10 +189,16 @@ final class BlogApiTest extends TestCase
         self::assertSame(501, $bundle->status);
     }
 
-    public function testPostsCrudStagedDraftsAiEnrichmentUploadAndLinks(): void
+    public function testPostsCrudCitationFrontmatterAiPreservationAndUploads(): void
     {
-        $this->aiTransport = static function (string $url, array $payload): array {
+        $bib = "@article{smith2024,\n  author = {Smith, Alice},\n  title = {Test Study},\n  journal = {J},\n  year = {2024}\n}";
+
+        $this->aiTransport = function (string $url, array $payload): array {
             $sys = (string) ($payload['messages'][0]['content'] ?? '');
+            $userJson = json_decode((string) ($payload['messages'][1]['content'] ?? '{}'), true);
+            // Frontmatter citations must be stripped before hitting AI endpoints
+            self::assertStringNotContainsString('@article{smith2024', (string) ($userJson['body'] ?? ''));
+
             if (str_contains($sys, 'Create concise summaries')) {
                 return [
                     'status' => 200,
@@ -192,13 +214,26 @@ final class BlogApiTest extends TestCase
                     'choices' => [['message' => ['content' => json_encode([
                         'title' => 'Translated Title',
                         'summary' => 'Translated Summary',
-                        'body' => "# Heading\n\nTranslated English markdown body.",
+                        'body' => "# Heading\n\nTranslated English markdown body referencing [@smith2024].",
                     ])]]],
                 ]) ?: '',
             ];
         };
 
         $headers = ['HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456'];
+
+        // Live post with ONLY citation frontmatter (empty markdown body) must be rejected
+        $emptyStripped = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'Empty Stripped',
+                'body' => CitationFrontmatter::embed('', $bib, 'apa'),
+                'status' => 'published',
+            ]) ?: ''
+        );
+        self::assertSame(400, $emptyStripped->status);
 
         $createRes = $this->router->handle(
             ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,
@@ -207,7 +242,7 @@ final class BlogApiTest extends TestCase
             json_encode([
                 'title' => '测试文章',
                 'summary' => '',
-                'body' => "# 标题\n\n这里是一段测试中文正文，包含足够多汉字用来触发语言检测。",
+                'body' => "# 标题\n\n这里是一段测试中文正文 [@smith2024]，包含足够多汉字用来触发语言检测。",
                 'status' => 'draft',
                 'tags' => ['ai', 'cli', 'ai'],
             ]) ?: ''
@@ -218,6 +253,7 @@ final class BlogApiTest extends TestCase
         self::assertSame(['ai', 'cli'], $created['tags']);
 
         $id = (string) $created['id'];
+        // Legacy top-level bibliography/citationStyle on write are folded into body YAML frontmatter
         $pubRes = $this->router->handle(
             ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers,
             [],
@@ -225,14 +261,18 @@ final class BlogApiTest extends TestCase
             json_encode([
                 'title' => '测试文章',
                 'summary' => '',
-                'body' => "# 标题\n\n这里是一段测试中文正文，包含足够多汉字用来触发语言检测。",
+                'body' => "# 标题\n\n这里是一段测试中文正文 [@smith2024]，包含足够多汉字用来触发语言检测。",
                 'status' => 'published',
                 'tags' => ['ai'],
+                'bibliography' => $bib,
+                'citationStyle' => 'apa',
             ]) ?: ''
         );
         self::assertSame(200, $pubRes->status);
         $pubPost = json_decode($pubRes->body, true);
         self::assertStringNotContainsString('draft-', $pubPost['slug']);
+        self::assertArrayNotHasKey('bibliography', $pubPost);
+        self::assertSame($bib, CitationFrontmatter::extract($pubPost['body'])['bibliography']);
         self::assertNotNull($pubRes->afterSend);
         ($pubRes->afterSend)();
 
@@ -242,8 +282,27 @@ final class BlogApiTest extends TestCase
         $enriched = json_decode($afterAi->body, true);
         self::assertSame('AI 中文摘要', $enriched['summary']);
         self::assertSame('Translated Title', $enriched['translations']['en']['title']);
+        self::assertSame($bib, CitationFrontmatter::extract($enriched['translations']['en']['body'])['bibliography']);
 
-        // Staged draft
+        // Identical staged draft with frontmatter clears draft cleanly
+        $noopDraft = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}/draft"] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => '测试文章',
+                'body' => CitationFrontmatter::embed(
+                    "# 标题\n\n这里是一段测试中文正文 [@smith2024]，包含足够多汉字用来触发语言检测。\r\n",
+                    $bib,
+                    'apa'
+                ),
+                'tags' => ['ai'],
+            ]) ?: ''
+        );
+        self::assertSame(200, $noopDraft->status);
+        self::assertNull(json_decode($noopDraft->body, true)['draft']);
+
+        // Staged draft & discard
         $stageRes = $this->router->handle(
             ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}/draft"] + $headers,
             [],
@@ -258,14 +317,19 @@ final class BlogApiTest extends TestCase
         );
         self::assertNull(json_decode($discardRes->body, true)['draft']);
 
-        // Public post HTML
+        // Public post HTML includes rendered citations from body frontmatter
         $publicSlug = PostUrl::publicSlug($enriched);
-        $pubGet = $this->router->handle(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/posts/{$publicSlug}"]);
+        $pubGet = $this->router->handle(
+            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/posts/{$publicSlug}?locale=en"],
+            ['locale' => 'en']
+        );
         self::assertSame(200, $pubGet->status);
         $pubJson = json_decode($pubGet->body, true);
-        self::assertStringContainsString('<h1>标题</h1>', $pubJson['body']);
+        self::assertStringContainsString('<h1>Heading</h1>', $pubJson['body']);
+        self::assertStringContainsString('Smith, 2024', $pubJson['body']);
         self::assertArrayNotHasKey('translations', $pubJson);
         self::assertArrayNotHasKey('draft', $pubJson);
+        self::assertArrayNotHasKey('bibliography', $pubJson);
 
         // Upload & serve + traversal rejection
         $pngBytes = "\x89PNG\r\n\x1a\n" . str_repeat("\0", 24);
@@ -327,7 +391,52 @@ final class BlogApiTest extends TestCase
         self::assertSame('archived', json_decode($delPost->body, true)['status']);
     }
 
-    public function testCommentsPowSpamCascadeAndFeatureFlags(): void
+    public function testUpload501AndStoreOnlyCdnAdapter(): void
+    {
+        $headers = ['HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456'];
+        $pngBytes = "\x89PNG\r\n\x1a\n" . str_repeat("\0", 24);
+        $tmpPng = $this->tempDir . '/cdn.png';
+        file_put_contents($tmpPng, $pngBytes);
+        $files = ['file' => ['name' => 'cdn.png', 'type' => 'image/png', 'tmp_name' => $tmpPng, 'error' => UPLOAD_ERR_OK]];
+
+        // Unconfigured uploads returns 501
+        $unconfigured = new BlogApiRouter($this->config, $this->store);
+        self::assertFalse($unconfigured->isHandledPath('/uploads/test.png'));
+        $res501 = $unconfigured->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/upload'] + $headers,
+            [],
+            [],
+            null,
+            $files
+        );
+        self::assertSame(501, $res501->status);
+
+        // Store-only upload adapter (e.g. S3/CDN) omits /uploads serving
+        $cdnUploads = new class implements BlogUploadStorageInterface {
+            public function store(string $filename, string $bytes, string $contentType): array
+            {
+                return ['url' => 'https://cdn.example.test/' . $filename];
+            }
+        };
+        $cdnRouter = new BlogApiRouter($this->config, $this->store, uploads: $cdnUploads);
+        self::assertFalse($cdnRouter->isHandledPath('/uploads/test.png'));
+
+        $upOk = $cdnRouter->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/upload'] + $headers,
+            [],
+            [],
+            null,
+            $files
+        );
+        self::assertSame(200, $upOk->status);
+        $cdnUrl = (string) (json_decode($upOk->body, true)['url'] ?? '');
+        self::assertStringStartsWith('https://cdn.example.test/', $cdnUrl);
+
+        $serveMiss = $cdnRouter->handle(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/uploads/anything.png']);
+        self::assertSame(404, $serveMiss->status);
+    }
+
+    public function testCommentHooksSpamCascadeAndFeatureFlags(): void
     {
         $headers = ['HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456'];
         $createRes = $this->router->handle(
@@ -345,43 +454,29 @@ final class BlogApiTest extends TestCase
         $post = json_decode($createRes->body, true);
         $slug = PostUrl::publicSlug($post);
 
-        $chRes = $this->router->handle(
-            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/comments/challenge', 'REMOTE_ADDR' => '192.0.2.10'],
-            ['slug' => $slug]
+        // Rejected by verifyCommentSubmission hook
+        $rejected = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => "/api/posts/{$slug}/comments", 'REMOTE_ADDR' => '192.0.2.9'],
+            [],
+            [],
+            json_encode(['author' => 'Bot', 'body' => 'Bad']) ?: ''
         );
-        $ch = json_decode($chRes->body, true);
-        $sol = $this->solveChallenge($ch);
-        $subPayload = json_encode([
-            'author' => 'Alice',
-            'email' => 'alice@spammer.biz',
-            'url' => 'https://spammer.biz/promo',
-            'body' => 'Check https://example.com/ok and https://spammer.biz/deal',
-            'pow' => $ch + ['number' => $sol],
-        ]) ?: '';
+        self::assertSame(400, $rejected->status);
+        self::assertSame('GUARD_FAILED', json_decode($rejected->body, true)['data']['code'] ?? null);
 
         self::assertSame(200, $this->router->handle(
             ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => "/api/posts/{$slug}/comments", 'REMOTE_ADDR' => '192.0.2.10'],
             [],
             [],
-            $subPayload
+            json_encode([
+                'author' => 'Alice',
+                'email' => 'alice@spammer.biz',
+                'url' => 'https://spammer.biz/promo',
+                'body' => 'Check https://example.com/ok and https://spammer.biz/deal',
+                'guard' => 'allow',
+            ]) ?: ''
         )->status);
 
-        // Replay rejected
-        $replay = $this->router->handle(
-            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => "/api/posts/{$slug}/comments", 'REMOTE_ADDR' => '192.0.2.11'],
-            [],
-            [],
-            $subPayload
-        );
-        self::assertSame(400, $replay->status);
-        self::assertSame('POW_INVALID', json_decode($replay->body, true)['data']['code']);
-
-        // Second comment sharing domain to test cascade
-        $ch2 = json_decode($this->router->handle(
-            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/comments/challenge', 'REMOTE_ADDR' => '192.0.2.12'],
-            ['slug' => $slug]
-        )->body, true);
-        $sol2 = $this->solveChallenge($ch2);
         self::assertSame(200, $this->router->handle(
             ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => "/api/posts/{$slug}/comments", 'REMOTE_ADDR' => '192.0.2.12'],
             [],
@@ -389,7 +484,7 @@ final class BlogApiTest extends TestCase
             json_encode([
                 'author' => 'Bob',
                 'body' => 'Visit https://sub.spammer.biz/deal',
-                'pow' => $ch2 + ['number' => $sol2],
+                'guard' => 'allow',
             ]) ?: ''
         )->status);
 
@@ -417,7 +512,7 @@ final class BlogApiTest extends TestCase
             features: ['posts' => true, 'comments' => false, 'links' => false],
             apiToken: 'tok',
         );
-        $limitedRouter = new BlogApiRouter($limitedCfg);
+        $limitedRouter = new BlogApiRouter($limitedCfg, $this->store);
         $disabledLinks = $limitedRouter->handle([
             'REQUEST_METHOD' => 'GET',
             'REQUEST_URI' => '/api/admin/links',
@@ -425,85 +520,6 @@ final class BlogApiTest extends TestCase
         ]);
         self::assertSame(404, $disabledLinks->status);
         self::assertSame(['code' => 'FEATURE_DISABLED', 'feature' => 'links'], json_decode($disabledLinks->body, true)['data']);
-    }
-
-    public function testReplacesLegacyBlogRateLimitsSchema(): void
-    {
-        $dbPath = $this->tempDir . '/legacy-rate-limits.sqlite';
-        $legacyPdo = new PDO('sqlite:' . $dbPath, null, null, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        ]);
-        $legacyPdo->exec(
-            'CREATE TABLE blog_rate_limits (
-                bucket TEXT NOT NULL,
-                hit_at INTEGER NOT NULL
-            )'
-        );
-        $legacyPdo->exec('CREATE INDEX idx_blog_rate_limits_bucket_hit ON blog_rate_limits (bucket, hit_at)');
-        $legacyPdo->exec("INSERT INTO blog_rate_limits (bucket, hit_at) VALUES ('challenge:127.0.0.1', 1700000000000)");
-        unset($legacyPdo);
-
-        $migratedPdo = BlogDatabase::open($dbPath);
-        try {
-            self::assertFalse($migratedPdo->inTransaction());
-            $columns = array_column($migratedPdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
-            self::assertSame(['bucket', 'ts_ms'], $columns);
-
-            $limiter = new RateLimiter($migratedPdo);
-            self::assertTrue($limiter->hit('challenge:127.0.0.1', 60_000, 10));
-
-            $store = new BlogStore($migratedPdo, 'default');
-            $created = $store->createPost([
-                'title' => 'Legacy Migration Test',
-                'body' => 'Initial body',
-                'status' => 'published',
-                'publishedAt' => '2026-12-01T00:00:00.000Z',
-            ]);
-            self::assertNotSame('', (string) ($created['id'] ?? ''));
-
-            $updated = $store->updatePost((string) $created['id'], [
-                'title' => 'Legacy Migration Updated',
-                'body' => 'Updated body after migration',
-                'summary' => 'Updated summary',
-                'status' => 'published',
-                'slug' => (string) $created['slug'],
-                'publishedAt' => '2026-12-01T00:00:00.000Z',
-                'updatedAt' => '2026-12-08T16:50:00.000Z',
-                'contentUpdatedAt' => '2026-12-08T16:50:00.000Z',
-            ]);
-            self::assertNotNull($updated);
-            self::assertFalse($migratedPdo->inTransaction());
-
-            $postId = (string) $created['id'];
-            unset($store, $limiter, $migratedPdo);
-
-            // Reopen in a fresh connection (without BlogDatabase::open) to ensure migration & writes committed to disk.
-            $verifyPdo = new PDO('sqlite:' . $dbPath, null, null, [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]);
-            $persistedCols = array_column($verifyPdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
-            self::assertSame(['bucket', 'ts_ms'], $persistedCols);
-
-            $hitCount = (int) $verifyPdo->query("SELECT COUNT(*) FROM blog_rate_limits WHERE bucket = 'challenge:127.0.0.1'")->fetchColumn();
-            self::assertSame(1, $hitCount);
-
-            $rowStmt = $verifyPdo->prepare('SELECT title, body, summary FROM blog_posts WHERE id = :id');
-            $rowStmt->execute([':id' => $postId]);
-            $row = $rowStmt->fetch(PDO::FETCH_ASSOC);
-            self::assertSame([
-                'title' => 'Legacy Migration Updated',
-                'body' => 'Updated body after migration',
-                'summary' => 'Updated summary',
-            ], $row);
-            unset($rowStmt, $verifyPdo);
-        } finally {
-            unset($store, $limiter, $migratedPdo, $verifyPdo);
-            @unlink($dbPath);
-            @unlink($dbPath . '-wal');
-            @unlink($dbPath . '-shm');
-        }
     }
 
     public function testEmitOutputsBodyAndCatchesAfterSendExceptions(): void

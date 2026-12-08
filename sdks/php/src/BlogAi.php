@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace BlogStudio\Blog;
 
+use BlogStudio\Blog\Storage\BlogStorageInterface;
+
 /**
  * OpenAI-compatible AI summary and translation service matching Protocol v2.
  */
@@ -21,7 +23,7 @@ final class BlogAi
      */
     public function __construct(
         private readonly BlogConfig $config,
-        private readonly BlogStore $store,
+        private readonly BlogStorageInterface $store,
         ?callable $transport = null,
     ) {
         $this->transport = $transport;
@@ -53,6 +55,7 @@ final class BlogAi
             throw new \RuntimeException('ai_not_configured');
         }
         $cfg = $this->config->ai;
+        $cleanBody = CitationFrontmatter::strip($body);
 
         $payload = [
             'model' => $cfg['model'],
@@ -68,7 +71,7 @@ final class BlogAi
                     'content' => json_encode([
                         'sourceLocale' => $sourceLocale,
                         'title' => $title,
-                        'body' => $body,
+                        'body' => $cleanBody,
                     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 ],
             ],
@@ -96,6 +99,8 @@ final class BlogAi
             throw new \RuntimeException('ai_not_configured');
         }
         $cfg = $this->config->ai;
+        $extracted = CitationFrontmatter::extract($input['body']);
+        $cleanInputBody = $extracted['body'];
 
         $fromName = $from === 'zh' ? 'Chinese' : 'English';
         $toName = $to === 'zh' ? 'Chinese' : 'English';
@@ -113,7 +118,11 @@ final class BlogAi
                 ],
                 [
                     'role' => 'user',
-                    'content' => json_encode($input, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    'content' => json_encode([
+                        'title' => $input['title'],
+                        'summary' => $input['summary'],
+                        'body' => $cleanInputBody,
+                    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 ],
             ],
         ];
@@ -130,14 +139,18 @@ final class BlogAi
         $title = trim($decoded['title']);
         $summary = trim($decoded['summary']);
         $body = $decoded['body'];
-        if (strlen($summary) > max(1200, (int) floor(strlen($input['body']) * 0.35)) || trim($body) === trim($input['body'])) {
+        if (strlen($summary) > max(1200, (int) floor(strlen($cleanInputBody) * 0.35)) || trim($body) === trim($cleanInputBody)) {
             throw new \RuntimeException('ai_invalid_output');
         }
+        $trimmedBody = ltrim($body, "\n");
+        $finalBody = $extracted['frontmatter'] !== null
+            ? ($trimmedBody !== '' ? $extracted['frontmatter'] . "\n\n" . $trimmedBody : $extracted['frontmatter'] . "\n")
+            : $body;
 
         return [
             'title' => $title,
             'summary' => $summary,
-            'body' => $body,
+            'body' => $finalBody,
         ];
     }
 

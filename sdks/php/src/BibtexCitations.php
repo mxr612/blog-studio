@@ -351,22 +351,36 @@ final class BibtexCitations
     }
 
     /**
-     * @param array{bibliography?:?string,citationStyle?:?string,locale?:string,math?:'html'|'plain'} $options
+     * @param array{
+     *   renderMarkdown:callable(string, array<string,mixed>=):string,
+     *   bibliography?:?string,
+     *   citationStyle?:?string,
+     *   locale?:string,
+     *   math?:'html'|'plain'
+     * } $options
      */
     public static function renderMarkdownWithCitations(string $markdown, array $options = []): string
     {
-        $bibText = trim((string) ($options['bibliography'] ?? ''));
+        $renderMarkdown = $options['renderMarkdown'] ?? null;
+        if (!is_callable($renderMarkdown)) {
+            throw new \InvalidArgumentException('options.renderMarkdown callable is required');
+        }
+
+        $extracted = CitationFrontmatter::extract($markdown);
+        $bodyMarkdown = $extracted['body'];
+        $rawBib = $extracted['bibliography'] ?? ($options['bibliography'] ?? null);
+        $bibText = trim((string) $rawBib);
         if ($bibText === '') {
-            return MarkdownRenderer::render($markdown, $options);
+            return (string) $renderMarkdown($bodyMarkdown, $options);
         }
 
         $bibMap = self::parseBibtex($bibText);
-        $tokenized = self::tokenizeMarkdownCitations($markdown);
+        $tokenized = self::tokenizeMarkdownCitations($bodyMarkdown);
         if ($tokenized['clusters'] === []) {
-            return MarkdownRenderer::render($markdown, $options);
+            return (string) $renderMarkdown($bodyMarkdown, $options);
         }
 
-        $style = BlogHelper::effectiveCitationStyle($options['citationStyle'] ?? null);
+        $style = BlogHelper::effectiveCitationStyle($extracted['citationStyle'] ?? ($options['citationStyle'] ?? null));
         $locale = ($options['locale'] ?? 'zh') === 'zh' ? 'zh' : 'en';
         $isNumeric = $style === 'ieee' || $style === 'gb-t-7714';
 
@@ -388,7 +402,7 @@ final class BibtexCitations
             }
         }
 
-        $html = MarkdownRenderer::render($tokenized['markdown'], $options);
+        $html = (string) $renderMarkdown($tokenized['markdown'], $options);
 
         foreach ($tokenized['clusters'] as $idx => $cluster) {
             $token = ($tokenized['tokenFor'])($idx);
@@ -402,7 +416,7 @@ final class BibtexCitations
                 $joinedKeys = implode(',', array_map(static fn(array $it): string => (string) $it['key'], $knownItems));
                 $rep = '<span class="citation" id="cite-' . ($idx + 1) . '" data-cite-keys="' . self::esc($joinedKeys) . '">'
                     . '<a class="citation-link" href="#' . self::refDomId($firstKey) . '" data-cite-key="' . self::esc($joinedKeys) . '">'
-                    . HtmlSanitizer::sanitizeCiteprocHtml($inlineText) . '</a></span>';
+                    . self::sanitizeCiteprocHtml($inlineText) . '</a></span>';
             }
             $html = str_replace($token, $rep, $html);
         }
@@ -419,7 +433,7 @@ final class BibtexCitations
                 $num = $numMap[$key];
                 $domId = self::refDomId($key);
                 $entryHtml = self::formatBibliographyEntry($entry, $num, $style);
-                $linked = self::autoLinkBibliographyHtml(HtmlSanitizer::sanitizeCiteprocHtml($entryHtml));
+                $linked = self::autoLinkBibliographyHtml(self::sanitizeCiteprocHtml($entryHtml));
                 $backlinks = self::buildBacklinksHtml($backlinksByKey[$key] ?? [], $locale);
                 $itemsHtml .= '<li id="' . $domId . '" class="reference-item" data-cite-key="' . self::esc($key) . '">'
                     . '<div class="reference-body">' . $linked . '</div>' . $backlinks . '</li>';
@@ -926,7 +940,80 @@ final class BibtexCitations
             );
         }
 
-        return HtmlSanitizer::sanitizeCiteprocHtml($out);
+        return self::sanitizeCiteprocHtml($out);
+    }
+
+    private static function sanitizeCiteprocHtml(string $html): string
+    {
+        if (trim($html) === '') {
+            return '';
+        }
+
+        $clean = preg_replace('/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/i', '', $html) ?? $html;
+        $clean = preg_replace('/<!--[\s\S]*?-->/', '', $clean) ?? $clean;
+
+        $allowedTags = [
+            'i' => true,
+            'em' => true,
+            'b' => true,
+            'strong' => true,
+            'sup' => true,
+            'sub' => true,
+            'span' => true,
+            'div' => true,
+            'a' => true,
+        ];
+
+        $out = preg_replace_callback(
+            '/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s+[^<>]*)?\/?>/',
+            static function (array $m) use ($allowedTags): string {
+                $isClose = $m[1] === '/';
+                $tag = strtolower($m[2]);
+                if (!isset($allowedTags[$tag])) {
+                    return '';
+                }
+                if ($isClose) {
+                    return "</{$tag}>";
+                }
+                $rawAttrs = $m[3] ?? '';
+                if (trim($rawAttrs) === '') {
+                    return "<{$tag}>";
+                }
+                $allowedAttrs = match ($tag) {
+                    'span', 'div' => ['class'],
+                    'a' => ['href', 'target', 'rel', 'class'],
+                    default => [],
+                };
+                if ($allowedAttrs === []) {
+                    return "<{$tag}>";
+                }
+                $keptAttrs = '';
+                if (preg_match_all('/([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+)))?/', $rawAttrs, $matches, PREG_SET_ORDER) !== false) {
+                    $seen = [];
+                    foreach ($matches as $am) {
+                        $attrName = strtolower($am[1]);
+                        if (isset($seen[$attrName]) || !in_array($attrName, $allowedAttrs, true)) {
+                            continue;
+                        }
+                        $rawVal = $am[2] !== '' ? $am[2] : ($am[3] !== '' ? $am[3] : ($am[4] ?? ''));
+                        $decodedVal = html_entity_decode($rawVal, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                        if ($attrName === 'href') {
+                            $compact = preg_replace('/[\x00-\x20]+/', '', $decodedVal) ?? '';
+                            if (preg_match('/\A(?:https?|mailto):/i', $compact) !== 1) {
+                                continue;
+                            }
+                        }
+                        $seen[$attrName] = true;
+                        $keptAttrs .= ' ' . $attrName . '="' . self::esc($decodedVal) . '"';
+                    }
+                }
+
+                return "<{$tag}{$keptAttrs}>";
+            },
+            $clean
+        ) ?? '';
+
+        return trim($out);
     }
 
     /**

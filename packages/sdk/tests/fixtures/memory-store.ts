@@ -6,22 +6,27 @@ import {
   type CommentSpamRule,
   type CommentStatus,
   type FriendLink,
+  type Locale,
   type PostDraftRevision,
+  type PostTranslation,
   type PublicComment,
-} from "../../protocol/index.js";
-import { publicCommentStatuses } from "../comment-filter.js";
-import { matchesSpamRules } from "../comment-spam.js";
-import { ApiHttpError, isLivePostStatus, localizePost } from "../post-utils.js";
-import type {
-  AdminCommentsQuery,
-  AdminCommentsResult,
-  BlogStorageAdapter,
-  StoredCommentCreateInput,
-  StoredFriendLinkInput,
-  StoredPostCreateInput,
-  StoredPostUpdateInput,
-  StoredSpamRuleInput,
-} from "../types.js";
+} from "../../src/protocol/index.js";
+import {
+  ApiHttpError,
+  isLivePostStatus,
+  localizePost,
+  matchesSpamRules,
+  publicCommentStatuses,
+  type AdminCommentsQuery,
+  type AdminCommentsResult,
+  type BlogStorageAdapter,
+  type BlogUploadAdapter,
+  type StoredCommentCreateInput,
+  type StoredFriendLinkInput,
+  type StoredPostCreateInput,
+  type StoredPostUpdateInput,
+  type StoredSpamRuleInput,
+} from "../../src/server/index.js";
 
 function cloneJson<T>(value: T): T {
   if (value === null || value === undefined) return value;
@@ -35,6 +40,29 @@ function formatYearMonthLabel(iso: string | undefined): string | null {
   return `${String(date.getUTCFullYear()).slice(-2)}/${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function testRenderMarkdown(markdown: string): string {
+  const blocks = markdown.trim().split(/\n{2,}/);
+  return blocks
+    .filter((b) => b.trim().length > 0)
+    .map((block) => {
+      const hm = /^(#{1,6})\s+(.+)$/.exec(block.trim());
+      if (hm) {
+        const level = hm[1]!.length;
+        return `<h${level}>${escapeHtml(hm[2]!.trim())}</h${level}>`;
+      }
+      return `<p>${escapeHtml(block.trim())}</p>`;
+    })
+    .join("\n");
+}
+
 export class MemoryBlogStore implements BlogStorageAdapter {
   private readonly meta = new Map<string, string>();
   private readonly posts = new Map<string, BlogPost>();
@@ -44,8 +72,6 @@ export class MemoryBlogStore implements BlogStorageAdapter {
   >();
   private readonly spamRules = new Map<string, CommentSpamRule>();
   private readonly links = new Map<string, FriendLink>();
-  private readonly powReplays = new Map<string, number>();
-  private readonly rateLimits = new Map<string, number[]>();
 
   async getMeta(key: string): Promise<string | null> {
     return this.meta.get(key) ?? null;
@@ -131,8 +157,6 @@ export class MemoryBlogStore implements BlogStorageAdapter {
       body: input.body,
       status: input.status,
       tags: [...input.tags],
-      bibliography: input.bibliography,
-      citationStyle: input.citationStyle,
       sourceLocale: input.sourceLocale,
       translations: input.translations ? cloneJson(input.translations) : null,
       draft: input.draft ? cloneJson(input.draft) : null,
@@ -164,8 +188,6 @@ export class MemoryBlogStore implements BlogStorageAdapter {
       body: input.body,
       status: input.status,
       tags: [...input.tags],
-      bibliography: input.bibliography,
-      citationStyle: input.citationStyle,
       sourceLocale: input.sourceLocale,
       translations: input.translations ? cloneJson(input.translations) : null,
       draft: input.draft ? cloneJson(input.draft) : null,
@@ -216,9 +238,9 @@ export class MemoryBlogStore implements BlogStorageAdapter {
   async updatePostEnrichment(
     id: string,
     input: {
-      sourceLocale: BlogPost["sourceLocale"] & string;
+      sourceLocale: Locale;
       summary?: string;
-      translations: NonNullable<BlogPost["translations"]>;
+      translations: Partial<Record<Locale, PostTranslation>>;
       updatedAt: string;
       contentUpdatedAt?: string | null;
     },
@@ -484,49 +506,33 @@ export class MemoryBlogStore implements BlogStorageAdapter {
   async deleteLink(id: string): Promise<boolean> {
     return this.links.delete(id);
   }
+}
 
-  async hasPowReplay(signature: string, now = Date.now()): Promise<boolean> {
-    const expiresAt = this.powReplays.get(signature);
-    if (expiresAt === undefined) return false;
-    if (expiresAt < now) {
-      this.powReplays.delete(signature);
-      return false;
-    }
-    return true;
+export class MemoryUploadStore implements BlogUploadAdapter {
+  private readonly files = new Map<
+    string,
+    { bytes: Uint8Array; contentType: string }
+  >();
+
+  constructor(private readonly urlPrefix = "/uploads") {}
+
+  async store(filename: string, bytes: Uint8Array, contentType: string) {
+    this.files.set(filename, { bytes: new Uint8Array(bytes), contentType });
+    const prefix = `/${this.urlPrefix.replace(/^\/+|\/+$/g, "")}`;
+    return { url: `${prefix === "/" ? "/uploads" : prefix}/${filename}` };
   }
 
-  async consumePowReplay(
-    signature: string,
-    expiresAt: number,
-    now = Date.now(),
-  ): Promise<boolean> {
-    const existing = this.powReplays.get(signature);
-    if (existing !== undefined && existing >= now) {
-      return false;
-    }
-    this.powReplays.set(signature, expiresAt);
-    return true;
+  async load(filename: string) {
+    return this.files.get(filename) ?? null;
   }
+}
 
-  async hitRateLimit(
-    bucket: string,
-    windowMs: number,
-    max: number,
-    now = Date.now(),
-  ): Promise<boolean> {
-    const recent = (this.rateLimits.get(bucket) ?? []).filter(
-      (at) => now - at < windowMs,
-    );
-    if (recent.length >= max) {
-      this.rateLimits.set(bucket, recent);
-      return false;
-    }
-    recent.push(now);
-    this.rateLimits.set(bucket, recent);
-    return true;
-  }
-
-  async clearRateLimit(bucket: string): Promise<void> {
-    this.rateLimits.delete(bucket);
-  }
+export function createStoreOnlyUploadAdapter(
+  baseUrl = "https://cdn.example.test",
+): BlogUploadAdapter {
+  return {
+    async store(filename) {
+      return { url: `${baseUrl.replace(/\/+$/, "")}/${filename}` };
+    },
+  };
 }

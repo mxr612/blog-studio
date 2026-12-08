@@ -25,3 +25,26 @@ export function pruneBibtexForMarkdown(
   sourceBibtex?: string | null,
   fallbackBibtex?: string | null,
 ): string;
+
+export interface ExtractedCitationFrontmatter {
+  body: string;
+  bibliography: string | null;
+  citationStyle: "apa" | "ieee" | "gb-t-7714" | "chicago" | null;
+  frontmatter: string | null;
+}
+
+export function extractCitationFrontmatter(
+  rawBody: string | null | undefined,
+): ExtractedCitationFrontmatter;
+
+export function stripCitationFrontmatter(
+  rawBody: string | null | undefined,
+): string;
+
+export function embedCitationFrontmatter(
+  rawBody: string | null | undefined,
+  options?: {
+    bibliography?: string | null;
+    citationStyle?: string | null;
+  },
+): string;

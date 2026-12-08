@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { embedCitationFrontmatter } from "../src/protocol/index.js";
 import {
   parseBibtex,
   parseCitationCluster,
   renderMarkdownWithCitations,
-} from "../src/server/index.js";
+} from "../src/server/citations.js";
+import { testRenderMarkdown } from "./fixtures/memory-store.js";
 
 const SAMPLE_BIB = `
 @article{smith2024,
@@ -24,7 +26,7 @@ const SAMPLE_BIB = `
 }
 `;
 
-describe("@mxr612/blog-sdk/server citations", () => {
+describe("@mxr612/blog-sdk/citations", () => {
   it("parses BibTeX and citation clusters", () => {
     const entries = parseBibtex(SAMPLE_BIB);
     expect(entries.map((e) => e.id)).toEqual(["smith2024", "wang2023"]);
@@ -43,26 +45,41 @@ describe("@mxr612/blog-sdk/server citations", () => {
     ]);
   });
 
-  it("renders inline citations, backlinks, and bibliography across CSL styles", () => {
-    const md =
+  it("requires options.renderMarkdown callback", () => {
+    expect(() =>
+      renderMarkdownWithCitations(
+        "Claim [@smith2024].",
+        {} as unknown as Parameters<typeof renderMarkdownWithCitations>[1],
+      ),
+    ).toThrow(TypeError);
+  });
+
+  it("renders inline citations from YAML frontmatter and explicit options across CSL styles", () => {
+    const body =
       "Claim [@smith2024, p. 12; @wang2023]. Suppress [-@smith2024]. Missing [@unknown].";
-    const apa = renderMarkdownWithCitations(md, {
+
+    const mdWithFrontmatter = embedCitationFrontmatter(body, {
       bibliography: SAMPLE_BIB,
       citationStyle: "apa",
-      locale: "en",
     });
-    expect(apa).toContain("Smith &amp; Doe, 2024, p. 12");
-    expect(apa).toContain("citation-missing");
-    expect(apa).toContain("References");
-    expect(apa).toContain("https://doi.org/10.1000/test.1");
-    expect(apa).toContain("reference-backlink");
+    const apaFromFrontmatter = renderMarkdownWithCitations(mdWithFrontmatter, {
+      locale: "en",
+      renderMarkdown: testRenderMarkdown,
+    });
+    expect(apaFromFrontmatter).toContain("Smith &amp; Doe, 2024, p. 12");
+    expect(apaFromFrontmatter).toContain("citation-missing");
+    expect(apaFromFrontmatter).toContain("References");
+    expect(apaFromFrontmatter).toContain("https://doi.org/10.1000/test.1");
+    expect(apaFromFrontmatter).toContain("reference-backlink");
+    expect(apaFromFrontmatter).not.toContain("citationStyle:");
 
-    const gb = renderMarkdownWithCitations(md, {
+    const gbFromOptions = renderMarkdownWithCitations(body, {
       bibliography: SAMPLE_BIB,
       citationStyle: "gb-t-7714",
       locale: "zh",
+      renderMarkdown: testRenderMarkdown,
     });
-    expect(gb).toContain("参考文献");
-    expect(gb).toContain("references-numeric");
+    expect(gbFromOptions).toContain("参考文献");
+    expect(gbFromOptions).toContain("references-numeric");
   });
 });

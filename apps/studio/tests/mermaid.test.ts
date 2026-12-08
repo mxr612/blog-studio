@@ -18,8 +18,6 @@ vi.mock("mermaid", () => ({
   },
 }));
 
-const { getMermaidThemeConfig: getSiteThemeConfig, renderMermaidBlocks } =
-  await import("@mxr612/blog-vue");
 const {
   decodeMermaidSource,
   encodeMermaidSource,
@@ -182,138 +180,21 @@ class MockDocument {
   }
 }
 
-function createMermaidBlock(doc: MockDocument, source: string): MockElement {
-  const block = doc.createElement("div");
-  block.className = "mermaid-block";
-  const pre = doc.createElement("pre");
-  pre.className = "mermaid-source";
-  const code = doc.createElement("code");
-  code.className = "language-mermaid";
-  code.textContent = source;
-  pre.append(code);
-  block.append(pre);
-  return block;
-}
-
-describe("mermaid theme config", () => {
+describe("studio mermaid theme config", () => {
   it("enforces strict security and concrete hex themeVariables without CSS vars", () => {
-    for (const getConfig of [getSiteThemeConfig, getStudioThemeConfig]) {
-      for (const isDark of [false, true]) {
-        const config = getConfig(isDark);
-        expect(config.startOnLoad).toBe(false);
-        expect(config.securityLevel).toBe("strict");
-        expect(config.suppressErrorRendering).toBe(true);
-        expect(config.theme).toBe("base");
-        expect(config.themeVariables.darkMode).toBe(isDark);
-        const serialized = JSON.stringify(config.themeVariables);
-        expect(serialized).not.toContain("var(--");
-        expect(config.themeVariables.primaryBorderColor).toMatch(
-          /^#[0-9a-f]{6}$/i,
-        );
-      }
+    for (const isDark of [false, true]) {
+      const config = getStudioThemeConfig(isDark);
+      expect(config.startOnLoad).toBe(false);
+      expect(config.securityLevel).toBe("strict");
+      expect(config.suppressErrorRendering).toBe(true);
+      expect(config.theme).toBe("base");
+      expect(config.themeVariables.darkMode).toBe(isDark);
+      const serialized = JSON.stringify(config.themeVariables);
+      expect(serialized).not.toContain("var(--");
+      expect(config.themeVariables.primaryBorderColor).toMatch(
+        /^#[0-9a-f]{6}$/i,
+      );
     }
-  });
-});
-
-describe("renderMermaidBlocks (main site)", () => {
-  beforeEach(() => {
-    initializeMock.mockReset();
-    renderMock.mockReset();
-  });
-
-  it("does nothing when container is null or has no mermaid blocks", async () => {
-    await renderMermaidBlocks(null, false);
-    const doc = new MockDocument();
-    const emptyRoot = doc.createElement("section");
-    await renderMermaidBlocks(emptyRoot as unknown as HTMLElement, false);
-    expect(initializeMock).not.toHaveBeenCalled();
-    expect(renderMock).not.toHaveBeenCalled();
-  });
-
-  it("renders blocks, invokes bindFunctions, skips duplicate same-theme passes, and re-renders on theme change", async () => {
-    const doc = new MockDocument();
-    const root = doc.createElement("section");
-    const block = createMermaidBlock(doc, "graph TD\n  A-->B");
-    root.append(block);
-
-    const bindFn = vi.fn();
-    renderMock.mockImplementation(async (id) => ({
-      svg: `<svg id="${id}"></svg>`,
-      bindFunctions: bindFn,
-    }));
-
-    await renderMermaidBlocks(root as unknown as HTMLElement, false);
-    expect(initializeMock).toHaveBeenCalledTimes(1);
-    expect(renderMock).toHaveBeenCalledTimes(1);
-    expect(bindFn).toHaveBeenCalledTimes(1);
-    expect(block.dataset.mermaidState).toBe("rendered");
-    expect(block.dataset.mermaidTheme).toBe("light");
-    expect(block.querySelector(".mermaid-diagram")?.innerHTML).toContain(
-      "<svg",
-    );
-
-    // Same theme and already rendered: skips redundant render.
-    await renderMermaidBlocks(root as unknown as HTMLElement, false);
-    expect(renderMock).toHaveBeenCalledTimes(1);
-
-    // Theme changes to dark: re-initializes and re-renders.
-    await renderMermaidBlocks(root as unknown as HTMLElement, true);
-    expect(initializeMock).toHaveBeenCalledTimes(2);
-    expect(renderMock).toHaveBeenCalledTimes(2);
-    expect(block.dataset.mermaidTheme).toBe("dark");
-  });
-
-  it("shows escaped error text and preserves source on syntax errors without aborting remaining blocks", async () => {
-    const doc = new MockDocument();
-    const root = doc.createElement("section");
-    const bad = createMermaidBlock(doc, "bad syntax");
-    const good = createMermaidBlock(doc, "graph LR\n  X-->Y");
-    root.append(bad, good);
-
-    renderMock
-      .mockRejectedValueOnce(new Error("Parse error <img onerror=1>\nline 2"))
-      .mockResolvedValueOnce({ svg: '<svg id="ok"></svg>' });
-
-    await renderMermaidBlocks(root as unknown as HTMLElement, true);
-
-    expect(bad.dataset.mermaidState).toBe("error");
-    expect(bad.dataset.mermaidTheme).toBeUndefined();
-    const errEl = bad.querySelector(".mermaid-error");
-    expect(errEl?.textContent).toBe(
-      "Mermaid error: Parse error <img onerror=1>",
-    );
-    expect(errEl?.getAttribute("role")).toBe("alert");
-    expect(bad.querySelector("code.language-mermaid")?.textContent).toBe(
-      "bad syntax",
-    );
-
-    expect(good.dataset.mermaidState).toBe("rendered");
-    expect(good.querySelector(".mermaid-diagram")?.innerHTML).toContain(
-      '<svg id="ok">',
-    );
-  });
-
-  it("stops early when cancelled", async () => {
-    const doc = new MockDocument();
-    const root = doc.createElement("section");
-    const first = createMermaidBlock(doc, "graph TD\n  A-->B");
-    const second = createMermaidBlock(doc, "graph TD\n  C-->D");
-    root.append(first, second);
-
-    let cancelled = false;
-    renderMock.mockImplementation(async () => {
-      cancelled = true;
-      return { svg: "<svg></svg>" };
-    });
-
-    await renderMermaidBlocks(
-      root as unknown as HTMLElement,
-      false,
-      () => cancelled,
-    );
-    expect(renderMock).toHaveBeenCalledTimes(1);
-    expect(first.dataset.mermaidState).toBeUndefined();
-    expect(second.dataset.mermaidState).toBeUndefined();
   });
 });
 

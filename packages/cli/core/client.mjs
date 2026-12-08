@@ -20,6 +20,11 @@ import {
   parseDateTimeInput,
   POST_STATUSES,
 } from "./frontmatter.mjs";
+import {
+  embedCitationFrontmatter,
+  extractCitationFrontmatter,
+  stripCitationFrontmatter,
+} from "./bibtex.mjs";
 
 /** @typedef {import("./frontmatter.mjs").PostRecord} PostRecord */
 /** @typedef {import("./frontmatter.mjs").PostStatus} PostStatus */
@@ -191,7 +196,7 @@ function normalizeTags(rawTags) {
  */
 export function buildCreatePayload(input) {
   const title = typeof input.title === "string" ? input.title.trim() : "";
-  const body = typeof input.body === "string" ? input.body : "";
+  const rawBody = typeof input.body === "string" ? input.body : "";
   const summary = typeof input.summary === "string" ? input.summary.trim() : "";
   const status = /** @type {PostStatus} */ (
     input.status === undefined || input.status === null ? "draft" : input.status
@@ -204,11 +209,23 @@ export function buildCreatePayload(input) {
       400,
     );
   }
+
+  const embedOptions = /** @type {{ bibliography?: string | null, citationStyle?: CitationStyle | null }} */ ({});
+  if (input.bibliography !== undefined) {
+    embedOptions.bibliography = normalizeBibliographyInput(input.bibliography);
+  }
+  if (input.citationStyle !== undefined) {
+    embedOptions.citationStyle = normalizeCitationStyleInput(
+      input.citationStyle,
+    );
+  }
+  const body = embedCitationFrontmatter(rawBody, embedOptions);
+
   if (isLivePostStatus(status)) {
     if (!title) {
       throw new ApiError("VALIDATION_ERROR", "title is required", 400);
     }
-    if (!body.trim()) {
+    if (!stripCitationFrontmatter(body).trim()) {
       throw new ApiError("VALIDATION_ERROR", "body is required", 400);
     }
   }
@@ -230,7 +247,7 @@ export function buildCreatePayload(input) {
     }
   }
 
-  const payload = {
+  return {
     title,
     summary,
     body,
@@ -238,13 +255,6 @@ export function buildCreatePayload(input) {
     tags,
     publishedAt,
   };
-  if (input.bibliography !== undefined) {
-    payload.bibliography = normalizeBibliographyInput(input.bibliography);
-  }
-  if (input.citationStyle !== undefined) {
-    payload.citationStyle = normalizeCitationStyleInput(input.citationStyle);
-  }
-  return payload;
 }
 
 /**
@@ -368,7 +378,6 @@ export function buildUpdatePayload(existing, patch = {}) {
   const summary = (
     patch.summary !== undefined ? patch.summary : (existing.summary ?? "")
   ).trim();
-  const body = patch.body !== undefined ? patch.body : (existing.body ?? "");
   const status = /** @type {PostStatus} */ (
     patch.status !== undefined ? patch.status : existing.status
   );
@@ -380,16 +389,51 @@ export function buildUpdatePayload(existing, patch = {}) {
       400,
     );
   }
+
+  const existingExt = extractCitationFrontmatter(existing.body ?? "");
+  const existingBib =
+    existingExt.bibliography ??
+    (existing.bibliography !== undefined && existing.bibliography !== null
+      ? normalizeBibliographyInput(existing.bibliography)
+      : null);
+  const existingStyle =
+    existingExt.citationStyle ??
+    (existing.citationStyle !== undefined && existing.citationStyle !== null
+      ? normalizeCitationStyleInput(existing.citationStyle)
+      : null);
+
+  const patchExt =
+    patch.body !== undefined ? extractCitationFrontmatter(patch.body) : null;
+  const baseBody = patchExt ? patchExt.body : existingExt.body;
+
+  const nextBib =
+    patch.bibliography !== undefined
+      ? normalizeBibliographyInput(patch.bibliography)
+      : patchExt?.frontmatter !== null && patchExt
+        ? patchExt.bibliography
+        : existingBib;
+  const nextStyle =
+    patch.citationStyle !== undefined
+      ? normalizeCitationStyleInput(patch.citationStyle)
+      : patchExt?.frontmatter !== null && patchExt
+        ? patchExt.citationStyle
+        : existingStyle;
+
+  const body = embedCitationFrontmatter(baseBody, {
+    bibliography: nextBib,
+    citationStyle: nextStyle,
+  });
+
   if (isLivePostStatus(status)) {
     if (!title) {
       throw new ApiError("VALIDATION_ERROR", "title is required", 400);
     }
-    if (!body.trim()) {
+    if (!stripCitationFrontmatter(body).trim()) {
       throw new ApiError("VALIDATION_ERROR", "body is required", 400);
     }
   }
 
-  const payload = {
+  return {
     title,
     summary,
     body,
@@ -401,23 +445,6 @@ export function buildUpdatePayload(existing, patch = {}) {
       isLivePostStatus(status),
     ),
   };
-  if (patch.bibliography !== undefined) {
-    payload.bibliography = normalizeBibliographyInput(patch.bibliography);
-  } else if (
-    existing.bibliography !== undefined &&
-    existing.bibliography !== null
-  ) {
-    payload.bibliography = normalizeBibliographyInput(existing.bibliography);
-  }
-  if (patch.citationStyle !== undefined) {
-    payload.citationStyle = normalizeCitationStyleInput(patch.citationStyle);
-  } else if (
-    existing.citationStyle !== undefined &&
-    existing.citationStyle !== null
-  ) {
-    payload.citationStyle = normalizeCitationStyleInput(existing.citationStyle);
-  }
-  return payload;
 }
 
 /**
@@ -458,30 +485,49 @@ export function buildDraftPayload(existing, patch = {}) {
   const title = (
     patch.title !== undefined ? patch.title : (base.title ?? "")
   ).trim();
-  const body = patch.body !== undefined ? patch.body : (base.body ?? "");
+
+  const baseExt = extractCitationFrontmatter(base.body ?? "");
+  const baseBib =
+    baseExt.bibliography ??
+    (base.bibliography !== undefined && base.bibliography !== null
+      ? normalizeBibliographyInput(base.bibliography)
+      : null);
+  const baseStyle =
+    baseExt.citationStyle ??
+    (base.citationStyle !== undefined && base.citationStyle !== null
+      ? normalizeCitationStyleInput(base.citationStyle)
+      : null);
+
+  const patchExt =
+    patch.body !== undefined ? extractCitationFrontmatter(patch.body) : null;
+  const cleanBody = patchExt ? patchExt.body : baseExt.body;
+
+  const nextBib =
+    patch.bibliography !== undefined
+      ? normalizeBibliographyInput(patch.bibliography)
+      : patchExt?.frontmatter !== null && patchExt
+        ? patchExt.bibliography
+        : baseBib;
+  const nextStyle =
+    patch.citationStyle !== undefined
+      ? normalizeCitationStyleInput(patch.citationStyle)
+      : patchExt?.frontmatter !== null && patchExt
+        ? patchExt.citationStyle
+        : baseStyle;
+
+  const body = embedCitationFrontmatter(cleanBody, {
+    bibliography: nextBib,
+    citationStyle: nextStyle,
+  });
   const fallbackPublishedAt =
     base.publishedAt !== undefined ? base.publishedAt : existing.publishedAt;
 
-  const payload = {
+  return {
     title,
     body,
     tags: mergeTagPatch(base.tags, patch),
     publishedAt: resolveMergedPublishedAt(fallbackPublishedAt, patch, true),
   };
-  if (patch.bibliography !== undefined) {
-    payload.bibliography =
-      patch.bibliography === null
-        ? ""
-        : (normalizeBibliographyInput(patch.bibliography) ?? "");
-  } else if (base.bibliography !== undefined && base.bibliography !== null) {
-    payload.bibliography = base.bibliography;
-  }
-  if (patch.citationStyle !== undefined) {
-    payload.citationStyle = normalizeCitationStyleInput(patch.citationStyle);
-  } else if (base.citationStyle !== undefined && base.citationStyle !== null) {
-    payload.citationStyle = normalizeCitationStyleInput(base.citationStyle);
-  }
-  return payload;
 }
 
 /**

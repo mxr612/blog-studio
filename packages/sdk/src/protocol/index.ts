@@ -2,7 +2,7 @@ export * from "./types.js";
 export * from "./post-url.js";
 export * from "./pagination.js";
 export * from "./datetime.js";
-export * from "./pow.js";
+export * from "./citation-frontmatter.js";
 export * from "./plain-text.js";
 export * from "./translation-state.js";
 export * from "./draft-compare.js";

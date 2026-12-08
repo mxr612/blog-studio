@@ -1,7 +1,6 @@
 import type {
   AdminComment,
   BlogPost,
-  CitationStyle,
   CliVersionInfo,
   CommentSpamRule,
   CommentStatus,
@@ -24,8 +23,6 @@ export interface StoredPostCreateInput {
   body: string;
   status: PostStatus;
   tags: string[];
-  bibliography: string | null;
-  citationStyle: CitationStyle | null;
   sourceLocale: Locale;
   translations: Partial<Record<Locale, PostTranslation>> | null;
   draft?: PostDraftRevision | null;
@@ -42,8 +39,6 @@ export interface StoredPostUpdateInput {
   body: string;
   status: PostStatus;
   tags: string[];
-  bibliography: string | null;
-  citationStyle: CitationStyle | null;
   sourceLocale: Locale;
   translations: Partial<Record<Locale, PostTranslation>> | null;
   draft: PostDraftRevision | null;
@@ -169,21 +164,6 @@ export interface BlogStorageAdapter {
     input: StoredFriendLinkInput,
   ): Promise<FriendLink | null>;
   deleteLink(id: string): Promise<boolean>;
-
-  // PoW Replay & Rate Limit (optional — server provides in-memory defaults if omitted)
-  hasPowReplay?(signature: string, now?: number): Promise<boolean>;
-  consumePowReplay?(
-    signature: string,
-    expiresAt: number,
-    now?: number,
-  ): Promise<boolean>;
-  hitRateLimit?(
-    bucket: string,
-    windowMs: number,
-    max: number,
-    now?: number,
-  ): Promise<boolean>;
-  clearRateLimit?(bucket: string): Promise<void>;
 }
 
 export interface BlogUploadAdapter {
@@ -192,7 +172,7 @@ export interface BlogUploadAdapter {
     bytes: Uint8Array,
     contentType: string,
   ): Promise<{ url: string }>;
-  load(
+  load?(
     filename: string,
   ): Promise<{ bytes: Uint8Array; contentType: string } | null>;
 }
@@ -225,10 +205,22 @@ export interface BlogServerOptions {
   features?: Partial<Record<SiteFeatureKey, boolean>>;
   ai?: BlogAiConfig;
   domains?: string[];
-  pow?: {
-    maxNumber?: number;
-    ttlMs?: number;
-  };
+  renderPostBody?: (
+    body: string,
+    context: { post: BlogPost; locale: Locale },
+  ) => string | Promise<string>;
+  verifyCommentSubmission?: (context: {
+    body: Record<string, unknown>;
+    slug: string;
+    postId: string;
+    clientIp: string;
+  }) => void | Promise<void>;
+  checkRateLimit?: (
+    bucket: string,
+    windowMs: number,
+    max: number,
+  ) => boolean | Promise<boolean>;
+  clearRateLimit?: (bucket: string) => void | Promise<void>;
   headerPrefix?: string;
   emitLegacyHeaders?: boolean;
   cliBundle?: CliVersionInfo & {

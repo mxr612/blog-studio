@@ -44,8 +44,6 @@ export interface PostDraftRevision {
   body: string;
   tags: string[];
   publishedAt: string | null;
-  bibliography?: string | null;
-  citationStyle?: CitationStyle | null;
   updatedAt: string;
 }
 
@@ -67,8 +65,6 @@ export interface BlogPost {
   sourceLocale?: Locale | null;
   translations?: Partial<Record<Locale, PostTranslation>> | null;
   draft?: PostDraftRevision | null;
-  bibliography?: string | null;
-  citationStyle?: CitationStyle | null;
   typechoType?: string | null;
 }
 
@@ -85,7 +81,6 @@ export interface PublicBlogPost {
   updatedAt: string;
   contentUpdatedAt?: string | null;
   sourceLocale?: Locale | null;
-  citationStyle?: CitationStyle | null;
 }
 
 export interface BlogPage<T = PublicBlogPost> {
@@ -142,29 +137,13 @@ export interface FriendLink {
   updatedAt: string;
 }
 
-export interface PowChallenge {
-  algorithm: "SHA-256";
-  challenge: string;
-  salt: string;
-  maxNumber: number;
-  expiresAt: number;
-  signature: string;
-}
-
-export interface PowSolution extends PowChallenge {
-  number: number;
-}
-
 export interface SubmitCommentInput {
   author: string;
   body: string;
   email?: string;
   url?: string;
   subject?: string;
-}
-
-export interface SubmitCommentPayload extends SubmitCommentInput {
-  pow: PowSolution;
+  [key: string]: unknown;
 }
 
 export interface SubmitCommentResult {

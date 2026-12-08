@@ -5,8 +5,40 @@ import {
   normalizeCitationStyle,
   parseBibtex,
   parseCitationCluster,
-  renderMarkdownWithCitations,
+  renderMarkdownWithCitations as sdkRenderMarkdownWithCitations,
+  type RenderCitationsOptions,
 } from "@mxr612/blog-sdk/server";
+
+function testMarkdownToHtml(markdown: string): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const blocks = markdown.replace(/\r\n?/g, "\n").trim().split(/\n{2,}/);
+  const out = blocks
+    .filter((b) => b.trim().length > 0)
+    .map((block) => {
+      const codeBlock = /^```[^\n]*\n([\s\S]*?)\n```$/.exec(block.trim());
+      if (codeBlock) {
+        return `<pre><code>${esc(codeBlock[1]!)}</code></pre>`;
+      }
+      const inline = esc(block.trim()).replace(
+        /`([^`]+)`/g,
+        (_m, code: string) => `<code>${code}</code>`,
+      );
+      return `<p>${inline}</p>`;
+    })
+    .join("\n");
+  return out ? `${out}\n` : "";
+}
+
+function renderMarkdownWithCitations(
+  markdown: string,
+  options: Omit<RenderCitationsOptions, "renderMarkdown"> = {},
+): string {
+  return sdkRenderMarkdownWithCitations(markdown, {
+    ...options,
+    renderMarkdown: testMarkdownToHtml,
+  });
+}
 import {
   applyInlineCitationAutocomplete,
   formatStudioCitations,

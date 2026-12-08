@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   buildProtocolHeaders,
   createPublicBlogClient,
   decodePostId,
   draftMatchesPublished,
+  embedCitationFrontmatter,
   encodePostId,
+  extractCitationFrontmatter,
   generateObjectId,
   isObjectId,
   paginateBlogPosts,
@@ -15,8 +16,7 @@ import {
   PublicBlogError,
   publicPostPath,
   readProtocolHeaders,
-  sha256Hex,
-  solvePowChallenge,
+  stripCitationFrontmatter,
   translationLabel,
   translationOutOfDate,
 } from "../src/protocol/index.js";
@@ -73,49 +73,75 @@ describe("@mxr612/blog-sdk/protocol", () => {
     ).toBe("Hello world! & more");
   });
 
-  it("computes FIPS 180-4 SHA-256 and solves PoW challenges", async () => {
-    const sample = "salt-abc:42";
-    const expected = createHash("sha256").update(sample).digest("hex");
-    expect(sha256Hex(sample)).toBe(expected);
-
-    const sol = await solvePowChallenge({
-      algorithm: "SHA-256",
-      challenge: expected,
-      salt: "salt-abc",
-      maxNumber: 100,
-      expiresAt: Date.now() + 60_000,
-      signature: "a".repeat(64),
+  it("embeds, extracts, and strips citation YAML frontmatter while sparing horizontal rules", () => {
+    const bib = "@article{smith2024,\n  author = {Smith, Alice},\n  year = {2024}\n}";
+    const embedded = embedCitationFrontmatter("Hello [@smith2024].", {
+      bibliography: bib,
+      citationStyle: "ieee",
     });
-    expect(sol?.number).toBe(42);
+    expect(embedded).toContain("citationStyle: ieee");
+    expect(embedded).toContain("bibliography: |-");
+    expect(embedded).toContain("Hello [@smith2024].");
 
-    const controller = new AbortController();
-    controller.abort();
+    const extracted = extractCitationFrontmatter(embedded);
+    expect(extracted.citationStyle).toBe("ieee");
+    expect(extracted.bibliography).toBe(bib);
+    expect(extracted.body).toBe("Hello [@smith2024].");
+    expect(extracted.frontmatter).toBeTruthy();
+    expect(stripCitationFrontmatter(embedded)).toBe("Hello [@smith2024].");
+
+    // Empty bibliography with default APA style omits frontmatter
     expect(
-      await solvePowChallenge(
-        {
-          algorithm: "SHA-256",
-          challenge: expected,
-          salt: "salt-abc",
-          maxNumber: 100,
-          expiresAt: Date.now() + 60_000,
-          signature: "a".repeat(64),
-        },
-        { signal: controller.signal },
-      ),
-    ).toBeNull();
+      embedCitationFrontmatter("Plain body", {
+        bibliography: null,
+        citationStyle: "apa",
+      }),
+    ).toBe("Plain body");
+
+    // Empty bibliography with non-default style emits style-only frontmatter
+    const gbOnly = embedCitationFrontmatter("Plain body", {
+      bibliography: "",
+      citationStyle: "gb-t-7714",
+    });
+    expect(gbOnly).toContain("citationStyle: gb-t-7714");
+    expect(extractCitationFrontmatter(gbOnly)).toEqual({
+      body: "Plain body",
+      bibliography: null,
+      citationStyle: "gb-t-7714",
+      frontmatter: "---\ncitationStyle: gb-t-7714\n---",
+    });
+
+    // Leading Markdown horizontal rule --- is NOT misparsed as citation frontmatter
+    const hrDoc = "---\n\nFirst section\n\n---\n\nSecond section";
+    expect(extractCitationFrontmatter(hrDoc)).toEqual({
+      body: hrDoc,
+      bibliography: null,
+      citationStyle: null,
+      frontmatter: null,
+    });
+
+    // Unrecognized YAML keys leave the text untouched
+    const customYaml = "---\ntitle: Custom\n---\n\nBody";
+    expect(extractCitationFrontmatter(customYaml).frontmatter).toBeNull();
   });
 
   it("compares staged drafts and tracks translation staleness", () => {
+    const bib = "@book{a,\n  title = {A}\n}";
     expect(
       draftMatchesPublished(
         {
           title: "Title",
-          body: "Line 1\r\nLine 2  \r\n",
+          body: embedCitationFrontmatter("Line 1\r\nLine 2  \r\n", {
+            bibliography: bib,
+            citationStyle: "apa",
+          }),
           tags: ["b", "a", "a"],
         },
         {
           title: " Title ",
           body: "Line 1\nLine 2",
+          bibliography: bib,
+          citationStyle: "apa",
           tags: ["b", "a"],
         },
       ),
@@ -150,74 +176,59 @@ describe("@mxr612/blog-sdk/protocol", () => {
 
   it("builds and parses primary and legacy protocol headers", () => {
     const built = buildProtocolHeaders({
-      version: "1.2.0",
+      version: "2.0.0",
       minCliVersion: "1.0.0",
       protocolVersion: 2,
     });
-    expect(built["X-Blog-Studio-Cli-Version"]).toBe("1.2.0");
-    expect(built["X-Mxr612-Cli-Version"]).toBe("1.2.0");
+    expect(built["X-Blog-Studio-Cli-Version"]).toBe("2.0.0");
+    expect(built["X-Mxr612-Cli-Version"]).toBe("2.0.0");
     expect(readProtocolHeaders(new Headers(built))).toEqual({
-      cliVersion: "1.2.0",
+      cliVersion: "2.0.0",
       minCliVersion: "1.0.0",
       protocolVersion: 2,
     });
     expect(
       readProtocolHeaders({
-        "x-mxr612-cli-version": "1.1.0",
+        "x-mxr612-cli-version": "2.0.0",
         "x-mxr612-min-cli-version": "1.0.0",
         "x-mxr612-protocol-version": "2",
       }),
     ).toEqual({
-      cliVersion: "1.1.0",
+      cliVersion: "2.0.0",
       minCliVersion: "1.0.0",
       protocolVersion: 2,
     });
   });
 
-  it("solves PoW and retries once on POW_INVALID in public client", async () => {
-    let challengeCalls = 0;
-    let submitCalls = 0;
-    const salt = "abcd1234abcd1234";
-    const secretNum = 17;
-    const challengeHash = sha256Hex(`${salt}:${secretNum}`);
-
+  it("handles public endpoints and error decoding in createPublicBlogClient", async () => {
     const client = createPublicBlogClient({
       baseUrl: "https://blog.example.com",
       fetch: async (input, init) => {
         const url = new URL(String(input));
-        if (url.pathname === "/api/comments/challenge") {
-          challengeCalls += 1;
-          return new Response(
-            JSON.stringify({
-              algorithm: "SHA-256",
-              challenge: challengeHash,
-              salt,
-              maxNumber: 100,
-              expiresAt: Date.now() + 60_000,
-              signature: "f".repeat(64),
-            }),
-            { status: 200 },
-          );
-        }
-        if (
-          url.pathname === "/api/posts/demo-post/comments" &&
-          init?.method === "POST"
-        ) {
-          submitCalls += 1;
-          const body = JSON.parse(String(init.body));
-          expect(body.pow.number).toBe(secretNum);
-          if (submitCalls === 1) {
+        if (url.pathname === "/api/posts/demo-post/comments") {
+          if (init?.method === "POST") {
+            const payload = JSON.parse(String(init.body));
+            expect(payload.author).toBe("Alice");
             return new Response(
-              JSON.stringify({
-                statusCode: 400,
-                statusMessage: "Expired",
-                data: { code: "POW_INVALID" },
-              }),
-              { status: 400 },
+              JSON.stringify({ ok: true, status: "pending" }),
+              { status: 200 },
             );
           }
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.pathname === "/api/posts/demo-post") {
           return new Response(
-            JSON.stringify({ ok: true, status: "pending" }),
+            JSON.stringify({
+              id: "6753f0a1b2c3d4e5f6071829",
+              slug: "demo-post",
+              title: "Demo",
+              summary: "Summary",
+              body: "<p>Hello</p>",
+              status: "published",
+              tags: [],
+              publishedAt: "2026-12-01T00:00:00.000Z",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            }),
             { status: 200 },
           );
         }
@@ -234,6 +245,9 @@ describe("@mxr612/blog-sdk/protocol", () => {
             { status: 200 },
           );
         }
+        if (url.pathname === "/api/links") {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
         return new Response(
           JSON.stringify({ statusCode: 404, statusMessage: "Not found" }),
           { status: 404 },
@@ -241,16 +255,19 @@ describe("@mxr612/blog-sdk/protocol", () => {
       },
     });
 
-    const result = await client.submitCommentWithPow("demo-post", {
+    const page = await client.listPosts({ page: 1, locale: "en" });
+    expect(page.pageCount).toBe(1);
+
+    const post = await client.getPost("demo-post", { locale: "en" });
+    expect(post.title).toBe("Demo");
+
+    expect(await client.listComments("demo-post")).toEqual([]);
+    const result = await client.submitComment("demo-post", {
       author: "Alice",
       body: "Great writeup!",
     });
     expect(result).toEqual({ ok: true, status: "pending" });
-    expect(challengeCalls).toBe(2);
-    expect(submitCalls).toBe(2);
-
-    const page = await client.listPosts({ page: 1, locale: "en" });
-    expect(page.pageCount).toBe(1);
+    expect(await client.listLinks()).toEqual([]);
 
     await expect(client.getPost("missing")).rejects.toBeInstanceOf(
       PublicBlogError,

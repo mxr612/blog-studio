@@ -8,10 +8,10 @@ import {
   DEFAULT_CLI_VERSION_META as CLI_VERSION_META,
   filterCapabilitiesForFeatures,
   isSafeCliBundlePath,
-  MemoryBlogStore,
   parseFeatureFlag,
   resolveSiteFeatures,
 } from "@mxr612/blog-sdk/server";
+import { MemoryBlogStore } from "../../../packages/sdk/tests/fixtures/memory-store";
 import {
   CLI_NAME,
   INSTALL_DIR_ENV,
@@ -128,7 +128,7 @@ describe("CLI version metadata & integrity helpers", () => {
       "apps/studio/package.json",
       "packages/cli/package.json",
       "packages/sdk/package.json",
-      "packages/vue/package.json",
+      "sdks/php/package.json",
     ]) {
       const pkg = JSON.parse(await readFile(path.resolve(pkgPath), "utf8")) as {
         version: string;

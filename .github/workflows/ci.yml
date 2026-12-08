@@ -10,16 +10,16 @@ jobs:
   js-ts-and-conformance:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: pnpm
       - uses: shivammathur/setup-php@v2
         with:
           php-version: "8.3"
-          extensions: pdo, pdo_sqlite, json, dom, mbstring
+          extensions: json, mbstring
           tools: composer:v2
       - name: Install dependencies
         run: |
@@ -38,11 +38,11 @@ jobs:
       matrix:
         php-version: ["8.2", "8.3", "8.4"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php-version }}
-          extensions: pdo, pdo_sqlite, json, dom, mbstring
+          extensions: json, mbstring
           tools: composer:v2
       - name: Install Composer dependencies
         run: composer --working-dir=sdks/php install --no-interaction --no-progress

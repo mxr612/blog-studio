@@ -28,8 +28,6 @@ final class BlogConfig
      * @param array<string,mixed> $cliVersionMeta
      */
     public function __construct(
-        public readonly string $sqlitePath = ':memory:',
-        public readonly ?string $uploadDir = null,
         public readonly string $uploadUrlPrefix = '/uploads',
         public readonly string $siteKey = 'default',
         public readonly string $siteUrl = '',
@@ -43,8 +41,6 @@ final class BlogConfig
         public readonly string $adminPassword = '',
         public readonly string $adminPasswordHash = '',
         public readonly string $sessionSecret = '',
-        public readonly int $powMaxNumber = 150_000,
-        public readonly int $powTtlMs = 300_000,
         array $domains = [],
         array $ai = [],
         array $cliVersionMeta = [],
@@ -75,8 +71,6 @@ final class BlogConfig
     public static function fromArray(array $options): self
     {
         return new self(
-            sqlitePath: (string) ($options['sqlitePath'] ?? $options['sqlite_path'] ?? ':memory:'),
-            uploadDir: isset($options['uploadDir']) ? (string) $options['uploadDir'] : (isset($options['upload_dir']) ? (string) $options['upload_dir'] : null),
             uploadUrlPrefix: (string) ($options['uploadUrlPrefix'] ?? $options['upload_url_prefix'] ?? '/uploads'),
             siteKey: (string) ($options['siteKey'] ?? $options['site_key'] ?? 'default'),
             siteUrl: (string) ($options['siteUrl'] ?? $options['site_url'] ?? ''),
@@ -90,8 +84,6 @@ final class BlogConfig
             adminPassword: (string) ($options['adminPassword'] ?? $options['admin_password'] ?? ''),
             adminPasswordHash: (string) ($options['adminPasswordHash'] ?? $options['admin_password_hash'] ?? ''),
             sessionSecret: (string) ($options['sessionSecret'] ?? $options['session_secret'] ?? ''),
-            powMaxNumber: (int) ($options['powMaxNumber'] ?? $options['pow_max_number'] ?? 150_000),
-            powTtlMs: (int) ($options['powTtlMs'] ?? $options['pow_ttl_ms'] ?? 300_000),
             domains: is_array($options['domains'] ?? null) ? $options['domains'] : [],
             ai: is_array($options['ai'] ?? null) ? $options['ai'] : [],
             cliVersionMeta: is_array($options['cliVersionMeta'] ?? null) ? $options['cliVersionMeta'] : [],

@@ -1,12 +1,9 @@
-import { solvePowChallenge } from "./pow.js";
 import type {
   BlogPage,
   FriendLink,
-  PowChallenge,
   PublicBlogPost,
   PublicComment,
   SubmitCommentInput,
-  SubmitCommentPayload,
   SubmitCommentResult,
 } from "./types.js";
 
@@ -43,15 +40,9 @@ export interface PublicBlogClient {
   }): Promise<BlogPage<PublicBlogPost>>;
   getPost(slug: string, query?: { locale?: string }): Promise<PublicBlogPost>;
   listComments(slug: string): Promise<PublicComment[]>;
-  getCommentChallenge(slug: string): Promise<PowChallenge>;
   submitComment(
     slug: string,
-    payload: SubmitCommentPayload,
-  ): Promise<SubmitCommentResult>;
-  submitCommentWithPow(
-    slug: string,
-    input: SubmitCommentInput,
-    options?: { signal?: AbortSignal; maxRetries?: number },
+    payload: SubmitCommentInput,
   ): Promise<SubmitCommentResult>;
   listLinks(): Promise<FriendLink[]>;
 }
@@ -66,7 +57,11 @@ async function parseJsonSafe(response: Response): Promise<unknown> {
   }
 }
 
-function buildError(status: number, fallback: string, body: unknown): PublicBlogError {
+function buildError(
+  status: number,
+  fallback: string,
+  body: unknown,
+): PublicBlogError {
   if (body && typeof body === "object" && !Array.isArray(body)) {
     const rec = body as Record<string, unknown>;
     const message =
@@ -115,7 +110,7 @@ export function createPublicBlogClient(
     return parsed as T;
   }
 
-  const client: PublicBlogClient = {
+  return {
     baseUrl,
 
     listPosts(query = {}) {
@@ -143,13 +138,6 @@ export function createPublicBlogClient(
       );
     },
 
-    getCommentChallenge(slug) {
-      return requestJson<PowChallenge>(
-        `/api/comments/challenge?slug=${encodeURIComponent(slug)}`,
-        { cache: "no-store" },
-      );
-    },
-
     submitComment(slug, payload) {
       return requestJson<SubmitCommentResult>(
         `/api/posts/${encodeURIComponent(slug)}/comments`,
@@ -161,45 +149,8 @@ export function createPublicBlogClient(
       );
     },
 
-    async submitCommentWithPow(slug, input, opts = {}) {
-      const maxRetries = Math.max(0, opts.maxRetries ?? 1);
-      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-        const challenge = await client.getCommentChallenge(slug);
-        const solution = await solvePowChallenge(challenge, {
-          signal: opts.signal,
-        });
-        if (!solution) {
-          throw new PublicBlogError(
-            400,
-            opts.signal?.aborted
-              ? "Verification aborted"
-              : "Failed to solve verification challenge",
-            { code: "POW_INVALID" },
-          );
-        }
-        try {
-          return await client.submitComment(slug, {
-            ...input,
-            pow: solution,
-          });
-        } catch (error) {
-          if (
-            attempt < maxRetries &&
-            error instanceof PublicBlogError &&
-            error.code === "POW_INVALID"
-          ) {
-            continue;
-          }
-          throw error;
-        }
-      }
-      throw new PublicBlogError(400, "Failed to submit comment");
-    },
-
     listLinks() {
       return requestJson<FriendLink[]>("/api/links");
     },
   };
-
-  return client;
 }

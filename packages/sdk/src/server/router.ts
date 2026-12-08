@@ -16,7 +16,6 @@ import {
   SESSION_MAX_AGE_SECONDS,
   verifyAdminCredentials,
 } from "./auth.js";
-import { renderMarkdownWithCitations } from "./citations.js";
 import {
   buildCliBundleFromFiles,
   DEFAULT_CLI_VERSION_META,
@@ -29,21 +28,12 @@ import {
   parseCommentStatusQuery,
 } from "./comment-filter.js";
 import {
-  createMemoryPowReplayStore,
-  createPowChallenge,
-  isHoneypotTriggered,
-  normalizePowMaxNumber,
-  normalizePowTtlMs,
-  verifyPowSolution,
-} from "./comment-pow.js";
-import {
   extractRootDomain,
   extractSpamSignalsFromComment,
   matchesSpamRules,
   normalizeSpamEmail,
 } from "./comment-spam.js";
 import {
-  createMemoryUploadStore,
   imageExtension,
   imageMimeType,
   MAX_IMAGE_BYTES,
@@ -66,13 +56,22 @@ import {
   toPublicPost,
   validatePostInput,
 } from "./post-utils.js";
-import { createRateLimiter, extractClientIp } from "./throttle.js";
 import type {
   BlogServerOptions,
   StoredFriendLinkInput,
 } from "./types.js";
 
 const ALLOWED_MODERATION = new Set<string>(commentStatusValues);
+
+function extractClientIp(request: Request, fallbackIp?: string): string {
+  const forwarded = request.headers
+    .get("x-forwarded-for")
+    ?.split(",")
+    .at(-1)
+    ?.trim();
+  if (forwarded) return forwarded;
+  return fallbackIp?.trim() || "unknown";
+}
 
 function cleanString(value: unknown, max: number): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -153,7 +152,11 @@ export interface BlogServer {
 
 export function createBlogServer(options: BlogServerOptions): BlogServer {
   const store = options.store;
-  const uploads = options.uploads ?? createMemoryUploadStore();
+  const uploads = options.uploads;
+  const uploadLoader =
+    uploads && typeof uploads.load === "function"
+      ? uploads.load.bind(uploads)
+      : null;
   const features = resolveSiteFeatures(options.features);
   const cliMeta = {
     version: options.cliBundle?.version ?? DEFAULT_CLI_VERSION_META.version,
@@ -171,44 +174,18 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
     emitLegacyHeaders: options.emitLegacyHeaders,
   });
 
-  const memReplay = createMemoryPowReplayStore();
-  const powReplayStore = {
-    has: (sig: string, now?: number) =>
-      store.hasPowReplay ? store.hasPowReplay(sig, now) : memReplay.has(sig, now),
-    consume: (sig: string, exp: number, now?: number) =>
-      store.consumePowReplay
-        ? store.consumePowReplay(sig, exp, now)
-        : memReplay.consume(sig, exp, now),
-  };
-
-  const memLoginLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10 });
-  const memChallengeLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
-  const memBurstLimiter = createRateLimiter({ windowMs: 60_000, max: 10 });
-  const memSubmitLimiter = createRateLimiter({ windowMs: 30_000, max: 1 });
-
   async function hitRate(
     bucket: string,
     windowMs: number,
     max: number,
-    fallback: ReturnType<typeof createRateLimiter>,
-    key: string,
   ): Promise<boolean> {
-    if (store.hitRateLimit) {
-      return store.hitRateLimit(bucket, windowMs, max);
-    }
-    return fallback.hit(key);
+    if (!options.checkRateLimit) return true;
+    return options.checkRateLimit(bucket, windowMs, max);
   }
 
-  async function clearRate(
-    bucket: string,
-    fallback: ReturnType<typeof createRateLimiter>,
-    key: string,
-  ): Promise<void> {
-    if (store.clearRateLimit) {
-      await store.clearRateLimit(bucket);
-    } else {
-      fallback.clear(key);
-    }
+  async function clearRate(bucket: string): Promise<void> {
+    if (!options.clearRateLimit) return;
+    await options.clearRateLimit(bucket);
   }
 
   let cachedSecret: string | null = options.auth.sessionSecret?.trim() || null;
@@ -302,6 +279,9 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
     method: string,
     encodedName: string,
   ): Promise<Response> {
+    if (!uploadLoader) {
+      return errorJson(404, "Not found", false);
+    }
     if (method !== "GET" && method !== "HEAD") {
       return errorJson(405, "Method not allowed", false);
     }
@@ -311,7 +291,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
     } catch {
       return errorJson(400, "Invalid file name", false);
     }
-    const loaded = await uploads.load(name);
+    const loaded = await uploadLoader(name);
     if (!loaded) {
       return errorJson(404, "File not found", false);
     }
@@ -388,6 +368,9 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
 
     if (pathname === "/api/admin/upload" && method === "POST") {
       requireFeature("posts");
+      if (!uploads) {
+        throw new ApiHttpError(501, "Upload storage not configured");
+      }
       let formData: FormData;
       try {
         formData = await request.formData();
@@ -462,8 +445,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           summary: input.summary,
           status: input.status,
           tags: input.tags,
-          bibliography: input.bibliography ?? null,
-          citationStyle: input.citationStyle ?? null,
           slug,
           sourceLocale,
           translations,
@@ -505,12 +486,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
               publishedAt: parsed.publishedAt
                 ? parsed.publishedAt.toISOString()
                 : null,
-              ...(parsed.bibliography !== undefined
-                ? { bibliography: parsed.bibliography }
-                : {}),
-              ...(parsed.citationStyle !== undefined
-                ? { citationStyle: parsed.citationStyle }
-                : {}),
               updatedAt: now,
             };
         const updated = await store.savePostDraft(
@@ -693,14 +668,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           ),
           now: new Date(now),
         });
-        const effectiveBibliography =
-          input.bibliography !== undefined
-            ? input.bibliography
-            : (current.bibliography ?? null);
-        const effectiveCitationStyle =
-          input.citationStyle !== undefined
-            ? input.citationStyle
-            : (current.citationStyle ?? null);
         const contentUpdatedAt = publicContentChanged(current, {
           title: input.title,
           body: input.body,
@@ -708,8 +675,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           status: input.status,
           tags: input.tags,
           publishedAt,
-          bibliography: effectiveBibliography,
-          citationStyle: effectiveCitationStyle,
         })
           ? now
           : (current.contentUpdatedAt ?? current.updatedAt);
@@ -728,8 +693,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           summary: effectiveSummary,
           status: input.status,
           tags: input.tags,
-          bibliography: effectiveBibliography,
-          citationStyle: effectiveCitationStyle,
           slug: resolvePostSlug({
             currentSlug: current.slug,
             status: input.status,
@@ -934,7 +897,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
     const rawPath = url.pathname;
     const method = request.method.toUpperCase();
 
-    if (rawPath.startsWith("/uploads/")) {
+    if (rawPath.startsWith("/uploads/") && uploadLoader) {
       return handleUploads(method, rawPath.slice("/uploads/".length));
     }
 
@@ -945,15 +908,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
 
     try {
       if (pathname === "/api/admin/login" && method === "POST") {
-        if (
-          !(await hitRate(
-            `login:${clientIp}`,
-            15 * 60_000,
-            10,
-            memLoginLimiter,
-            clientIp,
-          ))
-        ) {
+        if (!(await hitRate(`login:${clientIp}`, 15 * 60_000, 10))) {
           throw new ApiHttpError(429, "Too many attempts");
         }
         const body = await readOptionalJsonBody(request);
@@ -965,7 +920,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         ) {
           throw new ApiHttpError(401, "Invalid credentials");
         }
-        await clearRate(`login:${clientIp}`, memLoginLimiter, clientIp);
+        await clearRate(`login:${clientIp}`);
         const secret = await getSessionSecret();
         const token = createSessionToken(username, secret);
         return json(200, { ok: true }, true, {
@@ -1004,36 +959,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
       }
 
       // Public endpoints
-      if (pathname === "/api/comments/challenge" && method === "GET") {
-        requireFeature("comments");
-        if (
-          !(await hitRate(
-            `pow_challenge:${clientIp}`,
-            60_000,
-            20,
-            memChallengeLimiter,
-            clientIp,
-          ))
-        ) {
-          return errorJson(429, "Too many verification requests", false, undefined, {
-            "cache-control": "no-store",
-          });
-        }
-        const slug = (url.searchParams.get("slug") ?? "").trim();
-        if (!slug || slug.length > 200) {
-          return errorJson(400, "slug is required", false, undefined, {
-            "cache-control": "no-store",
-          });
-        }
-        const challenge = createPowChallenge({
-          secret,
-          slug,
-          maxNumber: normalizePowMaxNumber(options.pow?.maxNumber),
-          ttlMs: normalizePowTtlMs(options.pow?.ttlMs),
-        });
-        return json(200, challenge, false, { "cache-control": "no-store" });
-      }
-
       if (pathname === "/api/posts" && method === "GET") {
         requireFeature("posts");
         const rawPage = Number(url.searchParams.get("page") ?? 1);
@@ -1072,19 +997,11 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           return json(200, await store.listPublicComments(post.id), false);
         }
         if (method === "POST") {
-          if (
-            !(await hitRate(
-              `comment_burst:${clientIp}`,
-              60_000,
-              10,
-              memBurstLimiter,
-              clientIp,
-            ))
-          ) {
+          if (!(await hitRate(`comment_burst:${clientIp}`, 60_000, 10))) {
             throw new ApiHttpError(429, "Please wait before commenting again");
           }
           const body = await readJsonBody(request);
-          if (isHoneypotTriggered(body.subject)) {
+          if (typeof body.subject === "string" && body.subject.trim() !== "") {
             return json(200, { ok: true, status: "pending" }, false);
           }
 
@@ -1102,39 +1019,17 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
             throw new ApiHttpError(400, "invalid url");
           }
 
-          const powCheck = await verifyPowSolution(body.pow, {
-            secret,
-            slug,
-            store: powReplayStore,
-            consume: false,
-          });
-          if (!powCheck.ok) {
-            throw new ApiHttpError(400, powCheck.reason, {
-              code: "POW_INVALID",
-            });
-          }
-
-          if (
-            !(await hitRate(
-              `comment_submit:${clientIp}`,
-              30_000,
-              1,
-              memSubmitLimiter,
+          if (options.verifyCommentSubmission) {
+            await options.verifyCommentSubmission({
+              body,
+              slug,
+              postId: post.id,
               clientIp,
-            ))
-          ) {
-            throw new ApiHttpError(429, "Please wait before commenting again");
+            });
           }
 
-          if (
-            !(await powReplayStore.consume(
-              powCheck.signature,
-              powCheck.expiresAt,
-            ))
-          ) {
-            throw new ApiHttpError(400, "Verification challenge already used", {
-              code: "POW_INVALID",
-            });
+          if (!(await hitRate(`comment_submit:${clientIp}`, 30_000, 1))) {
+            throw new ApiHttpError(429, "Please wait before commenting again");
           }
 
           const spamRules = await store.listSpamRules();
@@ -1174,15 +1069,17 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
             : localized.sourceLocale === "zh"
               ? "zh"
               : "en";
+        const bodyOut = options.renderPostBody
+          ? await options.renderPostBody(localized.body, {
+              post: localized,
+              locale: renderLocale,
+            })
+          : localized.body;
         return json(
           200,
           {
             ...toPublicPost(localized),
-            body: renderMarkdownWithCitations(localized.body, {
-              bibliography: localized.bibliography,
-              citationStyle: localized.citationStyle,
-              locale: renderLocale,
-            }),
+            body: bodyOut,
           },
           false,
         );
@@ -1207,11 +1104,10 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
       return (
         pathname === "/api/posts" ||
         pathname.startsWith("/api/posts/") ||
-        pathname === "/api/comments/challenge" ||
         pathname === "/api/links" ||
         pathname === "/api/admin" ||
         pathname.startsWith("/api/admin/") ||
-        pathname.startsWith("/uploads/")
+        (Boolean(uploadLoader) && pathname.startsWith("/uploads/"))
       );
     },
     handle,

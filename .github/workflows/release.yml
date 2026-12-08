@@ -11,7 +11,7 @@ on:
         required: false
         type: string
       publish_npm:
-        description: "Publish npm packages (@mxr612/blog-sdk, blog-cli, blog-vue, blog-php-sdk)"
+        description: "Publish npm packages (@mxr612/blog-sdk, blog-cli, blog-php-sdk)"
         required: false
         default: true
         type: boolean
@@ -32,16 +32,16 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: pnpm
       - uses: shivammathur/setup-php@v2
         with:
           php-version: "8.3"
-          extensions: pdo, pdo_sqlite, json, dom, mbstring
+          extensions: json, mbstring
           tools: composer:v2
       - name: Verify release version & tag consistency
         id: meta
@@ -54,7 +54,6 @@ jobs:
             "packages/cli/core/version.json",
             "packages/sdk/package.json",
             "packages/cli/package.json",
-            "packages/vue/package.json",
             "sdks/php/package.json",
             "apps/studio/package.json",
           ];
@@ -97,9 +96,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: pnpm
@@ -118,7 +117,7 @@ jobs:
             printf "//registry.npmjs.org/:_authToken=%s\n" "$NPM_TOKEN" > ~/.npmrc
           fi
           PACK_DIR="$(mktemp -d)"
-          for pkg_dir in packages/sdk packages/cli packages/vue sdks/php; do
+          for pkg_dir in packages/sdk packages/cli sdks/php; do
             name=$(node -p "require('./${pkg_dir}/package.json').name")
             ver=$(node -p "require('./${pkg_dir}/package.json').version")
             if npm view "${name}@${ver}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
@@ -151,9 +150,9 @@ jobs:
             builder_args: --linux AppImage deb --x64 --arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: pnpm
@@ -190,7 +189,7 @@ jobs:
             ! -name '*.blockmap' \
             -exec cp -v {} apps/studio/artifacts/ \;
           ls -la apps/studio/artifacts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: studio-${{ matrix.platform }}
           path: apps/studio/artifacts/*
@@ -203,8 +202,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: studio-*
           path: release-assets

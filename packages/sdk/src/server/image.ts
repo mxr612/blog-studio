@@ -1,7 +1,3 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
-import type { BlogUploadAdapter } from "./types.js";
-
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 const signatures: {
@@ -26,7 +22,9 @@ const signatures: {
 function starts(data: Uint8Array, hex: string, offset = 0): boolean {
   const len = hex.length / 2;
   if (data.length < offset + len) return false;
-  return Buffer.from(data.subarray(offset, offset + len)).toString("hex") === hex;
+  return (
+    Buffer.from(data.subarray(offset, offset + len)).toString("hex") === hex
+  );
 }
 
 export function imageExtension(data: Uint8Array): string | null {
@@ -51,51 +49,4 @@ export function isValidUploadFilename(name: string): boolean {
     !name.includes("\\") &&
     !name.includes("\0")
   );
-}
-
-export function createLocalFileUploadStore(dir: string): BlogUploadAdapter {
-  const resolvedDir = path.resolve(dir);
-  return {
-    async store(filename, bytes) {
-      if (!isValidUploadFilename(filename)) {
-        throw new Error(`Invalid upload filename: ${filename}`);
-      }
-      await mkdir(resolvedDir, { recursive: true });
-      await writeFile(path.join(resolvedDir, filename), bytes);
-      return { url: `/uploads/${filename}` };
-    },
-    async load(filename) {
-      if (!isValidUploadFilename(filename)) return null;
-      const target = path.join(resolvedDir, filename);
-      try {
-        const buf = await readFile(target);
-        return {
-          bytes: new Uint8Array(buf),
-          contentType: imageMimeType(filename),
-        };
-      } catch {
-        return null;
-      }
-    },
-  };
-}
-
-export function createMemoryUploadStore(): BlogUploadAdapter {
-  const files = new Map<string, { bytes: Uint8Array; contentType: string }>();
-  return {
-    async store(filename, bytes, contentType) {
-      if (!isValidUploadFilename(filename)) {
-        throw new Error(`Invalid upload filename: ${filename}`);
-      }
-      files.set(filename, {
-        bytes: new Uint8Array(bytes),
-        contentType: contentType || imageMimeType(filename),
-      });
-      return { url: `/uploads/${filename}` };
-    },
-    async load(filename) {
-      if (!isValidUploadFilename(filename)) return null;
-      return files.get(filename) ?? null;
-    },
-  };
 }

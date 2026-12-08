@@ -6,7 +6,7 @@ namespace BlogStudio\Blog;
 
 use BlogStudio\Blog\Auth\AdminAuthenticatorInterface;
 use BlogStudio\Blog\Auth\ConfigAdminAuthenticator;
-use PDO;
+use BlogStudio\Blog\Storage\BlogStorageInterface;
 
 /**
  * Bearer-token & HMAC-signed admin_session cookie authenticator.
@@ -17,10 +17,11 @@ final class BlogAuth
     public const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 
     private readonly AdminAuthenticatorInterface $authenticator;
+    private ?string $ephemeralSecret = null;
 
     public function __construct(
-        private readonly PDO $pdo,
         private readonly BlogConfig $config,
+        private readonly ?BlogStorageInterface $store = null,
         ?AdminAuthenticatorInterface $authenticator = null,
     ) {
         $this->authenticator = $authenticator ?? new ConfigAdminAuthenticator($config);
@@ -33,21 +34,22 @@ final class BlogAuth
             return $configured;
         }
 
-        $stmt = $this->pdo->prepare('SELECT value FROM blog_meta WHERE key = :k LIMIT 1');
-        $stmt->execute([':k' => 'blog_session_secret']);
-        $val = $stmt->fetchColumn();
-        if (is_string($val) && trim($val) !== '') {
-            return trim($val);
+        if ($this->store !== null) {
+            $stored = $this->store->getMeta('blog_session_secret');
+            if ($stored !== null && trim($stored) !== '') {
+                return trim($stored);
+            }
+
+            $generated = bin2hex(random_bytes(32));
+
+            return $this->store->setMetaIfMissing('blog_session_secret', $generated);
         }
 
-        $generated = bin2hex(random_bytes(32));
-        $ins = $this->pdo->prepare('INSERT OR IGNORE INTO blog_meta (key, value) VALUES (:k, :v)');
-        $ins->execute([':k' => 'blog_session_secret', ':v' => $generated]);
+        if ($this->ephemeralSecret === null) {
+            $this->ephemeralSecret = bin2hex(random_bytes(32));
+        }
 
-        $stmt->execute([':k' => 'blog_session_secret']);
-        $stored = $stmt->fetchColumn();
-
-        return is_string($stored) && $stored !== '' ? $stored : $generated;
+        return $this->ephemeralSecret;
     }
 
     public function createSessionToken(string $username, ?int $nowSeconds = null): string

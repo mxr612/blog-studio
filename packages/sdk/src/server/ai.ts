@@ -1,4 +1,8 @@
-import type { Locale } from "../protocol/index.js";
+import {
+  extractCitationFrontmatter,
+  stripCitationFrontmatter,
+  type Locale,
+} from "../protocol/index.js";
 import {
   applyBilingualSummaries,
   contentHash,
@@ -50,6 +54,7 @@ export async function generateBilingualSummary(
 ): Promise<{ zh: string; en: string }> {
   const cfg = normalizeAiConfig(config);
   if (!cfg) throw new Error("ai_not_configured");
+  const cleanBody = stripCitationFrontmatter(input.body);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
   try {
@@ -74,7 +79,7 @@ export async function generateBilingualSummary(
             content: JSON.stringify({
               sourceLocale,
               title: input.title,
-              body: input.body,
+              body: cleanBody,
             }),
           },
         ],
@@ -110,6 +115,8 @@ export async function translatePost(
 ): Promise<{ title: string; summary: string; body: string }> {
   const cfg = normalizeAiConfig(config);
   if (!cfg) throw new Error("ai_not_configured");
+  const extracted = extractCitationFrontmatter(input.body);
+  const cleanInputBody = extracted.body;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
   try {
@@ -133,7 +140,14 @@ export async function translatePost(
             role: "system",
             content: `Translate ${from === "zh" ? "Chinese" : "English"} article content into ${to === "zh" ? "Chinese" : "English"}. Return JSON with title, summary, and body. Preserve Markdown structure, code blocks, URLs, images, product names, Pandoc citation markers (such as [@key], [@a; @b, p. 12], [-@key]) verbatim without translating keys or altering brackets, and technical terms. Do not add facts.`,
           },
-          { role: "user", content: JSON.stringify(input) },
+          {
+            role: "user",
+            content: JSON.stringify({
+              title: input.title,
+              summary: input.summary,
+              body: cleanInputBody,
+            }),
+          },
         ],
       }),
       signal: controller.signal,
@@ -160,12 +174,18 @@ export async function translatePost(
     const summary = result.summary.trim();
     const body = result.body;
     if (
-      summary.length > Math.max(1200, input.body.length * 0.35) ||
-      body.trim() === input.body.trim()
+      summary.length > Math.max(1200, cleanInputBody.length * 0.35) ||
+      body.trim() === cleanInputBody.trim()
     ) {
       throw new Error("ai_invalid_output");
     }
-    return { title, summary, body };
+    const trimmedBody = body.replace(/^\n+/, "");
+    const finalBody = extracted.frontmatter
+      ? trimmedBody
+        ? `${extracted.frontmatter}\n\n${trimmedBody}`
+        : `${extracted.frontmatter}\n`
+      : body;
+    return { title, summary, body: finalBody };
   } catch (error) {
     if ((error as { name?: string }).name === "AbortError") {
       throw new Error("ai_timeout", { cause: error });

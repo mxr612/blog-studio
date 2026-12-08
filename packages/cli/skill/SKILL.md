@@ -5,7 +5,7 @@ description: Manage articles, comments, and links on Blog Studio Protocol v2 sit
 
 # Blog Studio (Agent-First CLI + Desktop Studio)
 
-`blog-studio` (`@mxr612/blog-cli`) is the unified CLI and Desktop Studio package for managing any blog backend implementing Blog Studio Protocol v2 (such as `@mxr612/blog-sdk/server`, `@mxr612/blog-sdk/nuxt`, or `mxr612/blog-php-sdk`). Both the `blog-studio` CLI (also invocable via `npx @mxr612/blog-cli` or `npm i -g @mxr612/blog-cli` + `blog-studio skill install`) and `Blog Studio.app` share `~/.config/blog-studio/config.json` (`0600`) and communicate over a local loopback Studio Bridge (`~/.config/blog-studio/studio-bridge.json`).
+`blog-studio` (`@mxr612/blog-cli`) is the unified CLI and Desktop Studio package for managing any blog backend implementing Blog Studio Protocol v2 (such as `@mxr612/blog-sdk/server` or `mxr612/blog-php-sdk`). Citations (`citationStyle` + BibTeX `bibliography`) are embedded into `body` YAML frontmatter on push/draft sync rather than stored as separate server fields. Both the `blog-studio` CLI (also invocable via `npx @mxr612/blog-cli` or `npm i -g @mxr612/blog-cli` + `blog-studio skill install`) and `Blog Studio.app` share `~/.config/blog-studio/config.json` (`0600`) and communicate over a local loopback Studio Bridge (`~/.config/blog-studio/studio-bridge.json`).
 
 ## Essential Rules for Agents
 

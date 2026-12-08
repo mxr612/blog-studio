@@ -80,6 +80,8 @@ import {
   translationStatusOf,
 } from "./frontmatter.mjs";
 import {
+  embedCitationFrontmatter,
+  extractCitationFrontmatter,
   extractCitedKeysFromMarkdown,
   pruneBibtexForMarkdown,
   sidecarBibPathForMarkdown,
@@ -1107,27 +1109,48 @@ function hasStagedDraft(post) {
 }
 
 /**
+ * Extract embedded citation frontmatter from `post.body` into `bibliography` /
+ * `citationStyle` fields, falling back to legacy top-level citation fields.
+ * @param {PostRecord} post
+ * @returns {PostRecord}
+ */
+function unpackCitations(post) {
+  const ext = extractCitationFrontmatter(post.body ?? "");
+  const bibliography =
+    ext.bibliography ??
+    (typeof post.bibliography === "string" ? post.bibliography : undefined);
+  const citationStyle = ext.citationStyle ?? post.citationStyle ?? undefined;
+  return {
+    ...post,
+    body: ext.body,
+    ...(bibliography !== undefined ? { bibliography } : {}),
+    ...(citationStyle !== undefined ? { citationStyle } : {}),
+  };
+}
+
+/**
  * Return the working post view with staged draft edits overlaid onto live fields.
  * @param {PostRecord} post
  * @returns {PostRecord}
  */
 function overlayDraft(post) {
-  if (!hasStagedDraft(post) || !post.draft) return post;
+  const base = unpackCitations(post);
+  if (!hasStagedDraft(post) || !post.draft) return base;
+  const draftExt = extractCitationFrontmatter(post.draft.body ?? "");
+  const bibliography =
+    typeof post.draft.bibliography === "string"
+      ? post.draft.bibliography
+      : (draftExt.bibliography ?? "");
+  const citationStyle =
+    draftExt.citationStyle ?? post.draft.citationStyle ?? "apa";
   return {
-    ...post,
+    ...base,
     title: post.draft.title,
-    body: post.draft.body,
+    body: draftExt.body,
     tags: [...(post.draft.tags ?? [])],
     publishedAt: post.draft.publishedAt ?? null,
-    // Staged drafts carry their own citations; without these the live post's
-    // (often empty) bibliography leaks into writebacks and deletes the
-    // sidecar .bib, which Studio then syncs back as an empty bibliography.
-    ...(typeof post.draft.bibliography === "string"
-      ? { bibliography: post.draft.bibliography }
-      : {}),
-    ...(post.draft.citationStyle !== undefined
-      ? { citationStyle: post.draft.citationStyle }
-      : {}),
+    bibliography,
+    citationStyle,
     updatedAt: post.draft.updatedAt || post.updatedAt,
   };
 }
@@ -1204,13 +1227,14 @@ function parseCommentStatusFilter(raw) {
  * @param {PostRecord} post
  */
 function enrichPost(post) {
-  const hasDraft = hasStagedDraft(post);
+  const unpacked = unpackCitations(post);
+  const hasDraft = hasStagedDraft(unpacked);
   return {
-    ...post,
+    ...unpacked,
     hasDraft,
-    draftUpdatedAt: hasDraft ? (post.draft?.updatedAt ?? null) : null,
-    translationStatus: translationStatusOf(post),
-    publicPath: isLivePostStatus(post.status) ? publicPostPath(post) : "",
+    draftUpdatedAt: hasDraft ? (unpacked.draft?.updatedAt ?? null) : null,
+    translationStatus: translationStatusOf(unpacked),
+    publicPath: isLivePostStatus(unpacked.status) ? publicPostPath(unpacked) : "",
   };
 }
 
@@ -4427,11 +4451,12 @@ export async function runCli(argv, io = {}) {
         /** @type {string} */ mdPath,
         /** @type {PostRecord} */ post,
       ) => {
-        await writeFile(mdPath, formatPostMarkdown(post), "utf8");
+        const unpacked = unpackCitations(post);
+        await writeFile(mdPath, formatPostMarkdown(unpacked), "utf8");
         const bibPath = sidecarBibPathForMarkdown(mdPath);
         const bibText =
-          typeof post?.bibliography === "string"
-            ? post.bibliography.replace(/\r\n?/g, "\n").trim()
+          typeof unpacked?.bibliography === "string"
+            ? unpacked.bibliography.replace(/\r\n?/g, "\n").trim()
             : "";
         if (bibText) {
           await writeFile(bibPath, `${bibText}\n`, "utf8");
@@ -4442,7 +4467,7 @@ export async function runCli(argv, io = {}) {
       };
 
       for (const post of targets) {
-        const effective = flags.draft ? overlayDraft(post) : post;
+        const effective = flags.draft ? overlayDraft(post) : unpackCitations(post);
         const filename = pickPullFilename(effective, usedNames);
         const filePath = path.join(dir, filename);
         const exists = await stat(filePath)
@@ -4501,11 +4526,12 @@ export async function runCli(argv, io = {}) {
       /** @type {string} */ mdPath,
       /** @type {PostRecord} */ post,
     ) => {
-      await writeFile(mdPath, formatPostMarkdown(post), "utf8");
+      const unpacked = unpackCitations(post);
+      await writeFile(mdPath, formatPostMarkdown(unpacked), "utf8");
       const bibPath = sidecarBibPathForMarkdown(mdPath);
       const bibText =
-        typeof post?.bibliography === "string"
-          ? post.bibliography.replace(/\r\n?/g, "\n").trim()
+        typeof unpacked?.bibliography === "string"
+          ? unpacked.bibliography.replace(/\r\n?/g, "\n").trim()
           : "";
       if (bibText) {
         await writeFile(bibPath, `${bibText}\n`, "utf8");
@@ -4562,7 +4588,9 @@ export async function runCli(argv, io = {}) {
 
       if (extracted.id) {
         const existing = await client.getPost(extracted.id);
-        const working = flags.draft ? overlayDraft(existing) : existing;
+        const working = flags.draft
+          ? overlayDraft(existing)
+          : unpackCitations(existing);
         if (
           !flags.force &&
           extracted.updatedAt &&
@@ -4830,6 +4858,12 @@ export async function runCli(argv, io = {}) {
           tags: extracted.tags,
           publishedAt: extracted.publishedAt,
           hasPublishedAt: extracted.hasPublishedAt,
+          ...(extracted.bibliography !== undefined
+            ? { bibliography: extracted.bibliography }
+            : {}),
+          ...(extracted.citationStyle !== undefined
+            ? { citationStyle: extracted.citationStyle }
+            : {}),
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -4840,10 +4874,19 @@ export async function runCli(argv, io = {}) {
         );
       }
 
+      const existingUnpacked = unpackCitations(existing);
+      const existingPackedBody = embedCitationFrontmatter(
+        existingUnpacked.body ?? "",
+        {
+          bibliography: existingUnpacked.bibliography ?? null,
+          citationStyle: existingUnpacked.citationStyle ?? null,
+        },
+      );
       const unchanged =
+        uploads.length === 0 &&
         payload.title === existing.title &&
         payload.summary === (existing.summary ?? "") &&
-        payload.body === existing.body &&
+        payload.body.trimEnd() === existingPackedBody.trimEnd() &&
         payload.status === existing.status &&
         JSON.stringify(payload.tags) === JSON.stringify(existing.tags ?? []) &&
         (payload.publishedAt ?? null) === (existing.publishedAt ?? null);

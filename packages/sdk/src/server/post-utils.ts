@@ -2,10 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   CITATION_STYLES,
   draftMatchesPublished,
+  embedCitationFrontmatter,
+  extractCitationFrontmatter,
   normalizeBodyForCompare,
   parseDateTime,
   POST_STATUSES,
   postTitleSlug,
+  stripCitationFrontmatter,
   type BlogPost,
   type CitationStyle,
   type Locale,
@@ -42,7 +45,6 @@ export function isLivePostStatus(status: PostStatus | string): boolean {
 export function toPublicPost(post: BlogPost): PublicBlogPost {
   const {
     translations: _t,
-    bibliography: _b,
     draft: _d,
     termIds: _terms,
     sourceId: _sid,
@@ -56,11 +58,24 @@ export function localizePost(post: BlogPost, locale?: string): BlogPost {
   if (locale !== "zh" && locale !== "en") return post;
   const translation = post.translations?.[locale];
   if (!translation || translation.status !== "ready") return post;
+
+  let localizedBody = translation.body;
+  const sourceExt = extractCitationFrontmatter(post.body);
+  if (
+    sourceExt.frontmatter &&
+    !extractCitationFrontmatter(localizedBody).frontmatter
+  ) {
+    const trimmed = localizedBody.replace(/^\n+/, "");
+    localizedBody = trimmed
+      ? `${sourceExt.frontmatter}\n\n${trimmed}`
+      : `${sourceExt.frontmatter}\n`;
+  }
+
   return {
     ...post,
     title: translation.title,
     summary: translation.summary,
-    body: translation.body,
+    body: localizedBody,
   };
 }
 
@@ -91,7 +106,8 @@ export function detectLocale(
   summary: string,
   body: string,
 ): Locale {
-  const value = proseOnly(`${title}\n${summary}\n${body}`);
+  const cleanBody = stripCitationFrontmatter(body);
+  const value = proseOnly(`${title}\n${summary}\n${cleanBody}`);
   const chinese = (value.match(/[\u3400-\u9fff]/g) ?? []).length;
   const latinWords = (value.match(/[A-Za-z]+/g) ?? []).length;
   return chinese > latinWords ? "zh" : "en";
@@ -365,8 +381,6 @@ export function publicContentChanged(
     status: string;
     tags: string[];
     publishedAt: Date | string | null;
-    bibliography?: string | null;
-    citationStyle?: string | null;
   },
   next: {
     title: string;
@@ -375,8 +389,6 @@ export function publicContentChanged(
     status: string;
     tags: string[];
     publishedAt: Date | null;
-    bibliography?: string | null;
-    citationStyle?: string | null;
   },
 ): boolean {
   const curPubMs = current.publishedAt
@@ -390,10 +402,7 @@ export function publicContentChanged(
     current.summary !== next.summary ||
     current.status !== next.status ||
     current.tags.join("\u0000") !== next.tags.join("\u0000") ||
-    curPubMs !== nextPubMs ||
-    normalizeBodyForCompare(current.bibliography ?? "") !==
-      normalizeBodyForCompare(next.bibliography ?? "") ||
-    (current.citationStyle || "apa") !== (next.citationStyle || "apa")
+    curPubMs !== nextPubMs
   );
 }
 
@@ -431,23 +440,69 @@ export function normalizePostDraft(raw: unknown): PostDraftRevision | null {
   const publishedAt = normalizeIsoTimestamp(record.publishedAt);
   const updatedAt =
     normalizeIsoTimestamp(record.updatedAt) ?? new Date(0).toISOString();
-  const out: PostDraftRevision = {
+  return {
     title,
     body,
     tags,
     publishedAt,
     updatedAt,
   };
-  if (typeof record.bibliography === "string") {
-    out.bibliography = record.bibliography;
+}
+
+function foldLegacyCitationFields(
+  rawBody: Record<string, unknown>,
+  content: string,
+): string {
+  const hasBib = "bibliography" in rawBody && rawBody.bibliography !== undefined;
+  const hasStyle =
+    "citationStyle" in rawBody && rawBody.citationStyle !== undefined;
+
+  if (!hasBib && !hasStyle) {
+    return content;
   }
-  if (typeof record.citationStyle === "string") {
-    const normalized = record.citationStyle.trim().toLowerCase();
-    if (isCitationStyle(normalized)) {
-      out.citationStyle = normalized;
+
+  let legacyBib: string | null | undefined;
+  if (hasBib) {
+    if (rawBody.bibliography === null) {
+      legacyBib = null;
+    } else if (typeof rawBody.bibliography === "string") {
+      if (rawBody.bibliography.length > 2_000_000) {
+        throw new ApiHttpError(400, "bibliography too large");
+      }
+      const normalized = rawBody.bibliography.replace(/\r\n?/g, "\n");
+      legacyBib = normalized.trim() ? normalized : null;
+    } else {
+      throw new ApiHttpError(400, "invalid bibliography");
     }
   }
-  return out;
+
+  let legacyStyle: CitationStyle | null | undefined;
+  if (hasStyle) {
+    if (rawBody.citationStyle === null || rawBody.citationStyle === "") {
+      legacyStyle = null;
+    } else if (typeof rawBody.citationStyle === "string") {
+      const normalized = rawBody.citationStyle.trim().toLowerCase();
+      if (!normalized) {
+        legacyStyle = null;
+      } else if (isCitationStyle(normalized)) {
+        legacyStyle = normalized;
+      } else {
+        throw new ApiHttpError(400, "invalid citation style");
+      }
+    } else {
+      throw new ApiHttpError(400, "invalid citation style");
+    }
+  }
+
+  const ext = extractCitationFrontmatter(content);
+  if (ext.frontmatter !== null) {
+    return content;
+  }
+
+  return embedCitationFrontmatter(ext.body, {
+    bibliography: legacyBib ?? null,
+    citationStyle: legacyStyle ?? null,
+  });
 }
 
 export function validatePostInput(body: Record<string, unknown>): {
@@ -457,16 +512,18 @@ export function validatePostInput(body: Record<string, unknown>): {
   status: PostStatus;
   tags: string[];
   publishedAt: Date | null;
-  bibliography?: string | null;
-  citationStyle?: CitationStyle | null;
 } {
   const title = typeof body.title === "string" ? body.title.trim() : "";
-  const content = typeof body.body === "string" ? body.body : "";
+  const rawContent = typeof body.body === "string" ? body.body : "";
   const status = body.status as PostStatus;
   if (!(POST_STATUSES as readonly string[]).includes(status)) {
     throw new ApiHttpError(400, "invalid post status");
   }
-  if (isLivePostStatus(status) && (!title || !content.trim())) {
+  const content = foldLegacyCitationFields(body, rawContent);
+  if (
+    isLivePostStatus(status) &&
+    (!title || !stripCitationFrontmatter(content).trim())
+  ) {
     throw new ApiHttpError(400, "title and body are required");
   }
   const tags = normalizeTags(body.tags);
@@ -487,39 +544,6 @@ export function validatePostInput(body: Record<string, unknown>): {
     throw new ApiHttpError(400, "invalid published date");
   }
 
-  let bibliography: string | null | undefined;
-  if ("bibliography" in body && body.bibliography !== undefined) {
-    if (body.bibliography === null) {
-      bibliography = null;
-    } else if (typeof body.bibliography === "string") {
-      if (body.bibliography.length > 2_000_000) {
-        throw new ApiHttpError(400, "bibliography too large");
-      }
-      const normalized = body.bibliography.replace(/\r\n?/g, "\n");
-      bibliography = normalized.trim() ? normalized : null;
-    } else {
-      throw new ApiHttpError(400, "invalid bibliography");
-    }
-  }
-
-  let citationStyle: CitationStyle | null | undefined;
-  if ("citationStyle" in body && body.citationStyle !== undefined) {
-    if (body.citationStyle === null || body.citationStyle === "") {
-      citationStyle = null;
-    } else if (typeof body.citationStyle === "string") {
-      const normalized = body.citationStyle.trim().toLowerCase();
-      if (!normalized) {
-        citationStyle = null;
-      } else if (isCitationStyle(normalized)) {
-        citationStyle = normalized;
-      } else {
-        throw new ApiHttpError(400, "invalid citation style");
-      }
-    } else {
-      throw new ApiHttpError(400, "invalid citation style");
-    }
-  }
-
   return {
     title,
     body: content,
@@ -527,8 +551,6 @@ export function validatePostInput(body: Record<string, unknown>): {
     status,
     tags,
     publishedAt,
-    bibliography,
-    citationStyle,
   };
 }
 
@@ -540,11 +562,10 @@ export function parsePostDraftInput(
   body: string;
   tags: string[];
   publishedAt: Date | null;
-  bibliography?: string;
-  citationStyle?: CitationStyle | null;
 } {
   const title = typeof body.title === "string" ? body.title.trim() : "";
-  const content = typeof body.body === "string" ? body.body : "";
+  const rawContent = typeof body.body === "string" ? body.body : "";
+  const content = foldLegacyCitationFields(body, rawContent);
   const tags = normalizeTags(body.tags);
 
   let publishedAt: Date | null;
@@ -570,49 +591,10 @@ export function parsePostDraftInput(
     throw new ApiHttpError(400, "invalid published date");
   }
 
-  const out: {
-    title: string;
-    body: string;
-    tags: string[];
-    publishedAt: Date | null;
-    bibliography?: string;
-    citationStyle?: CitationStyle | null;
-  } = {
+  return {
     title,
     body: content,
     tags,
     publishedAt,
   };
-
-  if ("bibliography" in body && body.bibliography !== undefined) {
-    if (body.bibliography === null) {
-      out.bibliography = "";
-    } else if (typeof body.bibliography === "string") {
-      if (body.bibliography.length > 2_000_000) {
-        throw new ApiHttpError(400, "bibliography too large");
-      }
-      out.bibliography = body.bibliography.replace(/\r\n?/g, "\n");
-    } else {
-      throw new ApiHttpError(400, "invalid bibliography");
-    }
-  }
-
-  if ("citationStyle" in body && body.citationStyle !== undefined) {
-    if (body.citationStyle === null || body.citationStyle === "") {
-      out.citationStyle = null;
-    } else if (typeof body.citationStyle === "string") {
-      const normalized = body.citationStyle.trim().toLowerCase();
-      if (!normalized) {
-        out.citationStyle = null;
-      } else if (isCitationStyle(normalized)) {
-        out.citationStyle = normalized;
-      } else {
-        throw new ApiHttpError(400, "invalid citation style");
-      }
-    } else {
-      throw new ApiHttpError(400, "invalid citation style");
-    }
-  }
-
-  return out;
 }

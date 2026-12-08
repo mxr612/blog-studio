@@ -3,6 +3,8 @@
  * shared by the `scripts/posts` CLI and reusable by local desktop editors.
  */
 
+import { extractCitationFrontmatter } from "./bibtex.mjs";
+
 export const POST_STATUSES = /** @type {const} */ ([
   "draft",
   "published",
@@ -639,13 +641,16 @@ export function formatPostMarkdown(post, options = {}) {
         : null;
   lines.push(`publishedAt: ${formatYamlScalar(publishedIso)}`);
 
-  const rawBibliography =
+  const extracted = extractCitationFrontmatter(post.body ?? "");
+  const bibSource =
     typeof post.bibliography === "string"
-      ? post.bibliography.replace(/\r\n?/g, "\n").replace(/\n+$/, "")
-      : "";
+      ? post.bibliography
+      : (extracted.bibliography ?? "");
+  const rawBibliography = bibSource.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
   const hasBib = rawBibliography.trim().length > 0;
-  if (post.citationStyle) {
-    const normalizedStyle = normalizeCitationStyle(post.citationStyle);
+  const rawStyle = post.citationStyle ?? extracted.citationStyle;
+  if (rawStyle) {
+    const normalizedStyle = normalizeCitationStyle(rawStyle);
     if (normalizedStyle !== "apa" || hasBib) {
       lines.push(`citationStyle: ${formatYamlScalar(normalizedStyle)}`);
     }
@@ -677,7 +682,7 @@ export function formatPostMarkdown(post, options = {}) {
   }
 
   lines.push("---");
-  const normalizedBody = (post.body ?? "")
+  const normalizedBody = extracted.body
     .replace(/\r\n/g, "\n")
     .replace(/\n+$/, "");
   return `${lines.join("\n")}\n\n${normalizedBody ? `${normalizedBody}\n` : ""}`;

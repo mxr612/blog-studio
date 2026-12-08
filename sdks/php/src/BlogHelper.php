@@ -12,7 +12,7 @@ use DateTimeZone;
  */
 final class BlogHelper
 {
-    public const CLI_VERSION = '1.2.0';
+    public const CLI_VERSION = '2.0.0';
     public const MIN_CLI_VERSION = '1.0.0';
     public const PROTOCOL_VERSION = 2;
 
@@ -102,7 +102,8 @@ final class BlogHelper
 
     public static function detectLocale(string $title, string $summary, string $body): string
     {
-        $combined = $title . "\n" . $summary . "\n" . $body;
+        $cleanBody = CitationFrontmatter::strip($body);
+        $combined = $title . "\n" . $summary . "\n" . $cleanBody;
         $prose = preg_replace('/```[\s\S]*?```/u', ' ', $combined) ?? $combined;
         $prose = preg_replace('/`[^`]*`/u', ' ', $prose) ?? $prose;
         $prose = preg_replace('/https?:\/\/\S+/iu', ' ', $prose) ?? $prose;
@@ -205,9 +206,7 @@ final class BlogHelper
             || (string) ($current['summary'] ?? '') !== (string) ($next['summary'] ?? '')
             || (string) ($current['status'] ?? '') !== (string) ($next['status'] ?? '')
             || implode("\0", $curTags) !== implode("\0", $nextTags)
-            || $curPub !== $nextPub
-            || self::normalizeBodyForCompare((string) ($current['bibliography'] ?? '')) !== self::normalizeBodyForCompare((string) ($next['bibliography'] ?? ''))
-            || self::effectiveCitationStyle($current['citationStyle'] ?? null) !== self::effectiveCitationStyle($next['citationStyle'] ?? null);
+            || $curPub !== $nextPub;
     }
 
     /**
@@ -219,16 +218,28 @@ final class BlogHelper
         if (trim((string) ($draft['title'] ?? '')) !== trim((string) ($published['title'] ?? ''))) {
             return false;
         }
-        if (self::normalizeBodyForCompare((string) ($draft['body'] ?? '')) !== self::normalizeBodyForCompare((string) ($published['body'] ?? ''))) {
+        $dExt = CitationFrontmatter::extract((string) ($draft['body'] ?? ''));
+        $pExt = CitationFrontmatter::extract((string) ($published['body'] ?? ''));
+        if (self::normalizeBodyForCompare($dExt['body']) !== self::normalizeBodyForCompare($pExt['body'])) {
             return false;
         }
-        if (array_key_exists('bibliography', $draft)) {
-            if (self::normalizeBodyForCompare((string) ($draft['bibliography'] ?? '')) !== self::normalizeBodyForCompare((string) ($published['bibliography'] ?? ''))) {
+        $compareCitations = $dExt['frontmatter'] !== null
+            || $pExt['frontmatter'] !== null
+            || array_key_exists('bibliography', $draft)
+            || array_key_exists('citationStyle', $draft);
+        if ($compareCitations) {
+            $dBib = array_key_exists('bibliography', $draft)
+                ? (string) ($draft['bibliography'] ?? '')
+                : (string) ($dExt['bibliography'] ?? '');
+            $pBib = array_key_exists('bibliography', $published)
+                ? (string) ($published['bibliography'] ?? '')
+                : (string) ($pExt['bibliography'] ?? '');
+            if (self::normalizeBodyForCompare($dBib) !== self::normalizeBodyForCompare($pBib)) {
                 return false;
             }
-        }
-        if (array_key_exists('citationStyle', $draft)) {
-            if (self::effectiveCitationStyle($draft['citationStyle'] ?? null) !== self::effectiveCitationStyle($published['citationStyle'] ?? null)) {
+            $dStyle = self::effectiveCitationStyle($draft['citationStyle'] ?? $dExt['citationStyle'] ?? null);
+            $pStyle = self::effectiveCitationStyle($published['citationStyle'] ?? $pExt['citationStyle'] ?? null);
+            if ($dStyle !== $pStyle) {
                 return false;
             }
         }
@@ -236,6 +247,9 @@ final class BlogHelper
             return false;
         }
 
+        if (!array_key_exists('publishedAt', $draft)) {
+            return true;
+        }
         $draftDate = is_string($draft['publishedAt'] ?? null) ? self::formatIso(self::parseDateTime($draft['publishedAt'])) : null;
         $pubDate = is_string($published['publishedAt'] ?? null) ? self::formatIso(self::parseDateTime($published['publishedAt'])) : null;
 
@@ -393,9 +407,18 @@ final class BlogHelper
         if (!is_array($entry) || ($entry['status'] ?? '') !== 'ready') {
             return $post;
         }
+        $sourceBody = (string) ($post['body'] ?? '');
+        $localizedBody = (string) ($entry['body'] ?? $sourceBody);
+        $sourceExt = CitationFrontmatter::extract($sourceBody);
+        if ($sourceExt['frontmatter'] !== null && CitationFrontmatter::extract($localizedBody)['frontmatter'] === null) {
+            $trimmed = ltrim($localizedBody, "\n");
+            $localizedBody = $trimmed !== ''
+                ? $sourceExt['frontmatter'] . "\n\n" . $trimmed
+                : $sourceExt['frontmatter'] . "\n";
+        }
         $post['title'] = (string) ($entry['title'] ?? $post['title'] ?? '');
         $post['summary'] = (string) ($entry['summary'] ?? $post['summary'] ?? '');
-        $post['body'] = (string) ($entry['body'] ?? $post['body'] ?? '');
+        $post['body'] = $localizedBody;
 
         return $post;
     }
@@ -406,7 +429,7 @@ final class BlogHelper
      */
     public static function toPublicPost(array $post): array
     {
-        unset($post['translations'], $post['draft'], $post['bibliography']);
+        unset($post['translations'], $post['draft'], $post['bibliography'], $post['citationStyle']);
 
         return $post;
     }

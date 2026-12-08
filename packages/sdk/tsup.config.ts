@@ -13,19 +13,8 @@ export default defineConfig([
   },
   {
     entry: {
-      markdown: "src/server/markdown.ts",
-    },
-    format: ["esm"],
-    dts: true,
-    clean: false,
-    sourcemap: true,
-    splitting: false,
-    target: "es2022",
-  },
-  {
-    entry: {
+      citations: "src/server/citations.ts",
       server: "src/server/index.ts",
-      nuxt: "src/nuxt/index.ts",
     },
     format: ["esm"],
     dts: true,

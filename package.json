@@ -8,8 +8,8 @@
     "node": ">=22.5.0"
   },
   "scripts": {
-    "build": "pnpm --filter @mxr612/blog-sdk build && pnpm --filter @mxr612/blog-vue build && pnpm --filter @mxr612/blog-studio build",
-    "typecheck": "pnpm --filter @mxr612/blog-sdk typecheck && pnpm --filter @mxr612/blog-vue typecheck && pnpm --filter @mxr612/blog-studio typecheck",
+    "build": "pnpm --filter @mxr612/blog-sdk build && pnpm --filter @mxr612/blog-studio build",
+    "typecheck": "pnpm --filter @mxr612/blog-sdk typecheck && pnpm --filter @mxr612/blog-studio typecheck",
     "test": "vitest run",
     "test:php": "composer --working-dir=sdks/php test",
     "test:all": "pnpm test && pnpm test:php",
@@ -24,7 +24,6 @@
   "devDependencies": {
     "@mxr612/blog-cli": "workspace:*",
     "@mxr612/blog-sdk": "workspace:*",
-    "@mxr612/blog-vue": "workspace:*",
     "@types/node": "^22.15.0",
     "@vitejs/plugin-vue": "^6.1.1",
     "@vue/test-utils": "^2.4.6",

@@ -1,6 +1,7 @@
 // Dependency-free so the Electron main process, the CLI and the renderer can
-// all import it. The server keeps its own copy in server/utils/post-draft.ts;
+// all import it. The server keeps its own copy in @mxr612/blog-sdk;
 // the two must agree on what counts as "no change".
+import { extractCitationFrontmatter } from "./bibtex.mjs";
 
 /**
  * Body text as a reader sees it. Posts imported from Typecho carry CRLF line
@@ -49,7 +50,9 @@ function normalizeDate(value) {
 
 /**
  * Whether a staged draft would show readers exactly what the live post already
- * shows. A `publishedAt` the draft does not mention is treated as unchanged.
+ * shows. Supports both citations embedded in `body` YAML frontmatter (v2) and
+ * separate `bibliography`/`citationStyle` fields (legacy or Studio editor state).
+ * A `publishedAt` the draft does not mention is treated as unchanged.
  *
  * @param {{ title?: unknown, body?: unknown, tags?: unknown, publishedAt?: unknown, bibliography?: unknown, citationStyle?: unknown }} draft
  * @param {{ title?: unknown, body?: unknown, tags?: unknown, publishedAt?: unknown, bibliography?: unknown, citationStyle?: unknown }} live
@@ -59,24 +62,47 @@ export function stagedDraftMatchesLive(draft, live) {
   if (String(draft.title ?? "").trim() !== String(live.title ?? "").trim()) {
     return false;
   }
+  const dExt = extractCitationFrontmatter(
+    typeof draft.body === "string" ? draft.body : "",
+  );
+  const lExt = extractCitationFrontmatter(
+    typeof live.body === "string" ? live.body : "",
+  );
   if (
-    normalizeBodyForCompare(draft.body) !== normalizeBodyForCompare(live.body)
+    normalizeBodyForCompare(dExt.body) !== normalizeBodyForCompare(lExt.body)
   ) {
     return false;
   }
-  if (
-    draft.bibliography !== undefined &&
-    normalizeBodyForCompare(draft.bibliography) !==
-      normalizeBodyForCompare(live.bibliography)
-  ) {
-    return false;
+
+  const compareCitations =
+    dExt.frontmatter !== null ||
+    lExt.frontmatter !== null ||
+    draft.bibliography !== undefined ||
+    draft.citationStyle !== undefined;
+
+  if (compareCitations) {
+    const dBib =
+      draft.bibliography !== undefined
+        ? draft.bibliography
+        : (dExt.bibliography ?? "");
+    const lBib =
+      live.bibliography !== undefined
+        ? live.bibliography
+        : (lExt.bibliography ?? "");
+    if (normalizeBodyForCompare(dBib) !== normalizeBodyForCompare(lBib)) {
+      return false;
+    }
+    const dStyle = String(
+      draft.citationStyle ?? dExt.citationStyle ?? "apa",
+    ).trim() || "apa";
+    const lStyle = String(
+      live.citationStyle ?? lExt.citationStyle ?? "apa",
+    ).trim() || "apa";
+    if (dStyle !== lStyle) {
+      return false;
+    }
   }
-  if (
-    draft.citationStyle !== undefined &&
-    String(draft.citationStyle || "apa") !== String(live.citationStyle || "apa")
-  ) {
-    return false;
-  }
+
   const a = normalizeTags(draft.tags);
   const b = normalizeTags(live.tags);
   if (a.length !== b.length || a.some((tag, i) => tag !== b[i])) return false;
@@ -96,8 +122,12 @@ export function stagedDraftMatchesLive(draft, live) {
 export function isBlankDraft(post) {
   if (!post || typeof post !== "object") return true;
   if (String(post.title ?? "").trim()) return false;
-  if (normalizeBodyForCompare(post.body)) return false;
+  const ext = extractCitationFrontmatter(
+    typeof post.body === "string" ? post.body : "",
+  );
+  if (normalizeBodyForCompare(ext.body)) return false;
   if (normalizeTags(post.tags).length > 0) return false;
-  if (normalizeBodyForCompare(post.bibliography)) return false;
+  const bib = post.bibliography !== undefined ? post.bibliography : ext.bibliography;
+  if (normalizeBodyForCompare(bib)) return false;
   return true;
 }

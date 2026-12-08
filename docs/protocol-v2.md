@@ -7,7 +7,7 @@ This specification defines the wire contract implemented by `apps/studio`, `@mxr
 All `/api/admin/*` responses (including `401` and `4xx` errors) emit version headers:
 
 - Primary headers:
-  - `X-Blog-Studio-Cli-Version` (e.g. `1.2.0`)
+  - `X-Blog-Studio-Cli-Version` (e.g. `2.0.0`)
   - `X-Blog-Studio-Min-Cli-Version` (e.g. `1.0.0`)
   - `X-Blog-Studio-Protocol-Version` (`2`)
 - Legacy dual headers (when `emitLegacyHeaders` is enabled):
@@ -19,9 +19,10 @@ Clients check both prefixes using `readProtocolHeader`.
 
 ## 2. Authentication & Rate Limiting
 
-- **Bearer API Token**: `Authorization: Bearer <token>` verified via constant-time equality.
-- **Session Cookie**: `POST /api/admin/login` (`{ username, password }`) sets an HMAC-SHA256 signed `HttpOnly; SameSite=Lax; Path=/` cookie named `admin_session` (7-day TTL). Failed logins are rate-limited (10 attempts per 15 minutes per client IP).
-- **Logout**: `POST /api/admin/logout` clears `admin_session`.
+- **Authentication & Optional Rate Limiting**:
+  - **Bearer API Token**: `Authorization: Bearer <token>` verified via constant-time equality.
+  - **Session Cookie**: `POST /api/admin/login` (`{ username, password }`) sets an HMAC-SHA256 signed `HttpOnly; SameSite=Lax; Path=/` cookie named `admin_session` (7-day TTL). Hosts may inject rate limiting via router hooks (`checkRateLimit` / `clearRateLimit`).
+  - **Logout**: `POST /api/admin/logout` clears `admin_session`.
 
 ## 3. Site Features & Manifest
 
@@ -51,21 +52,28 @@ Clients check both prefixes using `readProtocolHeader`.
   - `PUT /api/admin/posts/:id/draft`: saves `draft` revision on live posts without modifying published content; automatically clears `draft` to `null` if normalized fields match published state.
   - `DELETE /api/admin/posts/:id/draft`: discards staged draft.
   - `POST /api/admin/posts/:id/summary` & `POST /api/admin/posts/:id/translate`: synchronous OpenAI-compatible enrichment.
-  - `POST /api/admin/upload` + `GET|HEAD /uploads/:name`: PNG/JPEG/GIF/WebP magic-byte validated image uploads (5 MB max).
+  - `POST /api/admin/upload` + optional `GET|HEAD /uploads/:name`: PNG/JPEG/GIF/WebP magic-byte validated image uploads (5 MB max). Returns `501 Upload storage not configured` if the host has not configured an upload adapter; when using S3/CDN storage returning external URLs, hosts omit upload serving (`load()`).
 
-## 5. Markdown, Math, Mermaid, HTML Embeds & Citations
+## 5. Citations & YAML Frontmatter
 
-- Fenced `mermaid` blocks compile to `<div class="mermaid-block"><pre class="mermaid-source"><code class="language-mermaid">...</code></pre></div>`.
-- Fenced `html-embed` blocks are sanitized and wrapped in `<div class="html-embed">...</div>`.
-- Protected code fences & inline code spans are exempt from math hoisting.
-- Citations support BibTeX (`bibliography`) + Pandoc syntax (`[@key, p. 12]`, `[-@key]`) across `apa`, `ieee`, `gb-t-7714`, and `chicago` styles.
+- Citation metadata (`citationStyle` and tree-shaken BibTeX `bibliography`) is embedded directly inside post `body` YAML frontmatter on upload/draft saves rather than stored as separate server/DB columns:
+  ```markdown
+  ---
+  citationStyle: apa
+  bibliography: |-
+    @article{smith2024, ...}
+  ---
 
-## 6. Proof-of-Work Comments & Spam Rules
+  Article markdown citing [@smith2024].
+  ```
+- When `bibliography` is empty and `citationStyle` is `"apa"`, YAML frontmatter is omitted. Hosts still accept legacy top-level `bibliography` / `citationStyle` write fields by folding them into `body` frontmatter if not already present, and require non-empty Markdown content after stripping citation frontmatter on live posts.
+- Hosts supply their own Markdown renderer (`renderMarkdown` callback) to `renderMarkdownWithCitations` / `BibtexCitations::renderMarkdownWithCitations`, which supports Pandoc citation syntax (`[@key, p. 12]`, `[-@key]`) across `apa`, `ieee`, `gb-t-7714`, and `chicago` styles.
 
-- `GET /api/comments/challenge?slug=...`: issues `{ algorithm: "SHA-256", challenge, salt, maxNumber, expiresAt, signature }`.
-- Client searches `number` in `0..maxNumber` where `sha256("${salt}:${number}") === challenge`.
-- `POST /api/posts/:slug/comments`: enforces honeypot (`subject`), rate limits, one-time replay protection (`blog_pow_replays`), and existing spam rules (`blog_comment_spam_rules`). Replay/invalid PoW returns `400` with `data.code = "POW_INVALID"`.
-- `GET /api/admin/comments`, `PATCH /api/admin/comments/:id` (`status`, optional `reply`), `GET|POST /api/admin/comment-spam-rules`, `DELETE /api/admin/comment-spam-rules/:id`. Marking `spam` extracts email & non-self domains and cascades across matching `pending`/`rejected` comments.
+## 6. Comments, Host Anti-Spam Verification & Spam Rules
+
+- Anti-spam challenges (such as PoW `/api/comments/challenge`, Turnstile, or rate limits) are host responsibilities. Hosts may pass a `verifyCommentSubmission` callback and `checkRateLimit` hook to the SDK router.
+- `POST /api/posts/:slug/comments`: enforces honeypot (`subject`), email/URL format validation, optional host verification/rate limits, and stored spam rules.
+- `GET /api/admin/comments`, `PATCH /api/admin/comments/:id` (`status`, optional `reply`), `GET|POST /api/admin/comment-spam-rules`, `DELETE /api/admin/comment-spam-rules/:id`. Marking `spam` extracts email & non-self domains and cascades across matching comments.
 
 ## 7. Friend Links
 

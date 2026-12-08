@@ -3,11 +3,20 @@ import { Cite } from "@citation-js/core";
 import "@citation-js/plugin-bibtex";
 import CSL from "citeproc";
 import sanitizeHtml from "sanitize-html";
-import { CITATION_STYLES, type CitationStyle } from "../protocol/index.js";
+import {
+  CITATION_STYLES,
+  extractCitationFrontmatter,
+  normalizeCitationStyle,
+  type CitationStyle,
+} from "../protocol/index.js";
 import cslData from "./csl-data.json";
-import { renderMarkdown, type MarkdownOptions } from "./markdown.js";
 
-export { CITATION_STYLES, type CitationStyle };
+export {
+  CITATION_STYLES,
+  extractCitationFrontmatter,
+  normalizeCitationStyle,
+  type CitationStyle,
+};
 
 export interface ParsedCitationItem {
   key: string;
@@ -43,16 +52,6 @@ const LOCATOR_ALIASES: ReadonlyArray<[RegExp, string]> = [
 
 const KEY_SEGMENT_RE =
   /^(?<prefix>[\s\S]*?)(?<![A-Za-z0-9_])(?<suppress>-?)@(?<rawKey>[A-Za-z0-9_][A-Za-z0-9_:.#$%&+?<>~/-]*)(?<after>[\s\S]*)$/;
-
-export function normalizeCitationStyle(value: unknown): CitationStyle {
-  if (typeof value === "string") {
-    const trimmed = value.trim().toLowerCase();
-    if ((CITATION_STYLES as readonly string[]).includes(trimmed)) {
-      return trimmed as CitationStyle;
-    }
-  }
-  return "apa";
-}
 
 function splitLocatorAndSuffix(afterText: string): {
   locator?: string;
@@ -454,7 +453,8 @@ function tokenizeMarkdownCitations(markdown: string) {
   return { markdown: out, clusters, tokenFor };
 }
 
-export interface RenderCitationsOptions extends MarkdownOptions {
+export interface RenderCitationsOptions {
+  renderMarkdown: (markdown: string) => string;
   bibliography?: string | null;
   citationStyle?: string | null;
   locale?: "en" | "zh";
@@ -517,20 +517,31 @@ function getCslEngine(style: CitationStyle): CachedCslEngine {
 
 export function renderMarkdownWithCitations(
   markdown: string,
-  options: RenderCitationsOptions = {},
+  options: RenderCitationsOptions,
 ): string {
-  const bibText = options.bibliography ?? "";
+  if (!options || typeof options.renderMarkdown !== "function") {
+    throw new TypeError("options.renderMarkdown function is required");
+  }
+
+  const extracted = extractCitationFrontmatter(markdown);
+  const bodyMarkdown = extracted.body;
+  const bibText =
+    options.bibliography !== undefined && options.bibliography !== null
+      ? options.bibliography
+      : (extracted.bibliography ?? "");
   if (!bibText.trim()) {
-    return renderMarkdown(markdown, options);
+    return options.renderMarkdown(bodyMarkdown);
   }
 
   const bibMap = parseBibtexMap(bibText);
-  const tokenized = tokenizeMarkdownCitations(markdown);
+  const tokenized = tokenizeMarkdownCitations(bodyMarkdown);
   if (tokenized.clusters.length === 0) {
-    return renderMarkdown(markdown, options);
+    return options.renderMarkdown(bodyMarkdown);
   }
 
-  const style = normalizeCitationStyle(options.citationStyle);
+  const style = normalizeCitationStyle(
+    options.citationStyle ?? extracted.citationStyle,
+  );
   const locale = options.locale === "zh" ? "zh" : "en";
 
   const citeprocClusters: Array<{
@@ -602,7 +613,7 @@ export function renderMarkdownWithCitations(
     }
   }
 
-  let html = renderMarkdown(tokenized.markdown, options);
+  let html = options.renderMarkdown(tokenized.markdown);
 
   tokenized.clusters.forEach((cluster, idx) => {
     const token = tokenized.tokenFor(idx);

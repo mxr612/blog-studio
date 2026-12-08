@@ -1,3 +1,5 @@
+import { extractCitationFrontmatter } from "./citation-frontmatter.js";
+
 export function normalizeBodyForCompare(body: unknown): string {
   if (typeof body !== "string") return "";
   return body
@@ -36,8 +38,9 @@ export interface DraftComparableFields {
 }
 
 /**
- * Whether a staged draft equals the live post content across title, body, tags,
- * optional bibliography, optional citationStyle, and optional publishedAt.
+ * Whether a staged draft equals the live post content across title, body
+ * (including optional citation YAML frontmatter), optional legacy bibliography/style,
+ * tags, and optional publishedAt.
  */
 export function draftMatchesPublished(
   draft: DraftComparableFields,
@@ -46,24 +49,46 @@ export function draftMatchesPublished(
   if (String(draft.title ?? "").trim() !== String(live.title ?? "").trim()) {
     return false;
   }
+  const dExt = extractCitationFrontmatter(
+    typeof draft.body === "string" ? draft.body : "",
+  );
+  const lExt = extractCitationFrontmatter(
+    typeof live.body === "string" ? live.body : "",
+  );
   if (
-    normalizeBodyForCompare(draft.body) !== normalizeBodyForCompare(live.body)
+    normalizeBodyForCompare(dExt.body) !== normalizeBodyForCompare(lExt.body)
   ) {
     return false;
   }
-  if (
-    draft.bibliography !== undefined &&
-    normalizeBodyForCompare(draft.bibliography) !==
-      normalizeBodyForCompare(live.bibliography)
-  ) {
-    return false;
+
+  const compareCitations =
+    dExt.frontmatter !== null ||
+    lExt.frontmatter !== null ||
+    draft.bibliography !== undefined ||
+    draft.citationStyle !== undefined;
+
+  if (compareCitations) {
+    const dBib =
+      draft.bibliography !== undefined
+        ? draft.bibliography
+        : (dExt.bibliography ?? "");
+    const lBib =
+      live.bibliography !== undefined
+        ? live.bibliography
+        : (lExt.bibliography ?? "");
+    if (normalizeBodyForCompare(dBib) !== normalizeBodyForCompare(lBib)) {
+      return false;
+    }
+    const dStyle =
+      String(draft.citationStyle ?? dExt.citationStyle ?? "apa").trim() ||
+      "apa";
+    const lStyle =
+      String(live.citationStyle ?? lExt.citationStyle ?? "apa").trim() || "apa";
+    if (dStyle !== lStyle) {
+      return false;
+    }
   }
-  if (
-    draft.citationStyle !== undefined &&
-    String(draft.citationStyle || "apa") !== String(live.citationStyle || "apa")
-  ) {
-    return false;
-  }
+
   const a = normalizeTags(draft.tags);
   const b = normalizeTags(live.tags);
   if (a.length !== b.length || a.some((tag, i) => tag !== b[i])) return false;

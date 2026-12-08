@@ -5,55 +5,60 @@ declare(strict_types=1);
 namespace BlogStudio\Blog;
 
 use BlogStudio\Blog\Auth\AdminAuthenticatorInterface;
+use BlogStudio\Blog\Storage\BlogStorageInterface;
+use BlogStudio\Blog\Storage\BlogUploadReaderInterface;
+use BlogStudio\Blog\Storage\BlogUploadStorageInterface;
 use Closure;
-use PDO;
 
 /**
- * Instance-based Protocol v2 HTTP router for standalone PHP backends.
+ * Storage-agnostic and renderer-agnostic Protocol v2 HTTP router for PHP backends.
  */
 final class BlogApiRouter
 {
     private const UPLOAD_NAME_PATTERN = '/\A[0-9a-f-]+\.(?:png|jpe?g|gif|webp)\z/i';
 
-    private readonly PDO $pdo;
-    private readonly BlogStore $store;
     private readonly BlogAuth $auth;
-    private readonly CommentPow $pow;
-    private readonly RateLimiter $rateLimiter;
     private readonly BlogAi $ai;
 
-    /** @var array<string,array{bytes:string,contentType:string}> */
-    private array $memoryUploads = [];
+    /** @var (callable(string, array<string,mixed>): string)|null */
+    private $renderPostBody;
 
+    /** @var (callable(array<string,mixed>, array<string,mixed>): (array{ok:bool,status?:int,message?:string,data?:array<string,mixed>}|bool))|null */
+    private $verifyCommentSubmission;
+
+    /** @var (callable(string, int, int): bool)|null */
+    private $checkRateLimit;
+
+    /** @var (callable(string): void)|null */
+    private $clearRateLimit;
+
+    /**
+     * @param (callable(string, array<string,mixed>): string)|null $renderPostBody
+     * @param (callable(array<string,mixed>, array<string,mixed>): (array{ok:bool,status?:int,message?:string,data?:array<string,mixed>}|bool))|null $verifyCommentSubmission
+     * @param (callable(string, int, int): bool)|null $checkRateLimit
+     * @param (callable(string): void)|null $clearRateLimit
+     */
     public function __construct(
         private readonly BlogConfig $config,
-        ?PDO $pdo = null,
-        ?BlogStore $store = null,
+        private readonly BlogStorageInterface $store,
         ?BlogAuth $auth = null,
-        ?CommentPow $pow = null,
-        ?RateLimiter $rateLimiter = null,
+        private readonly ?BlogUploadStorageInterface $uploads = null,
         ?BlogAi $ai = null,
         ?AdminAuthenticatorInterface $authenticator = null,
+        ?callable $renderPostBody = null,
+        ?callable $verifyCommentSubmission = null,
+        ?callable $checkRateLimit = null,
+        ?callable $clearRateLimit = null,
     ) {
-        if ($pdo !== null) {
-            $this->pdo = $pdo;
-            BlogDatabase::ensureSchema($pdo);
-        } else {
-            $this->pdo = BlogDatabase::open($config->sqlitePath);
-        }
-        $this->store = $store ?? new BlogStore($this->pdo, $config->siteKey);
-        $this->auth = $auth ?? new BlogAuth($this->pdo, $config, $authenticator);
-        $this->pow = $pow ?? new CommentPow($this->pdo);
-        $this->rateLimiter = $rateLimiter ?? new RateLimiter($this->pdo);
+        $this->auth = $auth ?? new BlogAuth($config, $this->store, $authenticator);
         $this->ai = $ai ?? new BlogAi($config, $this->store);
+        $this->renderPostBody = $renderPostBody;
+        $this->verifyCommentSubmission = $verifyCommentSubmission;
+        $this->checkRateLimit = $checkRateLimit;
+        $this->clearRateLimit = $clearRateLimit;
     }
 
-    public function getPdo(): PDO
-    {
-        return $this->pdo;
-    }
-
-    public function getStore(): BlogStore
+    public function getStore(): BlogStorageInterface
     {
         return $this->store;
     }
@@ -68,9 +73,9 @@ final class BlogApiRouter
         return $this->ai;
     }
 
-    public function getViewHelper(): BlogViewHelper
+    public function getUploads(): ?BlogUploadStorageInterface
     {
-        return new BlogViewHelper($this->store, $this->config);
+        return $this->uploads;
     }
 
     public function isHandledPath(string $path): bool
@@ -80,7 +85,7 @@ final class BlogApiRouter
 
         return $normalized === '/api'
             || str_starts_with($normalized, '/api/')
-            || str_starts_with($normalized, $uploadPrefix . '/');
+            || ($this->uploads instanceof BlogUploadReaderInterface && str_starts_with($normalized, $uploadPrefix . '/'));
     }
 
     public function handleFromGlobals(): BlogApiResponse
@@ -110,10 +115,17 @@ final class BlogApiRouter
         ?array $files = null,
     ): BlogApiResponse {
         $method = strtoupper((string) ($server['REQUEST_METHOD'] ?? 'GET'));
-        $rawPath = (string) (parse_url((string) ($server['REQUEST_URI'] ?? '/'), PHP_URL_PATH) ?: '/');
+        $requestUri = (string) ($server['REQUEST_URI'] ?? '/');
+        $rawPath = (string) (parse_url($requestUri, PHP_URL_PATH) ?: '/');
+        $rawQuery = parse_url($requestUri, PHP_URL_QUERY);
+        if (is_string($rawQuery) && $rawQuery !== '') {
+            $parsedQuery = [];
+            parse_str($rawQuery, $parsedQuery);
+            $query = $query + $parsedQuery;
+        }
         $uploadPrefix = $this->uploadUrlPrefix();
 
-        if (str_starts_with($rawPath, $uploadPrefix . '/')) {
+        if (str_starts_with($rawPath, $uploadPrefix . '/') && $this->uploads instanceof BlogUploadReaderInterface) {
             return $this->handleServeUpload($method, substr($rawPath, strlen($uploadPrefix) + 1));
         }
 
@@ -156,13 +168,29 @@ final class BlogApiRouter
         }
     }
 
+    private function hitRate(string $bucket, int $windowMs, int $max): bool
+    {
+        if ($this->checkRateLimit === null) {
+            return true;
+        }
+
+        return (bool) ($this->checkRateLimit)($bucket, $windowMs, $max);
+    }
+
+    private function clearRate(string $bucket): void
+    {
+        if ($this->clearRateLimit !== null) {
+            ($this->clearRateLimit)($bucket);
+        }
+    }
+
     /**
      * @param array<string,mixed> $server
      */
     private function handleLogin(array $server, string $clientIp, ?string $rawBody): BlogApiResponse
     {
         $bucket = 'login:' . $clientIp;
-        if (!$this->rateLimiter->hit($bucket, 15 * 60_000, 10)) {
+        if (!$this->hitRate($bucket, 15 * 60_000, 10)) {
             throw new ApiHttpException(429, 'Too many attempts');
         }
         $body = self::decodeJsonBody($rawBody);
@@ -171,7 +199,7 @@ final class BlogApiRouter
         if ($username === '' || $password === '' || !$this->auth->verifyCredentials($username, $password)) {
             throw new ApiHttpException(401, 'Invalid credentials');
         }
-        $this->rateLimiter->clear($bucket);
+        $this->clearRate($bucket);
         $token = $this->auth->createSessionToken($username);
 
         return $this->jsonResponse(
@@ -311,7 +339,7 @@ final class BlogApiRouter
                 throw new ApiHttpException(404, 'Spam rule not found');
             }
 
-            return $this->jsonResponse(200, ['ok' => true], [], true);
+            return $this->jsonResponse(200, ['ok' => true, 'id' => $id], [], true);
         }
 
         if ($apiPath === '/api/admin/links') {
@@ -361,25 +389,6 @@ final class BlogApiRouter
         string $clientIp,
         bool $isAdmin,
     ): BlogApiResponse {
-        if ($apiPath === '/api/comments/challenge' && $method === 'GET') {
-            $this->requireFeature('comments');
-            if (!$this->rateLimiter->hit('pow_challenge:' . $clientIp, 60_000, 20)) {
-                return $this->errorResponse(429, 'Too many verification requests', null, false, ['Cache-Control' => 'no-store']);
-            }
-            $slug = trim((string) ($query['slug'] ?? ''));
-            if ($slug === '' || strlen($slug) > 200) {
-                return $this->errorResponse(400, 'slug is required', null, false, ['Cache-Control' => 'no-store']);
-            }
-            $challenge = $this->pow->createChallenge(
-                $this->auth->getSessionSecret(),
-                $slug,
-                $this->config->powMaxNumber,
-                $this->config->powTtlMs
-            );
-
-            return $this->jsonResponse(200, $challenge, ['Cache-Control' => 'no-store'], false);
-        }
-
         if ($apiPath === '/api/posts' && $method === 'GET') {
             $this->requireFeature('posts');
             $page = max(1, (int) ($query['page'] ?? 1));
@@ -430,13 +439,15 @@ final class BlogApiRouter
             $renderLocale = ($rawLocale === 'zh' || $rawLocale === 'en')
                 ? $rawLocale
                 : (($localized['sourceLocale'] ?? '') === 'zh' ? 'zh' : 'en');
-            $renderedBody = BibtexCitations::renderMarkdownWithCitations((string) ($localized['body'] ?? ''), [
-                'bibliography' => $localized['bibliography'] ?? null,
-                'citationStyle' => $localized['citationStyle'] ?? null,
-                'locale' => $renderLocale,
-            ]);
+            $rawBodyMarkdown = (string) ($localized['body'] ?? '');
+            $bodyOut = $this->renderPostBody !== null
+                ? (string) ($this->renderPostBody)($rawBodyMarkdown, [
+                    'post' => $localized,
+                    'locale' => $renderLocale,
+                ])
+                : $rawBodyMarkdown;
             $pub = BlogHelper::toPublicPost($localized);
-            $pub['body'] = $renderedBody;
+            $pub['body'] = $bodyOut;
 
             return $this->jsonResponse(200, $pub, [], false);
         }
@@ -463,8 +474,6 @@ final class BlogApiRouter
             'summary' => $input['summary'],
             'status' => $input['status'],
             'tags' => $input['tags'],
-            'bibliography' => $input['bibliography'],
-            'citationStyle' => $input['citationStyle'],
             'slug' => PostUrl::resolvePostSlug(null, $input['status'], $input['title']),
             'sourceLocale' => $author['sourceLocale'],
             'translations' => $author['translations'],
@@ -499,9 +508,6 @@ final class BlogApiRouter
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $nowIso = BlogHelper::formatIso($now) ?? BlogHelper::nowIso();
 
-        $nextBibliography = $input['bibliographyProvided'] ? $input['bibliography'] : ($current['bibliography'] ?? null);
-        $nextCitationStyle = $input['citationStyleProvided'] ? $input['citationStyle'] : ($current['citationStyle'] ?? null);
-
         $prevPubDt = is_string($current['publishedAt'] ?? null) ? BlogHelper::parseDateTime($current['publishedAt']) : null;
         $nextPubIso = BlogHelper::resolvePublishedAt(
             $input['status'],
@@ -525,8 +531,6 @@ final class BlogApiRouter
             'status' => $input['status'],
             'tags' => $input['tags'],
             'publishedAt' => $nextPubIso,
-            'bibliography' => $nextBibliography,
-            'citationStyle' => $nextCitationStyle,
         ];
         $contentChanged = BlogHelper::publicContentChanged($current, $nextSnapshot);
         $nextContentUpdatedAt = $contentChanged
@@ -547,8 +551,6 @@ final class BlogApiRouter
             'summary' => $effectiveSummary,
             'status' => $input['status'],
             'tags' => $input['tags'],
-            'bibliography' => $nextBibliography,
-            'citationStyle' => $nextCitationStyle,
             'slug' => PostUrl::resolvePostSlug((string) $current['slug'], $input['status'], $input['title']),
             'sourceLocale' => $author['sourceLocale'],
             'translations' => $author['translations'],
@@ -601,12 +603,6 @@ final class BlogApiRouter
                 'publishedAt' => $parsed['publishedAt'],
                 'updatedAt' => $nowIso,
             ];
-            if (array_key_exists('bibliography', $parsed)) {
-                $nextDraft['bibliography'] = $parsed['bibliography'];
-            }
-            if (array_key_exists('citationStyle', $parsed)) {
-                $nextDraft['citationStyle'] = $parsed['citationStyle'];
-            }
         }
 
         $updated = $this->store->savePostDraft(
@@ -756,6 +752,10 @@ final class BlogApiRouter
      */
     private function handleAdminUpload(?array $files): BlogApiResponse
     {
+        if ($this->uploads === null) {
+            throw new ApiHttpException(501, 'Upload storage not configured');
+        }
+
         $sourceFiles = $files ?? $_FILES;
         $file = $sourceFiles['file'] ?? null;
         if (!is_array($file)) {
@@ -790,22 +790,13 @@ final class BlogApiRouter
         }
 
         $filename = PostUrl::uuidV4() . $extension;
-        if ($this->config->uploadDir !== null && trim($this->config->uploadDir) !== '') {
-            $dir = rtrim($this->config->uploadDir, '/\\');
-            if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
-                throw new \RuntimeException('Failed to create uploads directory');
-            }
-            if (file_put_contents($dir . '/' . $filename, $bytes, LOCK_EX) === false) {
-                throw new \RuntimeException('Failed to store uploaded image');
-            }
-        } else {
-            $this->memoryUploads[$filename] = [
-                'bytes' => $bytes,
-                'contentType' => BlogHelper::imageMimeType($filename),
-            ];
-        }
+        $contentType = BlogHelper::imageMimeType($filename);
+        $stored = $this->uploads->store($filename, $bytes, $contentType);
+        $url = isset($stored['url']) && is_string($stored['url']) && $stored['url'] !== ''
+            ? $stored['url']
+            : ($this->uploadUrlPrefix() . '/' . $filename);
 
-        return $this->jsonResponse(200, ['url' => $this->uploadUrlPrefix() . '/' . $filename], [], true);
+        return $this->jsonResponse(200, ['url' => $url], [], true);
     }
 
     /**
@@ -832,7 +823,7 @@ final class BlogApiRouter
         $reply = is_string($body['reply'] ?? null) ? mb_substr(trim($body['reply']), 0, 5000, 'UTF-8') : '';
         if ($reply !== '') {
             $this->store->createComment([
-                'postId' => (string) $comment['post_id'],
+                'postId' => (string) ($comment['postId'] ?? $comment['post_id'] ?? ''),
                 'parentId' => (string) $comment['id'],
                 'author' => $adminUsername !== '' ? $adminUsername : 'admin',
                 'body' => $reply,
@@ -886,7 +877,8 @@ final class BlogApiRouter
         }
         $rule = ['kind' => $kind, 'value' => $normalized, 'key' => $kind . ':' . $normalized];
         $this->store->upsertSpamRules([$rule]);
-        $cascadedCount = $this->store->sweepMatchingComments([$rule]);
+        $applyExisting = ($body['applyExisting'] ?? true) === true;
+        $cascadedCount = $applyExisting ? $this->store->sweepMatchingComments([$rule]) : 0;
         $rules = $this->store->listSpamRules();
         $createdRule = null;
         foreach ($rules as $item) {
@@ -901,11 +893,11 @@ final class BlogApiRouter
 
     private function handlePublicCommentSubmit(string $postId, string $slug, string $clientIp, ?string $rawBody): BlogApiResponse
     {
-        if (!$this->rateLimiter->hit('comment_burst:' . $clientIp, 60_000, 10)) {
+        if (!$this->hitRate('comment_burst:' . $clientIp, 60_000, 10)) {
             throw new ApiHttpException(429, 'Please wait before commenting again');
         }
         $body = self::decodeJsonBody($rawBody);
-        if (CommentPow::isHoneypotTriggered($body['subject'] ?? null)) {
+        if (is_string($body['subject'] ?? null) && trim($body['subject']) !== '') {
             return $this->jsonResponse(200, ['ok' => true, 'status' => 'pending'], [], false);
         }
 
@@ -923,16 +915,27 @@ final class BlogApiRouter
             throw new ApiHttpException(400, 'invalid url');
         }
 
-        $secret = $this->auth->getSessionSecret();
-        $powCheck = $this->pow->verify($body['pow'] ?? null, $secret, $slug, false);
-        if (!$powCheck['ok']) {
-            throw new ApiHttpException(400, $powCheck['reason'], ['code' => 'POW_INVALID']);
+        if ($this->verifyCommentSubmission !== null) {
+            $verdict = ($this->verifyCommentSubmission)($body, [
+                'slug' => $slug,
+                'postId' => $postId,
+                'clientIp' => $clientIp,
+            ]);
+            if ($verdict === false) {
+                throw new ApiHttpException(400, 'Comment verification failed');
+            }
+            if (is_array($verdict) && ($verdict['ok'] ?? true) === false) {
+                $status = isset($verdict['status']) && is_int($verdict['status']) ? $verdict['status'] : 400;
+                $message = is_string($verdict['message'] ?? null) && $verdict['message'] !== ''
+                    ? $verdict['message']
+                    : 'Comment verification failed';
+                $data = isset($verdict['data']) && is_array($verdict['data']) ? $verdict['data'] : null;
+                throw new ApiHttpException($status, $message, $data);
+            }
         }
-        if (!$this->rateLimiter->hit('comment_submit:' . $clientIp, 30_000, 1)) {
+
+        if (!$this->hitRate('comment_submit:' . $clientIp, 30_000, 1)) {
             throw new ApiHttpException(429, 'Please wait before commenting again');
-        }
-        if (!$this->pow->consumeReplay($powCheck['signature'], $powCheck['expiresAt'])) {
-            throw new ApiHttpException(400, 'Verification challenge already used', ['code' => 'POW_INVALID']);
         }
 
         $rules = $this->store->listSpamRules();
@@ -956,6 +959,9 @@ final class BlogApiRouter
 
     private function handleServeUpload(string $method, string $encodedName): BlogApiResponse
     {
+        if (!$this->uploads instanceof BlogUploadReaderInterface) {
+            return $this->errorResponse(404, 'Not found');
+        }
         if ($method !== 'GET' && $method !== 'HEAD') {
             return $this->errorResponse(405, 'Method not allowed');
         }
@@ -964,24 +970,13 @@ final class BlogApiRouter
             return $this->errorResponse(400, 'Invalid file name');
         }
 
-        $bytes = null;
-        $contentType = BlogHelper::imageMimeType($name);
-        if ($this->config->uploadDir !== null && trim($this->config->uploadDir) !== '') {
-            $path = rtrim($this->config->uploadDir, '/\\') . '/' . $name;
-            if (!is_file($path)) {
-                return $this->errorResponse(404, 'File not found');
-            }
-            $loaded = file_get_contents($path);
-            if (!is_string($loaded)) {
-                return $this->errorResponse(404, 'File not found');
-            }
-            $bytes = $loaded;
-        } elseif (isset($this->memoryUploads[$name])) {
-            $bytes = $this->memoryUploads[$name]['bytes'];
-            $contentType = $this->memoryUploads[$name]['contentType'];
-        } else {
+        $loaded = $this->uploads->load($name);
+        if ($loaded === null) {
             return $this->errorResponse(404, 'File not found');
         }
+
+        $bytes = $loaded['bytes'];
+        $contentType = $loaded['contentType'] !== '' ? $loaded['contentType'] : BlogHelper::imageMimeType($name);
 
         $headers = [
             'Content-Type' => $contentType,
@@ -1078,7 +1073,11 @@ final class BlogApiRouter
         bool $includeProtocolHeaders = false,
         array $extraHeaders = [],
     ): BlogApiResponse {
-        $payload = ['statusCode' => $statusCode, 'statusMessage' => $message];
+        $payload = [
+            'statusCode' => $statusCode,
+            'statusMessage' => $message,
+            'message' => $message,
+        ];
         if ($data !== null) {
             $payload['data'] = $data;
         }
@@ -1119,6 +1118,63 @@ final class BlogApiRouter
     }
 
     /**
+     * Fold legacy top-level `bibliography`/`citationStyle` fields into `body` YAML frontmatter
+     * when `body` does not already carry citation frontmatter.
+     *
+     * @param array<string,mixed> $rawBody
+     */
+    private static function foldLegacyCitationFields(array $rawBody, string $content): string
+    {
+        $hasBib = array_key_exists('bibliography', $rawBody);
+        $hasStyle = array_key_exists('citationStyle', $rawBody);
+        if (!$hasBib && !$hasStyle) {
+            return $content;
+        }
+
+        $legacyBib = null;
+        if ($hasBib) {
+            if ($rawBody['bibliography'] === null) {
+                $legacyBib = null;
+            } elseif (is_string($rawBody['bibliography'])) {
+                if (strlen($rawBody['bibliography']) > BlogHelper::MAX_BIBLIOGRAPHY_BYTES) {
+                    throw new ApiHttpException(400, 'bibliography too large');
+                }
+                $normalized = str_replace(["\r\n", "\r"], "\n", $rawBody['bibliography']);
+                $legacyBib = trim($normalized) !== '' ? $normalized : null;
+            } else {
+                throw new ApiHttpException(400, 'invalid bibliography');
+            }
+        }
+
+        $legacyStyle = null;
+        if ($hasStyle) {
+            if ($rawBody['citationStyle'] === null || $rawBody['citationStyle'] === '') {
+                $legacyStyle = null;
+            } elseif (is_string($rawBody['citationStyle'])) {
+                $trimmed = strtolower(trim($rawBody['citationStyle']));
+                if ($trimmed === '') {
+                    $legacyStyle = null;
+                } else {
+                    $normalizedStyle = BlogHelper::normalizeCitationStyle($trimmed);
+                    if ($normalizedStyle === null) {
+                        throw new ApiHttpException(400, 'invalid citation style');
+                    }
+                    $legacyStyle = $normalizedStyle;
+                }
+            } else {
+                throw new ApiHttpException(400, 'invalid citation style');
+            }
+        }
+
+        $extracted = CitationFrontmatter::extract($content);
+        if ($extracted['frontmatter'] !== null) {
+            return $content;
+        }
+
+        return CitationFrontmatter::embed($extracted['body'], $legacyBib, $legacyStyle);
+    }
+
+    /**
      * @param array<string,mixed> $body
      * @return array{
      *   title:string,
@@ -1126,22 +1182,19 @@ final class BlogApiRouter
      *   summary:string,
      *   status:string,
      *   tags:list<string>,
-     *   publishedAt:?\DateTimeImmutable,
-     *   bibliography:?string,
-     *   bibliographyProvided:bool,
-     *   citationStyle:?string,
-     *   citationStyleProvided:bool
+     *   publishedAt:?\DateTimeImmutable
      * }
      */
     private static function validatePostInput(array $body): array
     {
         $title = is_string($body['title'] ?? null) ? trim($body['title']) : '';
-        $content = is_string($body['body'] ?? null) ? $body['body'] : '';
+        $rawContent = is_string($body['body'] ?? null) ? $body['body'] : '';
         $status = $body['status'] ?? null;
         if (!is_string($status) || !in_array($status, BlogHelper::POST_STATUSES, true)) {
             throw new ApiHttpException(400, 'invalid post status');
         }
-        if (BlogHelper::isLivePostStatus($status) && ($title === '' || trim($content) === '')) {
+        $content = self::foldLegacyCitationFields($body, $rawContent);
+        if (BlogHelper::isLivePostStatus($status) && ($title === '' || trim(CitationFrontmatter::strip($content)) === '')) {
             throw new ApiHttpException(400, 'title and body are required');
         }
 
@@ -1156,43 +1209,6 @@ final class BlogApiRouter
             throw new ApiHttpException(400, 'invalid published date');
         }
 
-        $bibliography = null;
-        $bibliographyProvided = array_key_exists('bibliography', $body);
-        if ($bibliographyProvided) {
-            if ($body['bibliography'] === null) {
-                $bibliography = null;
-            } elseif (is_string($body['bibliography'])) {
-                if (strlen($body['bibliography']) > BlogHelper::MAX_BIBLIOGRAPHY_BYTES) {
-                    throw new ApiHttpException(400, 'bibliography too large');
-                }
-                $normalized = str_replace(["\r\n", "\r"], "\n", $body['bibliography']);
-                $bibliography = trim($normalized) !== '' ? $normalized : null;
-            } else {
-                throw new ApiHttpException(400, 'invalid bibliography');
-            }
-        }
-
-        $citationStyle = null;
-        $citationStyleProvided = array_key_exists('citationStyle', $body);
-        if ($citationStyleProvided) {
-            if ($body['citationStyle'] === null || $body['citationStyle'] === '') {
-                $citationStyle = null;
-            } elseif (is_string($body['citationStyle'])) {
-                $trimmedStyle = strtolower(trim($body['citationStyle']));
-                if ($trimmedStyle === '') {
-                    $citationStyle = null;
-                } else {
-                    $normalizedStyle = BlogHelper::normalizeCitationStyle($trimmedStyle);
-                    if ($normalizedStyle === null) {
-                        throw new ApiHttpException(400, 'invalid citation style');
-                    }
-                    $citationStyle = $normalizedStyle;
-                }
-            } else {
-                throw new ApiHttpException(400, 'invalid citation style');
-            }
-        }
-
         return [
             'title' => $title,
             'body' => $content,
@@ -1200,10 +1216,6 @@ final class BlogApiRouter
             'status' => $status,
             'tags' => $tags,
             'publishedAt' => $publishedAt,
-            'bibliography' => $bibliography,
-            'bibliographyProvided' => $bibliographyProvided,
-            'citationStyle' => $citationStyle,
-            'citationStyleProvided' => $citationStyleProvided,
         ];
     }
 
@@ -1213,15 +1225,14 @@ final class BlogApiRouter
      *   title:string,
      *   body:string,
      *   tags:list<string>,
-     *   publishedAt:?string,
-     *   bibliography?:string,
-     *   citationStyle?:?string
+     *   publishedAt:?string
      * }
      */
     private static function parseDraftInput(array $body, ?string $fallbackPublishedAt): array
     {
         $title = is_string($body['title'] ?? null) ? trim($body['title']) : '';
-        $content = is_string($body['body'] ?? null) ? $body['body'] : '';
+        $rawContent = is_string($body['body'] ?? null) ? $body['body'] : '';
+        $content = self::foldLegacyCitationFields($body, $rawContent);
         $tags = BlogHelper::normalizeTags($body['tags'] ?? []);
 
         if (!array_key_exists('publishedAt', $body)) {
@@ -1240,46 +1251,12 @@ final class BlogApiRouter
             throw new ApiHttpException(400, 'invalid published date');
         }
 
-        $out = [
+        return [
             'title' => $title,
             'body' => $content,
             'tags' => $tags,
             'publishedAt' => $publishedAt,
         ];
-
-        if (array_key_exists('bibliography', $body)) {
-            if ($body['bibliography'] === null) {
-                $out['bibliography'] = '';
-            } elseif (is_string($body['bibliography'])) {
-                if (strlen($body['bibliography']) > BlogHelper::MAX_BIBLIOGRAPHY_BYTES) {
-                    throw new ApiHttpException(400, 'bibliography too large');
-                }
-                $out['bibliography'] = str_replace(["\r\n", "\r"], "\n", $body['bibliography']);
-            } else {
-                throw new ApiHttpException(400, 'invalid bibliography');
-            }
-        }
-
-        if (array_key_exists('citationStyle', $body)) {
-            if ($body['citationStyle'] === null || $body['citationStyle'] === '') {
-                $out['citationStyle'] = null;
-            } elseif (is_string($body['citationStyle'])) {
-                $trimmed = strtolower(trim($body['citationStyle']));
-                if ($trimmed === '') {
-                    $out['citationStyle'] = null;
-                } else {
-                    $normalizedStyle = BlogHelper::normalizeCitationStyle($trimmed);
-                    if ($normalizedStyle === null) {
-                        throw new ApiHttpException(400, 'invalid citation style');
-                    }
-                    $out['citationStyle'] = $normalizedStyle;
-                }
-            } else {
-                throw new ApiHttpException(400, 'invalid citation style');
-            }
-        }
-
-        return $out;
     }
 
     /**

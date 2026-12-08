@@ -29,6 +29,7 @@ import {
   runCli,
   splitEditorCommand,
 } from "@mxr612/blog-cli/cli";
+import { extractCitationFrontmatter } from "@mxr612/blog-cli/bibtex";
 import {
   formatPostMarkdown,
   type PostRecord,
@@ -1038,6 +1039,7 @@ describe("CLI commands integration", () => {
     expect(pushedPost.bibliography).not.toContain("uncited9999");
     expect(pushedPost.bibliography).not.toContain("Should be stripped");
     expect(pushedPost.bibliography).not.toContain("/Users/miu");
+    expect(extractCitationFrontmatter(pushedPost.body).frontmatter).toBeNull();
 
     const writtenBackBib = await readFile(pulledInfo.bibFile, "utf8");
     expect(writtenBackBib).toContain("cited2024");
@@ -1090,8 +1092,8 @@ describe("CLI commands integration", () => {
     expect(pushed.code).toBe(0);
     const result = JSON.parse(pushed.out).results[0];
     expect(result.action).toBe("stage-draft");
-    expect(result.post.bibliography ?? "").toBe("");
-    expect(result.post.draft.bibliography).toContain("staged2025");
+    expect(extractCitationFrontmatter(result.post.body).bibliography ?? "").toBe("");
+    expect(extractCitationFrontmatter(result.post.draft.body).bibliography).toContain("staged2025");
 
     // The live post has no bibliography; writeback must use the draft's.
     expect(await readFile(bibPath, "utf8")).toContain("staged2025");

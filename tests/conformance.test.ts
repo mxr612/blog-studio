@@ -7,14 +7,20 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createPublicBlogClient,
+  embedCitationFrontmatter,
   encodePostId,
+  extractCitationFrontmatter,
 } from "@mxr612/blog-sdk";
 import {
   createBlogServer,
-  createLocalFileUploadStore,
-  SqliteBlogStore,
+  renderMarkdownWithCitations,
 } from "@mxr612/blog-sdk/server";
 import { createPostsClient } from "@mxr612/blog-cli/client";
+import {
+  MemoryBlogStore,
+  MemoryUploadStore,
+  testRenderMarkdown,
+} from "../packages/sdk/tests/fixtures/memory-store.js";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
@@ -70,6 +76,7 @@ async function runConformanceSuite(baseUrl: string, token: string) {
 
   // 1. Manifest + protocol version headers
   const manifest = await admin.getCliManifest();
+  expect(manifest.version).toBe("2.0.0");
   expect(manifest.protocolVersion).toBe(2);
   expect(manifest.features).toEqual({
     posts: true,
@@ -77,8 +84,9 @@ async function runConformanceSuite(baseUrl: string, token: string) {
     links: true,
   });
   expect(admin.serverVersionInfo()?.protocolVersion).toBe(2);
+  expect(admin.serverVersionInfo()?.cliVersion).toBe("2.0.0");
 
-  // 2. Create draft -> deferred draft slug -> publish -> stage draft -> discard -> update
+  // 2. Create draft -> deferred draft slug -> publish with citation frontmatter -> stage draft -> discard -> update
   const draft = await admin.createPost({
     status: "draft",
     title: "Conformance Temp",
@@ -98,18 +106,22 @@ async function runConformanceSuite(baseUrl: string, token: string) {
     "}",
   ].join("\n");
 
+  const bodyWithFrontmatter = embedCitationFrontmatter(
+    "# Heading One\n\nEvidence in [@hopper1952, p. 4].",
+    { bibliography: bib, citationStyle: "apa" },
+  );
+
   const published = await admin.updatePost(draft.id!, {
     status: "published",
     title: "Cross Stack Interop",
     summary: "Conformance check across Studio, TS, and PHP",
-    body: "# Heading One\n\nEvidence in [@hopper1952, p. 4] with formula $E = mc^2$.",
+    body: bodyWithFrontmatter,
     tags: ["ts", "php"],
-    bibliography: bib,
-    citationStyle: "apa",
     publishedAt: "2026-12-01T10:00:00.000Z",
   });
   expect(published.status).toBe("published");
   expect(published.slug.startsWith("cross-stack-interop-")).toBe(true);
+  expect(extractCitationFrontmatter(published.body).bibliography).toBe(bib);
 
   const staged = await admin.savePostDraft(published.id!, {
     title: "Cross Stack Interop (Staged)",
@@ -144,8 +156,8 @@ async function runConformanceSuite(baseUrl: string, token: string) {
   expect(imgRes.headers.get("content-type")).toBe("image/png");
   expect(Buffer.from(await imgRes.arrayBuffer()).equals(PNG_1X1)).toBe(true);
 
-  // 5. PoW comment submit + approve with reply + public fetch + spam cascade
-  const submitted = await pub.submitCommentWithPow(publicSlug, {
+  // 5. Comment submit + approve with reply + public fetch + spam cascade
+  const submitted = await pub.submitComment(publicSlug, {
     author: "Alice",
     email: "alice@spammy.test",
     url: "https://spammy.test/deal",
@@ -199,22 +211,22 @@ async function runConformanceSuite(baseUrl: string, token: string) {
 }
 
 describe("Cross-stack Protocol v2 conformance", () => {
-  it("interoperates end-to-end with @mxr612/blog-sdk/server + SqliteBlogStore", async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bs-conf-node-"));
-    const dbPath = path.join(tmpDir, "blog.sqlite");
-    const uploadDir = path.join(tmpDir, "uploads");
-
-    const store = new SqliteBlogStore(dbPath);
-    const uploads = createLocalFileUploadStore(uploadDir);
+  it("interoperates end-to-end with @mxr612/blog-sdk/server + MemoryBlogStore", async () => {
+    const store = new MemoryBlogStore();
+    const uploads = new MemoryUploadStore();
     const blogServer = createBlogServer({
       store,
       uploads,
+      renderPostBody: (markdown, { locale }) =>
+        renderMarkdownWithCitations(markdown, {
+          locale,
+          renderMarkdown: testRenderMarkdown,
+        }),
       auth: {
         username: "admin",
         password: "pw",
         apiToken: "conf-token-node",
       },
-      pow: { maxNumber: 15_000 },
     });
 
     const httpServer: Server = createServer(blogServer.toNodeHandler());
@@ -229,16 +241,14 @@ describe("Cross-stack Protocol v2 conformance", () => {
 
     cleanups.push(async () => {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-      store.close();
-      await rm(tmpDir, { recursive: true, force: true });
     });
 
     await runConformanceSuite(baseUrl, "conf-token-node");
   });
 
-  it("interoperates end-to-end with sdks/php live built-in HTTP server", async () => {
+  it("interoperates end-to-end with zero-PDO sdks/php live built-in HTTP server", async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bs-conf-php-"));
-    const dbPath = path.join(tmpDir, "blog.sqlite");
+    const stateFile = path.join(tmpDir, "store.json");
     const uploadDir = path.join(tmpDir, "uploads");
     const routerScript = path.join(tmpDir, "router.php");
     const autoloadPath = path.resolve("sdks/php/vendor/autoload.php");
@@ -247,18 +257,31 @@ describe("Cross-stack Protocol v2 conformance", () => {
       routerScript,
       `<?php
 require ${JSON.stringify(autoloadPath)};
+use BlogStudio\\Blog\\BibtexCitations;
 use BlogStudio\\Blog\\BlogApiRouter;
 use BlogStudio\\Blog\\BlogConfig;
+use BlogStudio\\Blog\\Tests\\Fixtures\\JsonFileBlogStore;
+use BlogStudio\\Blog\\Tests\\Fixtures\\LocalTestUploadStorage;
+use BlogStudio\\Blog\\Tests\\Fixtures\\SimpleMarkdown;
 
-$router = new BlogApiRouter(new BlogConfig(
-    sqlitePath: ${JSON.stringify(dbPath)},
-    uploadDir: ${JSON.stringify(uploadDir)},
+$store = new JsonFileBlogStore(${JSON.stringify(stateFile)});
+$uploads = new LocalTestUploadStorage(${JSON.stringify(uploadDir)}, '/uploads');
+$config = new BlogConfig(
+    uploadUrlPrefix: '/uploads',
     siteUrl: 'http://127.0.0.1',
     apiToken: 'conf-token-php',
     adminUsername: 'admin',
     adminPassword: 'pw',
-    powMaxNumber: 15000,
-));
+);
+$router = new BlogApiRouter(
+    config: $config,
+    store: $store,
+    uploads: $uploads,
+    renderPostBody: static fn(string $md, array $ctx): string => BibtexCitations::renderMarkdownWithCitations($md, [
+        'renderMarkdown' => [SimpleMarkdown::class, 'render'],
+        'locale' => (string) ($ctx['locale'] ?? 'en'),
+    ]),
+);
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 if ($router->isHandledPath($path)) {
     $router->handleFromGlobals()->emit();
