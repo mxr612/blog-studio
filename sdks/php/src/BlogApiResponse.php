@@ -29,17 +29,36 @@ final class BlogApiResponse
     {
         if (!headers_sent()) {
             http_response_code($this->status);
+            $hasContentLength = false;
             foreach ($this->headers as $name => $value) {
+                if (strcasecmp($name, 'Content-Length') === 0) {
+                    $hasContentLength = true;
+                }
                 header($name . ': ' . $value, true);
+            }
+            if (!$hasContentLength) {
+                header('Content-Length: ' . strlen($this->body), true);
             }
         }
         echo $this->body;
 
         if ($this->afterSend !== null) {
-            if (function_exists('fastcgi_finish_request')) {
-                @fastcgi_finish_request();
+            if (PHP_SAPI !== 'cli') {
+                @ignore_user_abort(true);
+                if (function_exists('fastcgi_finish_request')) {
+                    @fastcgi_finish_request();
+                } else {
+                    while (ob_get_level() > 0) {
+                        @ob_end_flush();
+                    }
+                    @flush();
+                }
             }
-            ($this->afterSend)();
+            try {
+                ($this->afterSend)();
+            } catch (\Throwable $e) {
+                error_log('[blog-api] afterSend error: ' . $e->getMessage());
+            }
         }
     }
 }

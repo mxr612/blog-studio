@@ -145,21 +145,34 @@ final class BlogDatabase
             return;
         }
 
-        $startedTx = !$pdo->inTransaction();
-        if ($startedTx) {
+        $txActive = false;
+        if (!$pdo->inTransaction()) {
             $pdo->exec('BEGIN IMMEDIATE');
+            $txActive = true;
         }
         try {
             $rechecked = array_column($pdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
             if ($rechecked !== [] && !in_array('ts_ms', $rechecked, true)) {
                 $pdo->exec('DROP TABLE IF EXISTS blog_rate_limits');
+                $pdo->exec(
+                    'CREATE TABLE IF NOT EXISTS blog_rate_limits (
+                        bucket TEXT NOT NULL,
+                        ts_ms INTEGER NOT NULL
+                    )'
+                );
+                $pdo->exec('CREATE INDEX IF NOT EXISTS idx_blog_rate_limits_bucket_ts ON blog_rate_limits (bucket, ts_ms)');
             }
-            if ($startedTx && $pdo->inTransaction()) {
+            if ($txActive) {
                 $pdo->exec('COMMIT');
+                $txActive = false;
             }
         } catch (\Throwable $e) {
-            if ($startedTx && $pdo->inTransaction()) {
-                $pdo->exec('ROLLBACK');
+            if ($txActive) {
+                try {
+                    $pdo->exec('ROLLBACK');
+                } catch (\Throwable) {
+                    // Ignore rollback failure if SQLite already closed the transaction.
+                }
             }
             throw $e;
         }

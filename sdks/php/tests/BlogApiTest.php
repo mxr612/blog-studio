@@ -6,6 +6,7 @@ namespace BlogStudio\Blog\Tests;
 
 use BlogStudio\Blog\Auth\PdoAdminAuthenticator;
 use BlogStudio\Blog\BlogAi;
+use BlogStudio\Blog\BlogApiResponse;
 use BlogStudio\Blog\BlogApiRouter;
 use BlogStudio\Blog\BlogAuth;
 use BlogStudio\Blog\BlogConfig;
@@ -444,14 +445,106 @@ final class BlogApiTest extends TestCase
         unset($legacyPdo);
 
         $migratedPdo = BlogDatabase::open($dbPath);
-        $columns = array_column($migratedPdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
-        self::assertSame(['bucket', 'ts_ms'], $columns);
+        try {
+            self::assertFalse($migratedPdo->inTransaction());
+            $columns = array_column($migratedPdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
+            self::assertSame(['bucket', 'ts_ms'], $columns);
 
-        $limiter = new RateLimiter($migratedPdo);
-        self::assertTrue($limiter->hit('challenge:127.0.0.1', 60_000, 10));
-        unset($migratedPdo);
-        @unlink($dbPath);
-        @unlink($dbPath . '-wal');
-        @unlink($dbPath . '-shm');
+            $limiter = new RateLimiter($migratedPdo);
+            self::assertTrue($limiter->hit('challenge:127.0.0.1', 60_000, 10));
+
+            $store = new BlogStore($migratedPdo, 'default');
+            $created = $store->createPost([
+                'title' => 'Legacy Migration Test',
+                'body' => 'Initial body',
+                'status' => 'published',
+                'publishedAt' => '2026-12-01T00:00:00.000Z',
+            ]);
+            self::assertNotSame('', (string) ($created['id'] ?? ''));
+
+            $updated = $store->updatePost((string) $created['id'], [
+                'title' => 'Legacy Migration Updated',
+                'body' => 'Updated body after migration',
+                'summary' => 'Updated summary',
+                'status' => 'published',
+                'slug' => (string) $created['slug'],
+                'publishedAt' => '2026-12-01T00:00:00.000Z',
+                'updatedAt' => '2026-12-08T16:50:00.000Z',
+                'contentUpdatedAt' => '2026-12-08T16:50:00.000Z',
+            ]);
+            self::assertNotNull($updated);
+            self::assertFalse($migratedPdo->inTransaction());
+
+            $postId = (string) $created['id'];
+            unset($store, $limiter, $migratedPdo);
+
+            // Reopen in a fresh connection (without BlogDatabase::open) to ensure migration & writes committed to disk.
+            $verifyPdo = new PDO('sqlite:' . $dbPath, null, null, [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            ]);
+            $persistedCols = array_column($verifyPdo->query("PRAGMA table_info('blog_rate_limits')")->fetchAll(PDO::FETCH_ASSOC), 'name');
+            self::assertSame(['bucket', 'ts_ms'], $persistedCols);
+
+            $hitCount = (int) $verifyPdo->query("SELECT COUNT(*) FROM blog_rate_limits WHERE bucket = 'challenge:127.0.0.1'")->fetchColumn();
+            self::assertSame(1, $hitCount);
+
+            $rowStmt = $verifyPdo->prepare('SELECT title, body, summary FROM blog_posts WHERE id = :id');
+            $rowStmt->execute([':id' => $postId]);
+            $row = $rowStmt->fetch(PDO::FETCH_ASSOC);
+            self::assertSame([
+                'title' => 'Legacy Migration Updated',
+                'body' => 'Updated body after migration',
+                'summary' => 'Updated summary',
+            ], $row);
+            unset($rowStmt, $verifyPdo);
+        } finally {
+            unset($store, $limiter, $migratedPdo, $verifyPdo);
+            @unlink($dbPath);
+            @unlink($dbPath . '-wal');
+            @unlink($dbPath . '-shm');
+        }
+    }
+
+    public function testEmitOutputsBodyAndCatchesAfterSendExceptions(): void
+    {
+        $logFile = $this->tempDir . '/php-error.log';
+        $prevLog = ini_set('error_log', $logFile);
+        $afterSendRan = false;
+
+        $response = new BlogApiResponse(
+            200,
+            ['Content-Type' => 'application/json; charset=utf-8'],
+            '{"ok":true}',
+            static function () use (&$afterSendRan): void {
+                $afterSendRan = true;
+                throw new \RuntimeException('simulated afterSend failure');
+            }
+        );
+
+        ob_start();
+        try {
+            $response->emit();
+            $output = ob_get_clean();
+        } catch (\Throwable $e) {
+            ob_end_clean();
+            if ($prevLog !== false) {
+                ini_set('error_log', $prevLog);
+            } else {
+                ini_restore('error_log');
+            }
+            throw $e;
+        }
+
+        if ($prevLog !== false) {
+            ini_set('error_log', $prevLog);
+        } else {
+            ini_restore('error_log');
+        }
+
+        self::assertSame('{"ok":true}', $output);
+        self::assertTrue($afterSendRan);
+        self::assertFileExists($logFile);
+        self::assertStringContainsString('simulated afterSend failure', (string) file_get_contents($logFile));
     }
 }
