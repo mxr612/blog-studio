@@ -120,46 +120,6 @@
             'is-focused': !composerVisible && selectedCommentId === thread.id,
           }"
         >
-          <div class="agent-detail-bar">
-            <div class="agent-detail-anchor-meta" style="min-width: 0; flex: 1">
-              <button
-                v-if="
-                  thread.scopeType === 'selection' &&
-                  thread.anchorStatus === 'attached'
-                "
-                type="button"
-                class="badge"
-                style="cursor: pointer"
-                title="点击定位到正文选区"
-                @click.stop="emit('scroll-to-anchor', thread.id)"
-              >
-                选区
-              </button>
-              <span v-else class="badge">
-                {{ thread.scopeType === "selection" ? "选区" : "全文" }}
-              </span>
-              <span
-                v-if="
-                  thread.scopeType === 'selection' &&
-                  thread.anchorStatus === 'detached'
-                "
-                class="badge badge-modified"
-              >
-                原文已变动
-              </span>
-            </div>
-            <div class="agent-detail-actions">
-              <button
-                class="btn btn-quiet btn-xs"
-                type="button"
-                title="删除评论"
-                @click.stop="removeThread(thread.id)"
-              >
-                删除
-              </button>
-            </div>
-          </div>
-
           <div
             v-if="
               thread.scopeType === 'selection' &&
@@ -169,13 +129,22 @@
             class="agent-detail-anchor"
             title="原文选区已改动"
           >
+            <div class="agent-detail-anchor-meta">
+              <span class="badge badge-modified">原文已变动</span>
+            </div>
             <div class="agent-anchor-quote">
               {{ truncateText(thread.anchor.exact, 140) }}
             </div>
           </div>
-          <div v-else-if="thread.scopeType === 'document'" class="agent-detail-anchor">
-            <div class="agent-thread-title" style="font-size: 12px">
-              {{ thread.title || "全文讨论" }}
+          <div
+            v-else-if="thread.scopeType === 'document'"
+            class="agent-detail-anchor"
+          >
+            <div class="agent-detail-anchor-meta">
+              <span class="badge">全文</span>
+              <span class="agent-thread-title truncate" style="font-size: 12px">
+                {{ thread.title || "全文讨论" }}
+              </span>
             </div>
           </div>
 
@@ -1019,15 +988,16 @@
                 </button>
               </div>
               <span
+                v-if="
+                  isThreadStreaming(thread.id)
+                    ? getQueuedSteers(thread.id).length > 0
+                    : Boolean(formatUsageHint(getDetail(thread.id) ?? thread))
+                "
                 class="muted truncate"
                 style="font-size: 11px; margin-left: auto"
               >
                 <template v-if="isThreadStreaming(thread.id)">
-                  {{
-                    getQueuedSteers(thread.id).length > 0
-                      ? `已排队 ${getQueuedSteers(thread.id).length} 条`
-                      : "生成中"
-                  }}
+                  已排队 {{ getQueuedSteers(thread.id).length }} 条
                 </template>
                 <template v-else>
                   {{ formatUsageHint(getDetail(thread.id) ?? thread) }}
@@ -1035,13 +1005,6 @@
               </span>
             </div>
             <div class="agent-composer-footer">
-              <span class="muted" style="font-size: 11px">
-                {{
-                  isThreadStreaming(thread.id)
-                    ? "Enter 插话 · 本轮结束后插入"
-                    : "Enter 发送"
-                }}
-              </span>
               <div class="agent-reply-actions">
                 <button
                   type="button"
@@ -2060,30 +2023,6 @@ async function resolveThread(commentId: string) {
       commentId,
       resolved: true,
       document: buildDocumentSnapshot(),
-    });
-    if (commentId in detailsMap.value) {
-      const { [commentId]: _removed, ...rest } = detailsMap.value;
-      detailsMap.value = rest;
-    }
-    if (props.selectedCommentId === commentId) {
-      emit("select-comment", null);
-    }
-    await loadThreads();
-  } catch (err) {
-    panelErrorsMap.value = {
-      ...panelErrorsMap.value,
-      [commentId]: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
-async function removeThread(commentId: string) {
-  try {
-    await window.studio.deleteAgentComment({
-      docKey: props.docKey,
-      localFilePath: props.docLocalFilePath ?? null,
-      siteUrl: props.docSiteUrl ?? null,
-      commentId,
     });
     if (commentId in detailsMap.value) {
       const { [commentId]: _removed, ...rest } = detailsMap.value;
