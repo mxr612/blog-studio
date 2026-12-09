@@ -11,6 +11,7 @@ final class PostUrl
 {
     public const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
     private const DRAFT_SLUG_PATTERN = '/\Adraft-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i';
+    private const POST_SLUG_PATTERN = '/\A[a-z0-9][a-z0-9-]{0,127}\z/i';
 
     public static function generateObjectId(): string
     {
@@ -187,10 +188,28 @@ final class PostUrl
         return self::postTitleSlug($title) . '-' . substr($id, 0, 8);
     }
 
-    public static function resolvePostSlug(?string $currentSlug, string $status, string $title, ?string $uuid = null): string
+    public static function isValidSlug(string $slug): bool
     {
+        return preg_match(self::POST_SLUG_PATTERN, trim($slug)) === 1;
+    }
+
+    public static function resolvePostSlug(
+        ?string $currentSlug,
+        string $status,
+        string $title,
+        ?string $uuid = null,
+        ?string $requestedSlug = null,
+    ): string {
         $current = is_string($currentSlug) ? trim($currentSlug) : '';
+        $requested = is_string($requestedSlug) ? strtolower(trim($requestedSlug)) : '';
         $live = BlogHelper::isLivePostStatus($status);
+        if ($requested !== '') {
+            if ($live && self::isDraftSlug($requested)) {
+                return self::createPublishedSlug($title, $uuid);
+            }
+
+            return $requested;
+        }
         if ($current === '') {
             return $live ? self::createPublishedSlug($title, $uuid) : self::createDraftSlug($uuid);
         }

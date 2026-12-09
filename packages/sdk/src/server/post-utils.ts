@@ -321,6 +321,22 @@ export function needsAutoEnrichment(input: {
 
 const DRAFT_SLUG_PATTERN =
   /^draft-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const POST_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/i;
+
+export function normalizePostSlugInput(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === "") {
+    return undefined;
+  }
+  if (typeof raw !== "string") {
+    throw new ApiHttpError(400, "invalid post slug");
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  if (!POST_SLUG_PATTERN.test(trimmed)) {
+    throw new ApiHttpError(400, "invalid post slug");
+  }
+  return trimmed;
+}
 
 export function isDraftSlug(slug: string | null | undefined): boolean {
   return typeof slug === "string" && DRAFT_SLUG_PATTERN.test(slug.trim());
@@ -339,12 +355,20 @@ export function createPublishedSlug(
 
 export function resolvePostSlug(input: {
   currentSlug?: string | null;
+  requestedSlug?: string | null;
   status: PostStatus | string;
   title: string;
   uuid?: string;
 }): string {
   const current = input.currentSlug?.trim() || "";
+  const requested = input.requestedSlug?.trim().toLowerCase() || "";
   const live = isLivePostStatus(input.status);
+  if (requested) {
+    if (live && isDraftSlug(requested)) {
+      return createPublishedSlug(input.title, input.uuid);
+    }
+    return requested;
+  }
   if (!current) {
     return live
       ? createPublishedSlug(input.title, input.uuid)
@@ -512,6 +536,7 @@ export function validatePostInput(body: Record<string, unknown>): {
   status: PostStatus;
   tags: string[];
   publishedAt: Date | null;
+  slug?: string;
 } {
   const title = typeof body.title === "string" ? body.title.trim() : "";
   const rawContent = typeof body.body === "string" ? body.body : "";
@@ -519,6 +544,7 @@ export function validatePostInput(body: Record<string, unknown>): {
   if (!(POST_STATUSES as readonly string[]).includes(status)) {
     throw new ApiHttpError(400, "invalid post status");
   }
+  const slug = normalizePostSlugInput(body.slug);
   const content = foldLegacyCitationFields(body, rawContent);
   if (
     isLivePostStatus(status) &&
@@ -551,6 +577,7 @@ export function validatePostInput(body: Record<string, unknown>): {
     status,
     tags,
     publishedAt,
+    ...(slug ? { slug } : {}),
   };
 }
 

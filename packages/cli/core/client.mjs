@@ -171,6 +171,19 @@ function normalizeTags(rawTags) {
   return out;
 }
 
+function normalizeSlugInput(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw !== "string") {
+    throw new ApiError("VALIDATION_ERROR", "invalid slug", 400);
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(trimmed)) {
+    throw new ApiError("VALIDATION_ERROR", `invalid slug "${trimmed}"`, 400);
+  }
+  return trimmed;
+}
+
 /**
  * Build a validated payload for `POST /api/admin/posts`.
  * @param {{
@@ -179,6 +192,7 @@ function normalizeTags(rawTags) {
  *   body?: unknown,
  *   status?: unknown,
  *   tags?: unknown,
+ *   slug?: unknown,
  *   publishedAt?: unknown,
  *   bibliography?: unknown,
  *   citationStyle?: unknown,
@@ -189,6 +203,7 @@ function normalizeTags(rawTags) {
  *   body: string,
  *   status: PostStatus,
  *   tags: string[],
+ *   slug?: string,
  *   publishedAt: string | null,
  *   bibliography?: string | null,
  *   citationStyle?: CitationStyle | null,
@@ -198,6 +213,7 @@ export function buildCreatePayload(input) {
   const title = typeof input.title === "string" ? input.title.trim() : "";
   const rawBody = typeof input.body === "string" ? input.body : "";
   const summary = typeof input.summary === "string" ? input.summary.trim() : "";
+  const slug = normalizeSlugInput(input.slug);
   const status = /** @type {PostStatus} */ (
     input.status === undefined || input.status === null ? "draft" : input.status
   );
@@ -253,6 +269,7 @@ export function buildCreatePayload(input) {
     body,
     status,
     tags,
+    ...(slug ? { slug } : {}),
     publishedAt,
   };
 }
@@ -354,6 +371,7 @@ function resolveMergedPublishedAt(fallbackPublishedAt, patch, allowTimestamp) {
  *   tags?: string[],
  *   addTags?: string[],
  *   removeTags?: string[],
+ *   slug?: string | null,
  *   publishedAt?: string | null,
  *   hasPublishedAt?: boolean,
  *   clearPublishedAt?: boolean,
@@ -366,6 +384,7 @@ function resolveMergedPublishedAt(fallbackPublishedAt, patch, allowTimestamp) {
  *   body: string,
  *   status: PostStatus,
  *   tags: string[],
+ *   slug?: string,
  *   publishedAt: string | null,
  *   bibliography?: string | null,
  *   citationStyle?: CitationStyle | null,
@@ -433,12 +452,15 @@ export function buildUpdatePayload(existing, patch = {}) {
     }
   }
 
+  const slug = patch.slug !== undefined ? normalizeSlugInput(patch.slug) : null;
+
   return {
     title,
     summary,
     body,
     status,
     tags: mergeTagPatch(existing.tags, patch),
+    ...(slug ? { slug } : {}),
     publishedAt: resolveMergedPublishedAt(
       existing.publishedAt,
       patch,

@@ -563,4 +563,80 @@ final class BlogApiTest extends TestCase
         self::assertFileExists($logFile);
         self::assertStringContainsString('simulated afterSend failure', (string) file_get_contents($logFile));
     }
+
+    public function testRequestedSharedSlugAndConflictHandling(): void
+    {
+        $headers = ['HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456'];
+
+        $createOne = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'Shared Slug One',
+                'body' => 'Body one',
+                'status' => 'hidden',
+                'slug' => 'shared-slug-11223344',
+            ]) ?: ''
+        );
+        self::assertSame(200, $createOne->status);
+        $postOne = json_decode($createOne->body, true);
+        self::assertSame('shared-slug-11223344', $postOne['slug']);
+
+        // Duplicate slug on create -> 409
+        $dupCreate = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'Dup Create',
+                'body' => 'Body dup',
+                'status' => 'draft',
+                'slug' => 'shared-slug-11223344',
+            ]) ?: ''
+        );
+        self::assertSame(409, $dupCreate->status);
+
+        // Create second draft then update slug cleanly
+        $createTwo = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'Draft Two',
+                'body' => 'Body two',
+                'status' => 'draft',
+            ]) ?: ''
+        );
+        self::assertSame(200, $createTwo->status);
+        $postTwo = json_decode($createTwo->body, true);
+        $idTwo = (string) $postTwo['id'];
+
+        $dupUpdate = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$idTwo}"] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'Draft Two',
+                'body' => 'Body two',
+                'status' => 'draft',
+                'slug' => 'shared-slug-11223344',
+            ]) ?: ''
+        );
+        self::assertSame(409, $dupUpdate->status);
+
+        $alignTwo = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$idTwo}"] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'Draft Two',
+                'body' => 'Body two',
+                'status' => 'draft',
+                'slug' => 'aligned-two-aabbccdd',
+            ]) ?: ''
+        );
+        self::assertSame(200, $alignTwo->status);
+        self::assertSame('aligned-two-aabbccdd', json_decode($alignTwo->body, true)['slug']);
+    }
 }

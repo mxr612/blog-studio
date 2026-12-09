@@ -424,9 +424,16 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         const input = validatePostInput(raw);
         const now = new Date().toISOString();
         const slug = resolvePostSlug({
+          requestedSlug: input.slug,
           status: input.status,
           title: input.title,
         });
+        if (input.slug) {
+          const existing = await store.listAdminPosts();
+          if (existing.some((p) => p.slug === slug)) {
+            throw new ApiHttpError(409, "slug already exists");
+          }
+        }
         const { sourceLocale, sourceHash, translations } =
           prepareAuthorTranslations({
             title: input.title,
@@ -687,17 +694,25 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
             body: input.body,
             now,
           });
+        const nextSlug = resolvePostSlug({
+          currentSlug: current.slug,
+          requestedSlug: input.slug,
+          status: input.status,
+          title: input.title,
+        });
+        if (nextSlug !== current.slug) {
+          const existing = await store.listAdminPosts();
+          if (existing.some((p) => p.id !== id && p.slug === nextSlug)) {
+            throw new ApiHttpError(409, "slug already exists");
+          }
+        }
         const updated = await store.updatePost(id, {
           title: input.title,
           body: input.body,
           summary: effectiveSummary,
           status: input.status,
           tags: input.tags,
-          slug: resolvePostSlug({
-            currentSlug: current.slug,
-            status: input.status,
-            title: input.title,
-          }),
+          slug: nextSlug,
           sourceLocale,
           translations,
           draft: null,

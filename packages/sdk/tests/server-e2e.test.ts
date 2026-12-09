@@ -7,7 +7,9 @@ import {
 import {
   ApiHttpError,
   createBlogServer,
+  normalizePostSlugInput,
   renderMarkdownWithCitations,
+  resolvePostSlug,
 } from "../src/server/index.js";
 import {
   createStoreOnlyUploadAdapter,
@@ -469,5 +471,166 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
       code: "FEATURE_DISABLED",
       feature: "links",
     });
+  });
+
+  it("validates and resolves client-requested shared slugs across servers", async () => {
+    expect(normalizePostSlugInput(undefined)).toBeUndefined();
+    expect(normalizePostSlugInput("  My-Shared-Slug-123  ")).toBe(
+      "my-shared-slug-123",
+    );
+    expect(() => normalizePostSlugInput("bad slug!")).toThrow(/invalid post slug/);
+    expect(() => normalizePostSlugInput(123)).toThrow(/invalid post slug/);
+
+    expect(
+      resolvePostSlug({
+        requestedSlug: "shared-post-abcdef01",
+        status: "draft",
+        title: "Title",
+      }),
+    ).toBe("shared-post-abcdef01");
+    const upgraded = resolvePostSlug({
+      requestedSlug: "draft-12345678-1234-4234-8234-123456789abc",
+      status: "published",
+      title: "Upgraded Title",
+      uuid: "12345678-1234-4234-8234-123456789abc",
+    });
+    expect(upgraded).toBe("upgraded-title-12345678");
+
+    const storeA = new MemoryBlogStore();
+    const storeB = new MemoryBlogStore();
+    const serverA = createBlogServer({ store: storeA, auth: { apiToken: "tokA" } });
+    const serverB = createBlogServer({ store: storeB, auth: { apiToken: "tokB" } });
+
+    // Server A creates a hidden post with a client-supplied shared slug
+    const createARes = await serverA.handle(
+      new Request("https://site-a.example/api/admin/posts", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer tokA",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Taste in AI",
+          body: "Shared body content",
+          status: "hidden",
+          slug: "taste-in-ai-aabbccdd",
+        }),
+      }),
+    );
+    expect(createARes.status).toBe(200);
+    const postA = (await createARes.json()) as { id: string; slug: string };
+    expect(postA.slug).toBe("taste-in-ai-aabbccdd");
+
+    // Server B creates a draft with the same slug -> matches Server A's slug immediately
+    const createBRes = await serverB.handle(
+      new Request("https://site-b.example/api/admin/posts", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer tokB",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Taste in AI",
+          body: "Shared body content",
+          status: "draft",
+          slug: postA.slug,
+        }),
+      }),
+    );
+    expect(createBRes.status).toBe(200);
+    const postB = (await createBRes.json()) as { id: string; slug: string };
+    expect(postB.slug).toBe("taste-in-ai-aabbccdd");
+
+    // Updating a draft-* post on Server B to match Server A's published slug upgrades Server B's slug
+    const draftB2Res = await serverB.handle(
+      new Request("https://site-b.example/api/admin/posts", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer tokB",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Another draft",
+          body: "Draft body",
+          status: "draft",
+        }),
+      }),
+    );
+    expect(draftB2Res.status).toBe(200);
+    const draftB2 = (await draftB2Res.json()) as { id: string; slug: string };
+    expect(draftB2.slug.startsWith("draft-")).toBe(true);
+
+    const alignB2Res = await serverB.handle(
+      new Request(`https://site-b.example/api/admin/posts/${draftB2.id}`, {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer tokB",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Another draft",
+          body: "Draft body",
+          status: "draft",
+          slug: "another-post-11223344",
+        }),
+      }),
+    );
+    expect(alignB2Res.status).toBe(200);
+    expect(((await alignB2Res.json()) as { slug: string }).slug).toBe(
+      "another-post-11223344",
+    );
+
+    // Invalid slug is rejected with 400
+    const badRes = await serverA.handle(
+      new Request("https://site-a.example/api/admin/posts", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer tokA",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Bad",
+          body: "Body",
+          status: "draft",
+          slug: "bad slug!",
+        }),
+      }),
+    );
+    expect(badRes.status).toBe(400);
+
+    // Duplicate slug on create or update is rejected with 409
+    const dupCreateRes = await serverA.handle(
+      new Request("https://site-a.example/api/admin/posts", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer tokA",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Dup Create",
+          body: "Body",
+          status: "draft",
+          slug: postA.slug,
+        }),
+      }),
+    );
+    expect(dupCreateRes.status).toBe(409);
+
+    const dupUpdateRes = await serverB.handle(
+      new Request(`https://site-b.example/api/admin/posts/${draftB2.id}`, {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer tokB",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Another draft",
+          body: "Draft body",
+          status: "draft",
+          slug: postB.slug,
+        }),
+      }),
+    );
+    expect(dupUpdateRes.status).toBe(409);
   });
 });

@@ -42,6 +42,17 @@ final class PostUrlTest extends TestCase
 
         self::assertSame($pubSlug, PostUrl::resolvePostSlug($pubSlug, 'published', 'Renamed Post'));
 
+        self::assertSame(
+            'shared-cross-site-abcd1234',
+            PostUrl::resolvePostSlug($draftSlug, 'draft', 'My Draft', '12345678-1234-4234-8234-123456789abc', 'Shared-Cross-Site-ABCD1234')
+        );
+        self::assertSame(
+            'first-post-12345678',
+            PostUrl::resolvePostSlug(null, 'published', 'First Post!', '12345678-1234-4234-8234-123456789abc', $draftSlug)
+        );
+        self::assertTrue(PostUrl::isValidSlug('shared-post-1'));
+        self::assertFalse(PostUrl::isValidSlug('invalid slug!'));
+
         $id = '6751a2b3c4d5e6f708090a0b';
         $publicSlug = PostUrl::publicSlug(['id' => $id, 'title' => 'Renamed Post', 'slug' => $pubSlug]);
         self::assertSame(PostUrl::encodePostId($id) . '-renamed-post', $publicSlug);

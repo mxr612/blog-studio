@@ -289,6 +289,14 @@ describe("payload builders & error mapping", () => {
         publishedAt: "bad",
       }),
     ).toThrow(/invalid publishedAt/);
+
+    const slugUpdated = buildUpdatePayload(existing, {
+      slug: "  Shared-Slug-123  ",
+    });
+    expect(slugUpdated.slug).toBe("shared-slug-123");
+    expect(() =>
+      buildUpdatePayload(existing, { slug: "bad slug!" }),
+    ).toThrow(/invalid slug/);
   });
 
   it("merges staged draft payloads incrementally without losing previous draft edits", () => {
@@ -575,6 +583,30 @@ describe("HTTP client", () => {
       tags: [],
       publishedAt: null,
     });
+    expect(
+      buildCreatePayload({
+        title: "Shared",
+        body: "Body",
+        status: "draft",
+        slug: "  Taste-In-AI-1234abcd ",
+      }),
+    ).toEqual({
+      title: "Shared",
+      summary: "",
+      body: "Body",
+      status: "draft",
+      tags: [],
+      slug: "taste-in-ai-1234abcd",
+      publishedAt: null,
+    });
+    expect(() =>
+      buildCreatePayload({
+        title: "Shared",
+        body: "Body",
+        status: "draft",
+        slug: "not valid!",
+      }),
+    ).toThrow(/invalid slug/);
 
     expect(() =>
       buildCreatePayload({ title: "", body: "b", status: "published" }),

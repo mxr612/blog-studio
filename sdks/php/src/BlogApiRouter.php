@@ -468,13 +468,22 @@ final class BlogApiRouter
         );
         $author = BlogHelper::prepareAuthorTranslations(null, $input['title'], $input['summary'], $input['body'], $nowIso);
 
+        $slug = PostUrl::resolvePostSlug(null, $input['status'], $input['title'], null, $input['slug']);
+        if ($input['slug'] !== null) {
+            foreach ($this->store->listAdminPosts() as $existing) {
+                if (($existing['slug'] ?? '') === $slug) {
+                    throw new ApiHttpException(409, 'slug already exists');
+                }
+            }
+        }
+
         $created = $this->store->createPost([
             'title' => $input['title'],
             'body' => $input['body'],
             'summary' => $input['summary'],
             'status' => $input['status'],
             'tags' => $input['tags'],
-            'slug' => PostUrl::resolvePostSlug(null, $input['status'], $input['title']),
+            'slug' => $slug,
             'sourceLocale' => $author['sourceLocale'],
             'translations' => $author['translations'],
             'publishedAt' => $resolvedPub,
@@ -545,13 +554,22 @@ final class BlogApiRouter
             $nowIso
         );
 
+        $nextSlug = PostUrl::resolvePostSlug((string) $current['slug'], $input['status'], $input['title'], null, $input['slug']);
+        if ($nextSlug !== (string) $current['slug']) {
+            foreach ($this->store->listAdminPosts() as $existing) {
+                if (($existing['id'] ?? '') !== $id && ($existing['slug'] ?? '') === $nextSlug) {
+                    throw new ApiHttpException(409, 'slug already exists');
+                }
+            }
+        }
+
         $updated = $this->store->updatePost($id, [
             'title' => $input['title'],
             'body' => $input['body'],
             'summary' => $effectiveSummary,
             'status' => $input['status'],
             'tags' => $input['tags'],
-            'slug' => PostUrl::resolvePostSlug((string) $current['slug'], $input['status'], $input['title']),
+            'slug' => $nextSlug,
             'sourceLocale' => $author['sourceLocale'],
             'translations' => $author['translations'],
             'publishedAt' => $nextPubIso,
@@ -1182,7 +1200,8 @@ final class BlogApiRouter
      *   summary:string,
      *   status:string,
      *   tags:list<string>,
-     *   publishedAt:?\DateTimeImmutable
+     *   publishedAt:?\DateTimeImmutable,
+     *   slug:?string
      * }
      */
     private static function validatePostInput(array $body): array
@@ -1192,6 +1211,19 @@ final class BlogApiRouter
         $status = $body['status'] ?? null;
         if (!is_string($status) || !in_array($status, BlogHelper::POST_STATUSES, true)) {
             throw new ApiHttpException(400, 'invalid post status');
+        }
+        $slug = null;
+        if (array_key_exists('slug', $body) && $body['slug'] !== null && $body['slug'] !== '') {
+            if (!is_string($body['slug'])) {
+                throw new ApiHttpException(400, 'invalid post slug');
+            }
+            $trimmedSlug = strtolower(trim($body['slug']));
+            if ($trimmedSlug !== '') {
+                if (!PostUrl::isValidSlug($trimmedSlug)) {
+                    throw new ApiHttpException(400, 'invalid post slug');
+                }
+                $slug = $trimmedSlug;
+            }
         }
         $content = self::foldLegacyCitationFields($body, $rawContent);
         if (BlogHelper::isLivePostStatus($status) && ($title === '' || trim(CitationFrontmatter::strip($content)) === '')) {
@@ -1216,6 +1248,7 @@ final class BlogApiRouter
             'status' => $status,
             'tags' => $tags,
             'publishedAt' => $publishedAt,
+            'slug' => $slug,
         ];
     }
 
