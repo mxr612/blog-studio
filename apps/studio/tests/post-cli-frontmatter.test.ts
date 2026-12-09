@@ -316,6 +316,101 @@ describe("YAML frontmatter codec", () => {
       extractPostFromMarkdown("---\ncitationStyle: bogus\n---\nBody"),
     ).toThrow(/Invalid frontmatter citationStyle/);
   });
+
+  it("unpacks legacy double citation frontmatter while leaving non-citation blocks untouched", () => {
+    const innerBib = "@book{coolican_2017,\n  title={Research Methods},\n  year={2017}\n}";
+    const doubleFrontmatterDoc = [
+      "---",
+      "id: 6aa49ddb18d105bdc3715d9d",
+      'slug: "89"',
+      "title: 变量：定义与测量",
+      "status: draft",
+      "---",
+      "",
+      "---",
+      "citationStyle: apa",
+      "bibliography: |-",
+      "  @book{coolican_2017,",
+      "    title={Research Methods},",
+      "    year={2017}",
+      "  }",
+      "---",
+      "",
+      "See [@coolican_2017].",
+    ].join("\n");
+
+    const unpacked = extractPostFromMarkdown(doubleFrontmatterDoc);
+    expect(unpacked.id).toBe("6aa49ddb18d105bdc3715d9d");
+    expect(unpacked.citationStyle).toBe("apa");
+    expect(unpacked.bibliography).toBe(innerBib);
+    expect(unpacked.body).toBe("See [@coolican_2017].");
+
+    const outerBib = "@article{override_2025,\n  title={Outer},\n  year={2025}\n}";
+    const outerWinsDoc = [
+      "---",
+      "title: Override",
+      "citationStyle: ieee",
+      "bibliography: |-",
+      "  @article{override_2025,",
+      "    title={Outer},",
+      "    year={2025}",
+      "  }",
+      "---",
+      "",
+      "---",
+      "citationStyle: apa",
+      "bibliography: |-",
+      "  @book{coolican_2017,",
+      "    title={Research Methods},",
+      "    year={2017}",
+      "  }",
+      "---",
+      "",
+      "Body text.",
+    ].join("\n");
+
+    const outerWins = extractPostFromMarkdown(outerWinsDoc);
+    expect(outerWins.citationStyle).toBe("ieee");
+    expect(outerWins.bibliography).toBe(outerBib);
+    expect(outerWins.body).toBe("Body text.");
+
+    const wordpressMetaDoc = [
+      "---",
+      "title: Legacy WP Post",
+      "status: published",
+      "---",
+      "",
+      "---",
+      "ID: 132",
+      "post_title: Demo",
+      "---",
+      "",
+      "Body after metadata.",
+    ].join("\n");
+
+    const wpParsed = extractPostFromMarkdown(wordpressMetaDoc);
+    expect(wpParsed.citationStyle).toBeUndefined();
+    expect(wpParsed.bibliography).toBeUndefined();
+    expect(wpParsed.body).toBe(
+      "---\nID: 132\npost_title: Demo\n---\n\nBody after metadata.",
+    );
+
+    const horizontalRuleDoc = [
+      "---",
+      "title: Horizontal Rule",
+      "status: draft",
+      "---",
+      "",
+      "---",
+      "",
+      "Paragraph below rule.",
+    ].join("\n");
+
+    const hrParsed = extractPostFromMarkdown(horizontalRuleDoc);
+    expect(hrParsed.citationStyle).toBeUndefined();
+    expect(hrParsed.bibliography).toBeUndefined();
+    expect(hrParsed.body).toBe("---\n\nParagraph below rule.");
+  });
 });
 
 describe("Local image scanner and rewriter", () => {

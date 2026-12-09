@@ -25,6 +25,7 @@ const VALID_REASONS = new Set([
   "edit",
   "before-external",
   "before-bridge",
+  "before-agent",
   "before-restore",
   "before-discard",
   "before-remote",

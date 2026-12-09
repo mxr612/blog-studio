@@ -3753,6 +3753,12 @@ export async function runCli(argv, io = {}) {
           patch.hasPublishedAt = true;
           patch.publishedAt = extracted.publishedAt ?? null;
         }
+        if (extracted.bibliography !== undefined) {
+          patch.bibliography = extracted.bibliography;
+        }
+        if (extracted.citationStyle !== undefined) {
+          patch.citationStyle = extracted.citationStyle;
+        }
         patch.body = extracted.body;
         sourceDir = path.dirname(mdPath);
       }

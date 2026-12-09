@@ -832,6 +832,16 @@ export function extractPostFromMarkdown(markdown) {
         : attributes.bibliography.replace(/\r\n?/g, "\n");
   }
 
+  const innerCitations = extractCitationFrontmatter(body);
+  const cleanBody =
+    innerCitations.frontmatter !== null ? innerCitations.body : body;
+  if (bibliography === undefined && innerCitations.bibliography !== null) {
+    bibliography = innerCitations.bibliography;
+  }
+  if (citationStyle === undefined && innerCitations.citationStyle !== null) {
+    citationStyle = innerCitations.citationStyle;
+  }
+
   return {
     hasFrontmatter: true,
     id: strOrUndef("id"),
@@ -845,7 +855,7 @@ export function extractPostFromMarkdown(markdown) {
     hasPublishedAt,
     citationStyle,
     bibliography,
-    body,
+    body: cleanBody,
   };
 }
 
