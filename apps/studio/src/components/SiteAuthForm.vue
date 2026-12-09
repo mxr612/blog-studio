@@ -223,7 +223,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  authenticated: [config: StudioConfigView, postCount: number | null];
+  authenticated: [config: StudioConfigView, postCount: number | null, siteUrl?: string];
   cancel: [];
 }>();
 
@@ -374,7 +374,7 @@ async function submitLogin() {
           });
     password.value = "";
     token.value = "";
-    emit("authenticated", res.config, res.postCount);
+    emit("authenticated", res.config, res.postCount, res.siteUrl);
   } catch (err) {
     errorMsg.value = mapAuthError(err);
   } finally {

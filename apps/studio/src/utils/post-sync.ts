@@ -100,7 +100,11 @@ export function shouldSyncActiveDocOnFlush(params: {
   isBlankNewDraft?: boolean;
   activeItemSyncState?: SyncState | null;
   activeItemHasPendingLocalImages?: boolean;
+  hasRemoteBinding?: boolean;
 }): boolean {
+  if (params.hasRemoteBinding === false) {
+    return false;
+  }
   if (!params.hasActiveDoc || !canAutoSyncPostStatus(params.status, params.id)) {
     return false;
   }
@@ -136,16 +140,21 @@ export function shouldSyncActiveDocOnFlush(params: {
 export function hasPendingDraftItems(params: {
   hasActiveDoc: boolean;
   activeBody: string;
+  activeHasRemoteBinding?: boolean;
   posts: Array<{
     status: PostStatus;
     syncState: SyncState;
     hasPendingLocalImages?: boolean;
+    hasRemoteBinding?: boolean;
   }>;
 }): boolean {
   return (
-    (params.hasActiveDoc && hasStagedLocalImagesInMarkdown(params.activeBody)) ||
+    (params.hasActiveDoc &&
+      params.activeHasRemoteBinding !== false &&
+      hasStagedLocalImagesInMarkdown(params.activeBody)) ||
     params.posts.some(
       (item) =>
+        item.hasRemoteBinding !== false &&
         (item.status === "draft" || isLivePostStatus(item.status)) &&
         (item.syncState === "local-only" ||
           item.syncState === "modified" ||
@@ -196,4 +205,236 @@ export function resolveZoteroSyncDecision(params: {
     return { applyInMemory: false, markDirty: false };
   }
   return { applyInMemory: true, markDirty: false };
+}
+
+export type SiteChipTone = "draft" | "pending" | "published" | "hidden";
+
+export interface SiteChipVisualState {
+  tone: SiteChipTone;
+  dashed: boolean;
+}
+
+/**
+ * Derive border style (dashed = draft / has draft, solid = no draft) and
+ * semantic tone (gray = draft/unpublished, yellow = pending sync, green = published, purple = hidden)
+ * for a per-site badge or chip.
+ */
+export function resolveSiteChipVisualState(params: {
+  bound?: boolean;
+  localOnly?: boolean;
+  status?: PostStatus | string;
+  hasDraft?: boolean;
+  syncState?: SyncState;
+  pendingSync?: boolean;
+}): SiteChipVisualState {
+  if (params.localOnly) {
+    return { tone: "draft", dashed: true };
+  }
+  if (params.bound === false) {
+    return { tone: "pending", dashed: true };
+  }
+  const isPending = Boolean(
+    params.pendingSync ||
+      params.syncState === "modified" ||
+      params.syncState === "local-only",
+  );
+  if (isPending) {
+    return { tone: "pending", dashed: true };
+  }
+  if (params.status === "published") {
+    return { tone: "published", dashed: Boolean(params.hasDraft) };
+  }
+  if (params.status === "hidden") {
+    return { tone: "hidden", dashed: Boolean(params.hasDraft) };
+  }
+  return { tone: "draft", dashed: true };
+}
+
+/**
+ * Determine whether an aggregated (possibly multi-site) post belongs under a
+ * status filter pill, checking per-site bindings and pending/staged drafts.
+ */
+export function itemMatchesStatusFilter(
+  item: {
+    status: PostStatus | string;
+    hasDraft?: boolean;
+    targetSites?: string[];
+    siteBindings?: Array<{
+      siteUrl: string;
+      status: PostStatus | string;
+      hasDraft?: boolean;
+      syncState?: SyncState;
+    }>;
+  },
+  filter: PostStatus | null,
+): boolean {
+  if (filter === null) return true;
+  if (item.status === filter) return true;
+  const bindings = item.siteBindings ?? [];
+  if (bindings.some((b) => b.status === filter)) {
+    return true;
+  }
+  if (filter === "draft") {
+    if (item.hasDraft) return true;
+    const boundSet = new Set(bindings.map((b) => b.siteUrl));
+    if ((item.targetSites ?? []).some((url) => !boundSet.has(url))) {
+      return true;
+    }
+    if (
+      bindings.some(
+        (b) =>
+          Boolean(b.hasDraft) ||
+          (isLivePostStatus(b.status) && b.syncState === "modified"),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface PostContextMenuSiteSection {
+  siteUrl: string;
+  siteName: string;
+  bound: boolean;
+  postId: string | null;
+  status: PostStatus | string;
+  publishedAt: string | null;
+  publicPath: string;
+  hasDraft: boolean;
+  syncState: SyncState;
+  chipState: SiteChipVisualState;
+  statusText: string;
+  canView: boolean;
+  canPublish: boolean;
+  canUpdate: boolean;
+  canDiscardDraft: boolean;
+  canRevertToDraft: boolean;
+  canRemoveFromSite: boolean;
+  canCancelTarget: boolean;
+}
+
+/**
+ * Build per-site context menu sections grouped by `(post, site)` status and sync state.
+ */
+export function buildPostContextMenuSections(params: {
+  item: {
+    id?: string;
+    siteUrl?: string | null;
+    status: PostStatus | string;
+    publishedAt?: string | null;
+    publicPath?: string;
+    hasDraft?: boolean;
+    syncState?: SyncState;
+    targetSites?: string[];
+    siteBindings?: Array<{
+      siteUrl: string;
+      postId: string;
+      status: PostStatus | string;
+      publishedAt?: string | null;
+      publicPath?: string;
+      hasDraft?: boolean;
+      syncState?: SyncState;
+    }>;
+  };
+  resolveSiteName: (siteUrl: string) => string;
+  isScheduled: (status: PostStatus | string, publishedAt?: string | null) => boolean;
+  isActiveDirty?: boolean;
+  busySiteUrls?: Record<string, string>;
+}): PostContextMenuSiteSection[] {
+  const { item } = params;
+  const rawBindings = item.siteBindings ?? [];
+  const bindings =
+    rawBindings.length > 0
+      ? rawBindings
+      : item.id && item.siteUrl
+        ? [
+            {
+              siteUrl: item.siteUrl,
+              postId: item.id,
+              status: item.status,
+              publishedAt: item.publishedAt ?? null,
+              publicPath: item.publicPath ?? "",
+              hasDraft: Boolean(item.hasDraft),
+              syncState: item.syncState ?? ("synced" as SyncState),
+            },
+          ]
+        : [];
+
+  const sections: PostContextMenuSiteSection[] = [];
+  const boundSet = new Set<string>();
+
+  for (const b of bindings) {
+    boundSet.add(b.siteUrl);
+    const hasDraft = Boolean(b.hasDraft);
+    const syncState = b.syncState ?? "synced";
+    const chipState = resolveSiteChipVisualState({
+      bound: true,
+      status: b.status,
+      hasDraft,
+      syncState,
+      pendingSync: Boolean(
+        params.isActiveDirty || params.busySiteUrls?.[b.siteUrl],
+      ),
+    });
+    const live = isLivePostStatus(b.status);
+    const scheduled = live && params.isScheduled(b.status, b.publishedAt);
+    let statusText = "草稿";
+    if (chipState.tone === "pending") {
+      statusText = "待同步";
+    } else if (b.status === "published") {
+      const base = scheduled ? "定时发布" : "已发布";
+      statusText = hasDraft ? `${base} · 草稿` : base;
+    } else if (b.status === "hidden") {
+      statusText = hasDraft ? "已隐藏 · 草稿" : "已隐藏";
+    }
+    const publicPath = b.publicPath ?? "";
+    sections.push({
+      siteUrl: b.siteUrl,
+      siteName: params.resolveSiteName(b.siteUrl),
+      bound: true,
+      postId: b.postId,
+      status: b.status,
+      publishedAt: b.publishedAt ?? null,
+      publicPath,
+      hasDraft,
+      syncState,
+      chipState,
+      statusText,
+      canView: live && Boolean(publicPath) && !scheduled,
+      canPublish: !live,
+      canUpdate: live,
+      canDiscardDraft: live && hasDraft,
+      canRevertToDraft: live,
+      canRemoveFromSite: true,
+      canCancelTarget: false,
+    });
+  }
+
+  for (const url of item.targetSites ?? []) {
+    if (boundSet.has(url)) continue;
+    sections.push({
+      siteUrl: url,
+      siteName: params.resolveSiteName(url),
+      bound: false,
+      postId: null,
+      status: "draft",
+      publishedAt: null,
+      publicPath: "",
+      hasDraft: false,
+      syncState: "modified",
+      chipState: resolveSiteChipVisualState({ bound: false }),
+      statusText:
+        params.busySiteUrls?.[url] === "binding" ? "同步中..." : "待同步",
+      canView: false,
+      canPublish: false,
+      canUpdate: false,
+      canDiscardDraft: false,
+      canRevertToDraft: false,
+      canRemoveFromSite: false,
+      canCancelTarget: true,
+    });
+  }
+
+  return sections;
 }

@@ -3,13 +3,6 @@
     正在加载 Blog Studio...
   </div>
 
-  <LoginScreen
-    v-else-if="!isAuthenticated"
-    :config="config"
-    @logged-in="onConfigUpdated"
-    @toast="showToast"
-  />
-
   <div v-else class="studio-shell">
     <nav class="app-rail" aria-label="Blog Studio Navigation">
       <div class="rail-drag-top" aria-hidden="true" />
@@ -32,45 +25,39 @@
         v-model:pinned="menuPinned"
         :config="config"
         :theme="themePreference"
+        :agent-settings="agentSettings"
         @updated="onConfigUpdated"
         @set-theme="applyTheme"
         @add-site="openAddSiteModal"
+        @open-agent-settings="agentSettingsModalOpen = true"
         @toast="showToast"
       />
     </nav>
 
     <main class="studio-main">
-      <div
-        v-if="visibleNavItems.length === 0"
-        class="empty-state"
-        style="height: 100%"
-      >
-        <div style="text-align: center; max-width: 340px">
-          <div style="font-size: 15px; font-weight: 600; margin-bottom: 6px">
-            当前站点未启用管理模块
-          </div>
-          <div class="muted" style="font-size: 13px; line-height: 1.6">
-            当前站点服务端未启用文章、评论或友链管理模块，请在服务端配置中开启对应功能。
-          </div>
-        </div>
-      </div>
       <PostsWorkspace
-        v-if="enabledFeatures.posts"
         v-show="tab === 'posts'"
         :config="config"
+        :recently-added-site-url="recentlyAddedSiteUrl"
+        :recently-added-site-seq="recentlyAddedSiteSeq"
+        :agent-configured="Boolean(agentSettings?.configured)"
+        :agent-edit-permission="agentSettings?.editPermission ?? 'propose'"
+        @add-site="openAddSiteModal"
+        @open-agent-settings="agentSettingsModalOpen = true"
+        @update-agent-permission="onUpdateAgentPermission"
         @toast="showToast"
       />
       <KeepAlive>
         <CommentsView
-          v-if="enabledFeatures.comments && tab === 'comments'"
-          :site-key="siteKey"
+          v-if="commentSites.length > 0 && tab === 'comments'"
+          :sites="commentSites"
           @toast="showToast"
         />
       </KeepAlive>
       <KeepAlive>
         <LinksView
-          v-if="enabledFeatures.links && tab === 'links'"
-          :site-key="siteKey"
+          v-if="linkSites.length > 0 && tab === 'links'"
+          :sites="linkSites"
           @toast="showToast"
         />
       </KeepAlive>
@@ -85,6 +72,12 @@
       @close="addSiteModalOpen = false"
       @authenticated="onSiteAuthenticated"
     />
+
+    <AgentSettingsModal
+      :open="agentSettingsModalOpen"
+      @close="agentSettingsModalOpen = false"
+      @saved="onAgentSettingsSaved"
+    />
   </div>
 
   <div v-if="toast" class="toast" :class="{ error: toast.kind === 'error' }">
@@ -96,13 +89,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { siteDisplayName } from "@mxr612/blog-cli/site-utils";
 import AddSiteModal from "./components/AddSiteModal.vue";
+import AgentSettingsModal from "./components/AgentSettingsModal.vue";
 import CommentsView from "./components/CommentsView.vue";
 import LinksView from "./components/LinksView.vue";
-import LoginScreen from "./components/LoginScreen.vue";
 import PostsWorkspace from "./components/PostsWorkspace.vue";
 import RailAccountMenu from "./components/RailAccountMenu.vue";
 import type {
-  SiteFeatures,
+  AgentEditPermission,
+  AgentSettingsView,
   StudioConfigView,
   ThemePreference,
 } from "./types/studio";
@@ -115,16 +109,14 @@ const navItems: { id: TabId; icon: string; label: string }[] = [
   { id: "links", icon: "🔗", label: "友链" },
 ];
 
-const DEFAULT_FEATURES: SiteFeatures = {
-  posts: true,
-  comments: true,
-  links: true,
-};
-
 const tab = ref<TabId>("posts");
 const config = ref<StudioConfigView | null>(null);
 const menuPinned = ref(false);
 const addSiteModalOpen = ref(false);
+const agentSettingsModalOpen = ref(false);
+const agentSettings = ref<AgentSettingsView | null>(null);
+const recentlyAddedSiteUrl = ref<string | null>(null);
+const recentlyAddedSiteSeq = ref(0);
 const addSiteInitial = ref<{
   url?: string;
   alias?: string;
@@ -137,24 +129,29 @@ let unsubMenu: (() => void) | null = null;
 let unsubConfig: (() => void) | null = null;
 let unsubTheme: (() => void) | null = null;
 
-const isAuthenticated = computed(() =>
-  Boolean(config.value && config.value.authType !== "none"),
+const connectedSites = computed(() =>
+  (config.value?.sites ?? []).filter((site) => site.authType !== "none"),
 );
-const enabledFeatures = computed(
-  () => config.value?.features ?? DEFAULT_FEATURES,
+const commentSites = computed(() =>
+  connectedSites.value.filter((site) => site.features?.comments),
+);
+const linkSites = computed(() =>
+  connectedSites.value.filter((site) => site.features?.links),
 );
 const visibleNavItems = computed(() =>
-  navItems.filter((item) => enabledFeatures.value[item.id]),
-);
-const siteKey = computed(() =>
-  config.value ? `${config.value.baseUrl}\0${config.value.username ?? ""}` : "",
+  navItems.filter((item) => {
+    if (item.id === "posts") return true;
+    if (item.id === "comments") return commentSites.value.length > 0;
+    if (item.id === "links") return linkSites.value.length > 0;
+    return false;
+  }),
 );
 
 watch(
   visibleNavItems,
   (items) => {
-    if (items.length > 0 && !items.some((item) => item.id === tab.value)) {
-      tab.value = items[0]!.id;
+    if (!items.some((item) => item.id === tab.value)) {
+      tab.value = "posts";
     }
   },
   { immediate: true },
@@ -216,11 +213,6 @@ watch(
 
 function onConfigUpdated(next: StudioConfigView) {
   config.value = next;
-  if (next.authType === "none") {
-    tab.value = "posts";
-    menuPinned.value = false;
-    addSiteModalOpen.value = false;
-  }
 }
 
 function openAddSiteModal(initial?: {
@@ -239,13 +231,45 @@ function openAddSiteModal(initial?: {
   addSiteModalOpen.value = true;
 }
 
-function onSiteAuthenticated(next: StudioConfigView, postCount: number | null) {
+function onSiteAuthenticated(
+  next: StudioConfigView,
+  postCount: number | null,
+  siteUrl?: string,
+) {
   addSiteModalOpen.value = false;
   onConfigUpdated(next);
+  const addedUrl = siteUrl || next.baseUrl || null;
+  if (addedUrl) {
+    recentlyAddedSiteUrl.value = addedUrl;
+    recentlyAddedSiteSeq.value += 1;
+  }
+  const matchedSite = addedUrl
+    ? next.sites.find((site) => site.url === addedUrl)
+    : null;
+  const label = addedUrl
+    ? siteDisplayName(addedUrl, matchedSite?.alias ?? next.siteAlias)
+    : siteDisplayName(next.baseUrl, next.siteAlias);
   const countSuffix = typeof postCount === "number" ? `（${postCount} 篇）` : "";
+  showToast(`已连接 ${label}${countSuffix}`);
+}
+
+function onAgentSettingsSaved(next: AgentSettingsView) {
+  agentSettings.value = next;
+  const prefix = next.source === "pi" ? "Pi · " : "";
   showToast(
-    `已连接 ${siteDisplayName(next.baseUrl, next.siteAlias)}${countSuffix}`,
+    `已保存写作助手设置（${prefix}${next.activeProviderLabel} · ${next.activeModelLabel}）`,
   );
+}
+
+async function onUpdateAgentPermission(permission: AgentEditPermission) {
+  if (typeof window.studio?.saveAgentSettings !== "function") return;
+  try {
+    agentSettings.value = await window.studio.saveAgentSettings({
+      editPermission: permission,
+    });
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : String(err), "error");
+  }
 }
 
 function showToast(message: string, kind: "info" | "error" = "info") {
@@ -298,13 +322,34 @@ onMounted(async () => {
   try {
     onConfigUpdated(await window.studio.getConfig());
   } catch (err) {
+    onConfigUpdated({
+      baseUrl: "",
+      siteAlias: null,
+      authSource: "none",
+      authType: "none",
+      username: null,
+      configPath: "",
+      features: { posts: true, comments: false, links: false },
+      detectedFeatures: null,
+      sites: [],
+      bridge: { running: false, bridgeFilePath: "" },
+    });
     showToast(err instanceof Error ? err.message : String(err), "error");
   }
 
+  if (typeof window.studio?.getAgentSettings === "function") {
+    try {
+      agentSettings.value = await window.studio.getAgentSettings();
+    } catch {
+      // Non-fatal if agent settings not initialized yet
+    }
+  }
+
   unsubMenu = window.studio.onMenuCommand((cmd) => {
-    if (cmd === "open-settings" && isAuthenticated.value) {
+    if (!config.value) return;
+    if (cmd === "open-settings") {
       menuPinned.value = true;
-    } else if (cmd === "add-site" && isAuthenticated.value) {
+    } else if (cmd === "add-site") {
       openAddSiteModal();
     }
   });

@@ -45,15 +45,23 @@ contextBridge.exposeInMainWorld("studio", {
   installSkill: (options) => ipcRenderer.invoke("install:skill", options),
 
   // Posts & Local Workspace
-  listPosts: () => ipcRenderer.invoke("posts:list"),
-  getPost: (id) => ipcRenderer.invoke("posts:get", id),
+  listPosts: (options) => ipcRenderer.invoke("posts:list", options),
+  getPost: (payload) => ipcRenderer.invoke("posts:get", payload),
+  publishMulti: (payload) => ipcRenderer.invoke("posts:publishMulti", payload),
+  setPostTargets: (payload) => ipcRenderer.invoke("posts:setTargets", payload),
+  bindPostSite: (payload) => ipcRenderer.invoke("posts:bindSite", payload),
+  unbindPostSite: (payload) => ipcRenderer.invoke("posts:unbindSite", payload),
+  saveDraftMulti: (payload) => ipcRenderer.invoke("posts:saveDraftMulti", payload),
+  discardDraftMulti: (payload) =>
+    ipcRenderer.invoke("posts:discardDraftMulti", payload),
+  archiveMulti: (payload) => ipcRenderer.invoke("posts:archiveMulti", payload),
   saveRemotePost: (payload) => ipcRenderer.invoke("posts:saveRemote", payload),
   savePostDraft: (payload) => ipcRenderer.invoke("posts:saveDraft", payload),
   discardPostDraft: (payload) =>
     ipcRenderer.invoke("posts:discardDraft", payload),
   archivePost: (payload) => ipcRenderer.invoke("posts:archive", payload),
-  translatePost: (id) => ipcRenderer.invoke("posts:translate", id),
-  summarizePost: (id) => ipcRenderer.invoke("posts:summarize", id),
+  translatePost: (payload) => ipcRenderer.invoke("posts:translate", payload),
+  summarizePost: (payload) => ipcRenderer.invoke("posts:summarize", payload),
   readLocalFile: (filePath) => ipcRenderer.invoke("posts:readLocal", filePath),
   saveLocalFile: (payload) => ipcRenderer.invoke("posts:saveLocal", payload),
   deleteLocalFile: (filePath) =>
@@ -67,9 +75,9 @@ contextBridge.exposeInMainWorld("studio", {
   listComments: (query) => ipcRenderer.invoke("comments:list", query),
   moderateComment: (id, payload) =>
     ipcRenderer.invoke("comments:moderate", { id, payload }),
-  listLinks: () => ipcRenderer.invoke("links:list"),
+  listLinks: (siteUrl) => ipcRenderer.invoke("links:list", siteUrl),
   saveLink: (payload) => ipcRenderer.invoke("links:save", payload),
-  deleteLink: (id) => ipcRenderer.invoke("links:delete", id),
+  deleteLink: (payload) => ipcRenderer.invoke("links:delete", payload),
 
   // Local-only edit history (never synced)
   listEditHistory: (payload) => ipcRenderer.invoke("history:list", payload),
@@ -95,6 +103,31 @@ contextBridge.exposeInMainWorld("studio", {
   clearBibPool: (payload) => ipcRenderer.invoke("bib:clearPool", payload),
   migrateBibPool: (payload) => ipcRenderer.invoke("bib:migratePool", payload),
 
+  // Built-in Pi Writing Agent
+  getAgentSettings: () => ipcRenderer.invoke("agent:getSettings"),
+  saveAgentSettings: (payload) => ipcRenderer.invoke("agent:saveSettings", payload),
+  testAgentSettings: (payload) => ipcRenderer.invoke("agent:testSettings", payload),
+  listAgentComments: (payload) => ipcRenderer.invoke("agent:listComments", payload),
+  getAgentComment: (payload) => ipcRenderer.invoke("agent:getComment", payload),
+  createAgentComment: (payload) =>
+    ipcRenderer.invoke("agent:createComment", payload),
+  replyAgentComment: (payload) => ipcRenderer.invoke("agent:replyComment", payload),
+  steerAgentComment: (payload) => ipcRenderer.invoke("agent:steerComment", payload),
+  abortAgentTurn: (payload) => ipcRenderer.invoke("agent:abortTurn", payload),
+  resolveAgentComment: (payload) =>
+    ipcRenderer.invoke("agent:resolveComment", payload),
+  updateAgentCommentPermission: (payload) =>
+    ipcRenderer.invoke("agent:updateCommentPermission", payload),
+  deleteAgentComment: (payload) =>
+    ipcRenderer.invoke("agent:deleteComment", payload),
+  updateAgentProposalStatus: (payload) =>
+    ipcRenderer.invoke("agent:updateProposalStatus", payload),
+  updateAgentCommentAnchors: (payload) =>
+    ipcRenderer.invoke("agent:updateCommentAnchors", payload),
+  respondAgentEditApproval: (payload) =>
+    ipcRenderer.invoke("agent:respondEditApproval", payload),
+  migrateAgentDoc: (payload) => ipcRenderer.invoke("agent:migrateDoc", payload),
+
   // Push events from main process
   onConfigChanged: (cb) => subscribe("config:changed", cb),
   onThemeUpdated: (cb) => subscribe("theme:updated", cb),
@@ -102,6 +135,7 @@ contextBridge.exposeInMainWorld("studio", {
   onBridgeDraftPatch: (cb) => subscribe("bridge:draft-patch", cb),
   onBridgeRefresh: (cb) => subscribe("bridge:refresh", cb),
   onMenuCommand: (cb) => subscribe("menu:command", cb),
+  onAgentEvent: (cb) => subscribe("agent:event", cb),
   /** Run (and await) `cb` before the window closes, e.g. to flush saves. */
   onFlushBeforeClose: (cb) => {
     flushBeforeCloseHandlers.add(cb);

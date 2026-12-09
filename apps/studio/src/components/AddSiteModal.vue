@@ -34,7 +34,7 @@
             url-title=""
             submit-title=""
             show-cancel
-            @authenticated="(cfg, count) => emit('authenticated', cfg, count)"
+            @authenticated="(cfg, count, siteUrl) => emit('authenticated', cfg, count, siteUrl)"
             @cancel="emit('close')"
           />
         </div>
@@ -66,7 +66,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   close: [];
-  authenticated: [config: StudioConfigView, postCount: number | null];
+  authenticated: [config: StudioConfigView, postCount: number | null, siteUrl?: string];
 }>();
 
 function onKeyDown(event: KeyboardEvent) {

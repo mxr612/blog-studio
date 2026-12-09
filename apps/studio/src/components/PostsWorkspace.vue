@@ -103,26 +103,27 @@
         >
           <div class="post-item-title">{{ item.title || "无标题" }}</div>
           <div class="post-item-meta">
-            <span
-              class="badge"
-              :class="statusBadgeClass(item.status, item.publishedAt)"
-            >
-              {{ statusLabel(item.status, item.publishedAt) }}
-            </span>
-            <span v-if="item.hasDraft" class="badge badge-modified">
-              有草稿
-            </span>
-            <span
-              v-if="
-                isOffline &&
-                (item.syncState === 'modified' ||
-                  item.syncState === 'local-only')
-              "
-              class="badge badge-modified"
-            >
-              待同步
-            </span>
-            <span>{{ formatShortDate(postDisplayDate(item)) }}</span>
+            <div class="post-item-sites">
+              <span
+                v-for="chip in itemSiteBadges(item).chips"
+                :key="chip.key"
+                class="badge badge-site"
+                :class="[`site-tone-${chip.tone}`, { 'is-dashed': chip.dashed }]"
+                :title="chip.title"
+              >
+                {{ chip.label }}
+              </span>
+              <span
+                v-if="itemSiteBadges(item).overflow > 0"
+                class="badge badge-site"
+                :title="itemSiteBadges(item).overflowTitle"
+              >
+                +{{ itemSiteBadges(item).overflow }}
+              </span>
+            </div>
+            <span class="post-item-date">{{
+              formatShortDate(postDisplayDate(item))
+            }}</span>
           </div>
         </button>
       </template>
@@ -131,17 +132,36 @@
     <template #topbar-left>
       <button
         v-if="hasActiveDoc"
-        class="btn btn-quiet btn-sm"
+        class="btn btn-quiet topbar-icon-btn"
         :class="{ active: referencesOpen }"
         type="button"
+        aria-label="参考文献"
+        :title="bibEntryCount > 0 ? `参考文献 (${bibEntryCount})` : '参考文献'"
         @click="toggleReferencesPanel"
       >
-        参考文献<template v-if="bibEntryCount > 0">
-          ({{ bibEntryCount }})
-        </template>
+        <svg
+          class="topbar-icon-svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path
+            d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v18H4.5A2.5 2.5 0 0 1 2 18.5v-13Z"
+          />
+          <path
+            d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v18h7.5a2.5 2.5 0 0 0 2.5-2.5v-13Z"
+          />
+        </svg>
+        <span v-if="bibEntryCount > 0" class="topbar-icon-badge">{{
+          bibEntryCount > 99 ? "99+" : bibEntryCount
+        }}</span>
         <span
           v-if="zoteroBinding"
-          class="zotero-dot"
+          class="zotero-dot topbar-icon-dot"
           :class="{
             synced: zoteroStatus === 'synced',
             syncing: zoteroStatus === 'syncing',
@@ -151,210 +171,71 @@
       </button>
       <button
         v-if="hasActiveDoc"
-        class="btn btn-quiet btn-sm"
+        class="btn btn-quiet topbar-icon-btn"
         :class="{ active: historyOpen }"
         type="button"
+        aria-label="编辑历史"
         title="本地编辑历史（不会同步）"
         @click="toggleHistoryPanel"
       >
-        历史
+        <svg
+          class="topbar-icon-svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      </button>
+      <button
+        v-if="hasActiveDoc"
+        class="btn btn-quiet topbar-icon-btn"
+        :class="{ active: resolvedHistoryOpen }"
+        type="button"
+        aria-label="历史会话"
+        :title="
+          resolvedAgentThreadCount > 0
+            ? `历史会话 (${resolvedAgentThreadCount})`
+            : '历史会话'
+        "
+        @click="toggleResolvedHistoryPanel"
+      >
+        <svg
+          class="topbar-icon-svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+        <span v-if="resolvedAgentThreadCount > 0" class="topbar-icon-badge">{{
+          resolvedAgentThreadCount > 99 ? "99+" : resolvedAgentThreadCount
+        }}</span>
       </button>
     </template>
 
     <template #topbar-right>
       <template v-if="hasActiveDoc">
-        <span v-if="saveStateLabel" class="muted" style="font-size: 12px">
-          {{ saveStateLabel }}
-        </span>
         <button
-          v-if="
-            isLiveStatus(draft.status) && !isDraftScheduled && draft.publicPath
-          "
-          class="btn btn-quiet btn-sm"
+          class="btn btn-primary btn-sm"
           type="button"
-          title="在浏览器打开文章"
-          @click="openPublicPostUrl(draft.publicPath)"
+          :disabled="pushingRemote"
+          title="发布设置 (Cmd+Shift+S)"
+          @click="openPublishModal()"
         >
-          查看 ↗
+          {{ publishActionLabel }}
         </button>
-        <div
-          v-if="showPublishAction"
-          ref="publishMenuRef"
-          class="split-btn-wrap"
-        >
-          <div class="split-btn">
-            <button
-              class="btn btn-primary btn-sm split-btn-main"
-              type="button"
-              :disabled="pushingRemote"
-              title="发布 (Cmd+Shift+S)"
-              @click="handlePrimaryPublish"
-            >
-              {{ publishActionLabel }}
-            </button>
-            <button
-              class="btn btn-primary btn-sm split-btn-caret"
-              type="button"
-              :disabled="pushingRemote"
-              aria-label="更多发布选项"
-              aria-haspopup="menu"
-              :aria-expanded="publishMenuOpen"
-              @click="publishMenuOpen = !publishMenuOpen"
-            >
-              ▾
-            </button>
-          </div>
-          <div v-if="publishMenuOpen" class="dropdown-menu" role="menu">
-            <template v-if="draft.status === 'draft'">
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="publishImmediatelyFromMenu"
-              >
-                <span class="dropdown-item-title">立即发布</span>
-                <span class="dropdown-item-desc">
-                  立即公开文章，发布时间设为当前时间
-                </span>
-              </button>
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="hidePostAction(null)"
-              >
-                <span class="dropdown-item-title">隐藏发布</span>
-                <span class="dropdown-item-desc">
-                  生成可访问链接，但不在博客列表、RSS 与 Sitemap 中展示
-                </span>
-              </button>
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="openScheduleModal()"
-              >
-                <span class="dropdown-item-title">定时发布…</span>
-                <span class="dropdown-item-desc">
-                  指定发布时间，未来时间将自动定时公开
-                </span>
-              </button>
-            </template>
-            <template v-else-if="draft.status === 'hidden'">
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="updateHiddenFromMenu"
-              >
-                <span class="dropdown-item-title">
-                  {{ isDraftScheduled ? "立即生效" : "更新隐藏内容" }}
-                </span>
-                <span class="dropdown-item-desc">
-                  {{
-                    isDraftScheduled
-                      ? "立即使当前隐藏文章链接生效，仍不进入公开列表"
-                      : "保留隐藏状态并将当前草稿更新到链接页面"
-                  }}
-                </span>
-              </button>
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="makePublicFromHidden(null)"
-              >
-                <span class="dropdown-item-title">公开文章</span>
-                <span class="dropdown-item-desc">
-                  转为已发布状态并展示在公开博客列表中
-                </span>
-              </button>
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="openScheduleModal()"
-              >
-                <span class="dropdown-item-title">
-                  {{ isDraftScheduled ? "修改定时发布…" : "定时发布…" }}
-                </span>
-                <span class="dropdown-item-desc">
-                  指定发布时间，未来时间将自动定时公开
-                </span>
-              </button>
-            </template>
-            <template v-else>
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="publishImmediatelyFromMenu"
-              >
-                <span class="dropdown-item-title">
-                  {{ isDraftScheduled ? "立即发布" : "立即发布更新" }}
-                </span>
-                <span class="dropdown-item-desc">
-                  {{
-                    isDraftScheduled
-                      ? "立即公开文章，发布时间设为当前时间"
-                      : "将当前草稿修改发布到线上"
-                  }}
-                </span>
-              </button>
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="openScheduleModal()"
-              >
-                <span class="dropdown-item-title">
-                  {{ isDraftScheduled ? "修改定时发布…" : "定时发布…" }}
-                </span>
-                <span class="dropdown-item-desc">
-                  指定发布时间，未来时间将自动定时公开
-                </span>
-              </button>
-            </template>
-            <template v-if="isLiveStatus(draft.status) && draft.id">
-              <div class="dropdown-divider" role="separator" />
-              <button
-                v-if="draft.hasUnpublishedDraft"
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="discardPublishedDraft()"
-              >
-                <span class="dropdown-item-title">放弃草稿</span>
-                <span class="dropdown-item-desc">
-                  丢弃未发布的修改，恢复为当前线上版本
-                </span>
-              </button>
-              <button
-                v-if="draft.status === 'published'"
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="hidePostAction(null)"
-              >
-                <span class="dropdown-item-title">设为隐藏</span>
-                <span class="dropdown-item-desc">
-                  从列表与订阅隐藏，仍可通过原链接访问
-                </span>
-              </button>
-              <button
-                class="dropdown-item"
-                type="button"
-                role="menuitem"
-                @click="setPostStatusDraft(null)"
-              >
-                <span class="dropdown-item-title">转为草稿</span>
-                <span class="dropdown-item-desc">
-                  从公开页面下线并退回草稿箱
-                </span>
-              </button>
-            </template>
-          </div>
-        </div>
       </template>
     </template>
 
@@ -390,176 +271,364 @@
     </div>
 
     <template v-else>
-      <div class="document-scroll">
+      <div class="document-scroll" :class="{ 'with-agent-margin': showOpenAgentMargin }">
         <div
-          class="document-sheet"
-          :class="{ 'has-doc-references': hasDocReferences }"
+          ref="documentStageRef"
+          class="document-stage"
+          :class="{ 'has-agent-margin': showOpenAgentMargin }"
         >
-          <input
-            v-model="draft.title"
-            class="doc-title-input"
-            placeholder="输入文章标题..."
-            @input="markDirty()"
-          />
-          <div class="doc-meta">
-            <div class="doc-tags-row" aria-label="文章标签">
-              <span class="doc-word-count">{{ wordCount }} 字</span>
-              <span v-for="tag in draft.tags" :key="tag" class="doc-tag-chip">
-                <span># {{ tag }}</span>
-                <button
-                  class="doc-tag-remove"
-                  type="button"
-                  :aria-label="`移除标签 ${tag}`"
-                  @click="removeTag(tag)"
-                >
-                  ×
-                </button>
-              </span>
-              <input
-                v-model="tagInput"
-                class="doc-tag-input"
-                placeholder="+ 添加标签"
-                @keydown="onTagKeydown"
-                @blur="commitTagInput"
+          <div
+            ref="documentSheetRef"
+            class="document-sheet"
+            :class="{ 'has-doc-references': hasDocReferences }"
+          >
+            <div class="doc-title-row">
+              <textarea
+                ref="titleInputRef"
+                v-model="draft.title"
+                class="doc-title-input"
+                rows="1"
+                placeholder="输入文章标题..."
+                @input="onTitleInput"
+                @keydown="onTitleKeydown"
               />
-            </div>
-            <div
-              v-if="
-                isLiveStatus(draft.status) &&
-                (draft.publishedAt || draft.hasUnpublishedDraft)
-              "
-              class="doc-subline"
-            >
-              <span v-if="draft.publishedAt">
-                {{ isDraftScheduled ? "计划于 " : "发布于 "
-                }}{{ formatDateTimeDisplay(draft.publishedAt) }}
-              </span>
-              <span v-if="draft.publishedAt && draft.hasUnpublishedDraft"
-                >·</span
+              <button
+                type="button"
+                class="doc-title-comment-btn"
+                title="针对全文发起对话"
+                aria-label="针对全文发起对话"
+                @click="startDocumentComment"
               >
-              <span v-if="draft.hasUnpublishedDraft">有未发布草稿</span>
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    fill-rule="evenodd"
+                    clip-rule="evenodd"
+                    d="M4 3.5H20A1.5 1.5 0 0 1 21.5 5V16A1.5 1.5 0 0 1 20 17.5H7L3.2 20.6A0.45 0.45 0 0 1 2.5 20.25V5A1.5 1.5 0 0 1 4 3.5ZM4.1 5.1H19.9V15.9H6.45L4.1 17.85V5.1Z"
+                  />
+                  <path
+                    d="M11.25 7.25H12.75V9.75H15.25V11.25H12.75V13.75H11.25V11.25H8.75V9.75H11.25V7.25Z"
+                  />
+                </svg>
+              </button>
             </div>
+            <div class="doc-meta">
+              <div class="doc-tags-row" aria-label="文章标签">
+                <span class="doc-word-count">{{ wordCount }} 字</span>
+                <span v-for="tag in draft.tags" :key="tag" class="doc-tag-chip">
+                  <span># {{ tag }}</span>
+                  <button
+                    class="doc-tag-remove"
+                    type="button"
+                    :aria-label="`移除标签 ${tag}`"
+                    @click="removeTag(tag)"
+                  >
+                    ×
+                  </button>
+                </span>
+                <input
+                  v-model="tagInput"
+                  class="doc-tag-input"
+                  placeholder="+ 添加标签"
+                  @keydown="onTagKeydown"
+                  @blur="commitTagInput"
+                />
+              </div>
+              <div class="doc-sites-row" aria-label="目标站点">
+                <span class="doc-sites-label">站点</span>
+                <span
+                  v-for="b in draft.siteBindings"
+                  :key="`bound:${b.siteUrl}`"
+                  class="doc-site-chip is-bound"
+                  :class="[
+                    `site-tone-${boundSiteChipState(b).tone}`,
+                    { 'is-dashed': boundSiteChipState(b).dashed },
+                  ]"
+                  :title="boundSiteChipTooltip(b)"
+                >
+                  <span>{{ siteDisplayForUrl(b.siteUrl) }}</span>
+                  <span class="doc-site-chip-status">{{
+                    boundSiteChipStatusText(b)
+                  }}</span>
+                  <button
+                    v-if="
+                      isLiveStatus(b.status) &&
+                      b.publicPath &&
+                      !isScheduledTimestamp(b.status, b.publishedAt)
+                    "
+                    class="doc-site-chip-link"
+                    type="button"
+                    title="在浏览器打开"
+                    @click="openSitePostUrl(b.siteUrl, b.publicPath)"
+                  >
+                    ↗
+                  </button>
+                  <button
+                    class="doc-tag-remove"
+                    type="button"
+                    :disabled="Boolean(busySiteUrls[b.siteUrl]) || pushingRemote"
+                    :aria-label="`解除绑定 ${siteDisplayForUrl(b.siteUrl)}`"
+                    :title="
+                      busySiteUrls[b.siteUrl] === 'unbinding'
+                        ? '正在解除绑定...'
+                        : '解除绑定并删除该站点文章'
+                    "
+                    @click="requestUnbindSite(b.siteUrl)"
+                  >
+                    ×
+                  </button>
+                </span>
+                <span
+                  v-for="url in pendingTargetSites"
+                  :key="`plan:${url}`"
+                  class="doc-site-chip is-planned site-tone-pending is-dashed"
+                  :title="`${url} (${busySiteUrls[url] === 'binding' ? '同步中' : '待同步'})`"
+                >
+                  <span>{{ siteDisplayForUrl(url) }}</span>
+                  <span class="doc-site-chip-status">{{
+                    busySiteUrls[url] === "binding" ? "同步中..." : "待同步"
+                  }}</span>
+                  <button
+                    class="doc-tag-remove"
+                    type="button"
+                    :disabled="Boolean(busySiteUrls[url]) || pushingRemote"
+                    :aria-label="`取消绑定 ${siteDisplayForUrl(url)}`"
+                    @click="requestUnbindSite(url)"
+                  >
+                    ×
+                  </button>
+                </span>
+                <span
+                  v-if="
+                    draft.siteBindings.length === 0 &&
+                    pendingTargetSites.length === 0
+                  "
+                  class="doc-site-empty muted"
+                >
+                  仅本地草稿
+                </span>
+                <div ref="sitePickerRef" class="doc-site-picker-wrap">
+                  <button
+                    class="doc-site-add-btn"
+                    type="button"
+                    :aria-expanded="sitePickerOpen"
+                    @click="sitePickerOpen = !sitePickerOpen"
+                  >
+                    + 选择站点
+                  </button>
+                  <div
+                    v-if="sitePickerOpen"
+                    class="site-picker-popover"
+                    role="dialog"
+                    aria-label="选择目标站点"
+                  >
+                    <div
+                      v-if="postCapableSites.length === 0"
+                      class="muted"
+                      style="font-size: 12px; padding: 4px 2px"
+                    >
+                      暂无可用站点
+                    </div>
+                    <label
+                      v-for="site in postCapableSites"
+                      :key="site.url"
+                      class="site-picker-option"
+                      :class="{
+                        disabled:
+                          site.authType === 'none' ||
+                          Boolean(busySiteUrls[site.url]) ||
+                          pushingRemote,
+                      }"
+                    >
+                      <input
+                        type="checkbox"
+                        :checked="isTargetOrBoundSite(site.url)"
+                        :disabled="
+                          site.authType === 'none' ||
+                          Boolean(busySiteUrls[site.url]) ||
+                          pushingRemote
+                        "
+                        @change="toggleSiteBinding(site.url)"
+                      />
+                      <span class="truncate">{{
+                        siteDisplayName(site.url, site.alias)
+                      }}</span>
+                      <span
+                        v-if="site.authType === 'none'"
+                        class="muted"
+                        style="font-size: 11px; margin-left: auto"
+                      >
+                        需登录
+                      </span>
+                      <span
+                        v-else-if="busySiteUrls[site.url] === 'binding'"
+                        class="muted"
+                        style="font-size: 11px; margin-left: auto"
+                      >
+                        同步中...
+                      </span>
+                      <span
+                        v-else-if="busySiteUrls[site.url] === 'unbinding'"
+                        class="muted"
+                        style="font-size: 11px; margin-left: auto"
+                      >
+                        解除中...
+                      </span>
+                      <span
+                        v-else-if="bindingForSite(site.url)"
+                        class="muted"
+                        style="font-size: 11px; margin-left: auto"
+                      >
+                        {{
+                          statusLabel(
+                            bindingForSite(site.url)!.status,
+                            bindingForSite(site.url)!.publishedAt,
+                          )
+                        }}
+                      </span>
+                      <span
+                        v-else-if="draft.targetSites.includes(site.url)"
+                        class="muted"
+                        style="font-size: 11px; margin-left: auto"
+                      >
+                        待同步
+                      </span>
+                    </label>
+                    <div class="site-picker-footer">
+                      <button
+                        class="btn btn-quiet btn-xs"
+                        type="button"
+                        style="width: 100%"
+                        @click="onAddSiteFromPicker"
+                      >
+                        + 添加新站点
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div
+                v-if="
+                  (draft.siteBindings.some((b) => isLiveStatus(b.status)) ||
+                    (draft.siteBindings.length === 0 &&
+                      isLiveStatus(draft.status))) &&
+                  (draft.publishedAt || draft.hasUnpublishedDraft)
+                "
+                class="doc-subline"
+              >
+                <span v-if="draft.publishedAt">
+                  {{ isDraftScheduled ? "计划于 " : "发布于 "
+                  }}{{ formatDateTimeDisplay(draft.publishedAt) }}
+                </span>
+                <span v-if="draft.publishedAt && draft.hasUnpublishedDraft"
+                  >·</span
+                >
+                <span v-if="draft.hasUnpublishedDraft">有未发布草稿</span>
+              </div>
+            </div>
+
+            <CrepeEditor
+              ref="crepeRef"
+              :model-value="draft.body"
+              :doc-key="docVersion"
+              :base-url="activePrimarySiteUrl"
+              :upload-site-url="singleUploadSiteUrl"
+              :local-file-path="draft.localFilePath"
+              :bibliography="editorBibPool"
+              :citation-style="draft.citationStyle"
+              :comment-anchors="agentCommentAnchors"
+              :active-comment-id="
+                pendingSelectionAnchor
+                  ? PENDING_SELECTION_ANCHOR_ID
+                  : activeAgentCommentId
+              "
+              @update:model-value="onCrepeUpdate"
+              @headings="headings = $event"
+              @citation-stats="onCitationStats"
+              @image-uploaded="onImageUploaded"
+              @image-upload-error="onImageUploadError"
+              @create-selection-comment="onCreateSelectionComment"
+              @select-comment="onSelectEditorComment"
+              @comment-anchors-changed="onEditorCommentAnchorsChanged"
+            />
+
+            <section
+              v-if="hasDocReferences"
+              class="doc-references-preview"
+              contenteditable="false"
+              :aria-label="docReferencesHeading"
+            >
+              <h2 class="doc-references-heading">{{ docReferencesHeading }}</h2>
+
+              <div
+                v-if="citationStats.missingKeys.length > 0"
+                class="doc-references-missing"
+              >
+                <span>未找到：</span>
+                <span
+                  v-for="k in citationStats.missingKeys"
+                  :key="k"
+                  class="references-missing-tag"
+                >
+                  @{{ k }}
+                </span>
+              </div>
+
+              <ol
+                v-if="citationStats.referenceHtmls.length > 0"
+                class="doc-references-list"
+                :class="docReferencesLayoutClass"
+              >
+                <!-- eslint-disable vue/no-v-html -->
+                <li
+                  v-for="item in citationStats.referenceHtmls"
+                  :key="item.key"
+                  class="doc-references-item"
+                  v-html="item.html"
+                />
+                <!-- eslint-enable vue/no-v-html -->
+              </ol>
+            </section>
           </div>
 
-          <CrepeEditor
-            ref="crepeRef"
-            :model-value="draft.body"
-            :doc-key="docVersion"
-            :base-url="baseUrl"
-            :bibliography="editorBibPool"
-            :citation-style="draft.citationStyle"
-            @update:model-value="onCrepeUpdate"
-            @headings="headings = $event"
-            @citation-stats="onCitationStats"
-            @image-uploaded="onImageUploaded"
-            @image-upload-error="onImageUploadError"
+          <AgentCommentsPanel
+            v-if="showOpenAgentMargin"
+            ref="agentPanelRef"
+            :doc-key="agentDocKey"
+            :doc-title="draft.title"
+            :doc-tags="draft.tags"
+            :doc-body="draft.body"
+            :doc-revision="agentDocRevision"
+            :doc-bibliography="editorBibPool"
+            :doc-post-id="draft.id || null"
+            :doc-local-file-path="draft.localFilePath"
+            :doc-site-url="draft.siteUrl || null"
+            :settings-configured="Boolean(agentConfigured)"
+            :default-edit-permission="props.agentEditPermission ?? 'propose'"
+            :anchor-offsets="commentAnchorOffsets"
+            :pending-selection-anchor="pendingSelectionAnchor"
+            :pending-selection-top="pendingSelectionTop"
+            :document-composer-open="documentComposerOpen"
+            :selected-comment-id="activeAgentCommentId"
+            @open-settings="emit('open-agent-settings')"
+            @update-default-permission="emit('update-agent-permission', $event)"
+            @select-comment="activeAgentCommentId = $event"
+            @clear-pending-selection="
+              pendingSelectionAnchor = null;
+              pendingSelectionTop = null;
+            "
+            @clear-document-composer="documentComposerOpen = false"
+            @threads-updated="agentThreads = $event"
+            @apply-proposal="onApplyAgentProposal"
+            @scroll-to-anchor="onScrollToAgentAnchor"
           />
-
-          <section
-            v-if="hasDocReferences"
-            class="doc-references-preview"
-            contenteditable="false"
-            :aria-label="docReferencesHeading"
-          >
-            <h2 class="doc-references-heading">{{ docReferencesHeading }}</h2>
-
-            <div
-              v-if="citationStats.missingKeys.length > 0"
-              class="doc-references-missing"
-            >
-              <span>未找到：</span>
-              <span
-                v-for="k in citationStats.missingKeys"
-                :key="k"
-                class="references-missing-tag"
-              >
-                @{{ k }}
-              </span>
-            </div>
-
-            <ol
-              v-if="citationStats.referenceHtmls.length > 0"
-              class="doc-references-list"
-              :class="docReferencesLayoutClass"
-            >
-              <!-- eslint-disable vue/no-v-html -->
-              <li
-                v-for="item in citationStats.referenceHtmls"
-                :key="item.key"
-                class="doc-references-item"
-                v-html="item.html"
-              />
-              <!-- eslint-enable vue/no-v-html -->
-            </ol>
-          </section>
         </div>
       </div>
-
-      <aside v-if="historyOpen" class="history-panel" aria-label="编辑历史">
-        <div class="history-panel-head">
-          <p class="outline-title">编辑历史</p>
-          <button
-            class="btn btn-quiet btn-xs"
-            type="button"
-            aria-label="关闭"
-            @click="historyOpen = false"
-          >
-            ✕
-          </button>
-        </div>
-        <p class="muted history-panel-hint">
-          仅保存在本机，不会同步。打开、编辑（约每 30 秒一条）以及外部 / AI 修改、恢复、放弃草稿之前都会自动记录。
-        </p>
-        <div
-          v-if="historyListDesc.length === 0"
-          class="muted"
-          style="font-size: 12px"
-        >
-          暂无记录
-        </div>
-        <div v-for="entry in historyListDesc" :key="entry.id" class="history-item">
-          <div class="history-item-top">
-            <span class="history-item-time">{{ formatHistoryTime(entry.at) }}</span>
-            <span class="badge">{{ historyReasonLabels[entry.reason] ?? entry.reason }}</span>
-            <span class="muted">{{ entry.body.replace(/\s+/g, "").length }} 字</span>
-          </div>
-          <div class="history-item-actions">
-            <button
-              class="btn btn-quiet btn-sm"
-              type="button"
-              @click="historyPreviewEntry = entry"
-            >
-              预览
-            </button>
-            <button
-              class="btn btn-sm"
-              type="button"
-              @click="restoreHistoryEntry(entry)"
-            >
-              恢复此版本
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      <ReferencesPanel
-        v-if="referencesOpen"
-        :bibliography="editorBibPool"
-        :citation-style="draft.citationStyle"
-        :cited-counts="citationStats.citedCounts"
-        :missing-keys="citationStats.missingKeys"
-        :zotero-binding="zoteroBinding"
-        :zotero-status="zoteroStatus"
-        :zotero-last-sync-at="zoteroLastSyncAt"
-        @update:citation-style="onCitationStyleChange"
-        @upload-bib="onUploadBib"
-        @clear-bib="onClearBib"
-        @insert-citation="onInsertCitation"
-        @bind-zotero="onBindZotero"
-        @unbind-zotero="onUnbindZotero"
-        @sync-zotero="syncActiveZotero({ manual: true })"
-        @close="referencesOpen = false"
-      />
     </template>
 
     <Teleport to="body">
@@ -572,150 +641,124 @@
         @contextmenu.prevent
       >
         <button
-          v-if="
-            isLiveStatus(contextMenu.item.status) && contextMenu.item.hasDraft
-          "
           class="context-menu-item"
           type="button"
           role="menuitem"
           :disabled="pushingRemote"
-          @click="publishFromContextMenu(contextMenu.item, { mode: 'update' })"
+          @click="openPublishModal(contextMenu.item)"
         >
-          {{
-            contextMenu.item.status === "hidden" ? "更新隐藏内容" : "发布更新"
-          }}
+          发布…
         </button>
-        <template v-if="contextMenu.item.status === 'draft'">
+        <template
+          v-for="section in contextMenuSections"
+          :key="section.siteUrl"
+        >
+          <div class="context-menu-divider" role="separator" />
+          <div class="context-menu-section-header">
+            <span class="context-menu-site-name truncate">{{
+              section.siteName
+            }}</span>
+            <span
+              class="badge badge-site context-menu-site-badge"
+              :class="[
+                `site-tone-${section.chipState.tone}`,
+                { 'is-dashed': section.chipState.dashed },
+              ]"
+            >
+              {{ section.statusText }}
+            </span>
+          </div>
           <button
+            v-if="section.canView"
+            class="context-menu-item"
+            type="button"
+            role="menuitem"
+            @click="openSitePostUrl(section.siteUrl, section.publicPath)"
+          >
+            打开文章 ↗
+          </button>
+          <button
+            v-if="section.canView"
+            class="context-menu-item"
+            type="button"
+            role="menuitem"
+            @click="copySitePostUrl(section.siteUrl, section.publicPath)"
+          >
+            复制链接
+          </button>
+          <button
+            v-if="section.canPublish"
             class="context-menu-item"
             type="button"
             role="menuitem"
             :disabled="pushingRemote"
             @click="
-              publishFromContextMenu(contextMenu.item, { mode: 'immediate' })
+              openPublishModal(contextMenu.item, { siteUrl: section.siteUrl })
             "
           >
-            发布
+            发布…
           </button>
           <button
+            v-if="section.canUpdate"
             class="context-menu-item"
             type="button"
             role="menuitem"
             :disabled="pushingRemote"
-            @click="hidePostAction(contextMenu.item)"
-          >
-            隐藏发布
-          </button>
-        </template>
-        <button
-          v-else-if="
-            contextMenu.item.status === 'published' &&
-            isScheduledTimestamp(
-              contextMenu.item.status,
-              contextMenu.item.publishedAt,
-            )
-          "
-          class="context-menu-item"
-          type="button"
-          role="menuitem"
-          :disabled="pushingRemote"
-          @click="
-            publishFromContextMenu(contextMenu.item, { mode: 'immediate' })
-          "
-        >
-          立即发布
-        </button>
-        <button
-          v-else-if="contextMenu.item.status === 'hidden'"
-          class="context-menu-item"
-          type="button"
-          role="menuitem"
-          :disabled="pushingRemote"
-          @click="makePublicFromHidden(contextMenu.item)"
-        >
-          公开文章
-        </button>
-        <button
-          class="context-menu-item"
-          type="button"
-          role="menuitem"
-          :disabled="pushingRemote"
-          @click="scheduleFromContextMenu(contextMenu.item)"
-        >
-          {{
-            isScheduledTimestamp(
-              contextMenu.item.status,
-              contextMenu.item.publishedAt,
-            )
-              ? "修改定时发布…"
-              : "定时发布…"
-          }}
-        </button>
-        <template
-          v-if="
-            isLiveStatus(contextMenu.item.status) &&
-            contextMenu.item.publicPath &&
-            !isScheduledTimestamp(
-              contextMenu.item.status,
-              contextMenu.item.publishedAt,
-            )
-          "
-        >
-          <button
-            class="context-menu-item"
-            type="button"
-            role="menuitem"
-            @click="openPublicPostUrl(contextMenu.item.publicPath)"
-          >
-            在浏览器打开
-          </button>
-          <button
-            class="context-menu-item"
-            type="button"
-            role="menuitem"
-            @click="copyPublicPostUrl(contextMenu.item.publicPath)"
-          >
-            复制链接
-          </button>
-        </template>
-        <template v-if="contextMenu.item.id || contextMenu.item.localFilePath">
-          <div class="context-menu-divider" role="separator" />
-          <button
-            v-if="
-              contextMenu.item.id &&
-              isLiveStatus(contextMenu.item.status) &&
-              contextMenu.item.hasDraft
+            @click="
+              openPublishModal(contextMenu.item, { siteUrl: section.siteUrl })
             "
+          >
+            更新…
+          </button>
+          <button
+            v-if="section.canDiscardDraft"
             class="context-menu-item"
             type="button"
             role="menuitem"
             :disabled="pushingRemote"
-            @click="discardPublishedDraft(contextMenu.item)"
+            @click="discardPublishedDraft(contextMenu.item, [section.siteUrl])"
           >
             放弃草稿
           </button>
           <button
-            v-if="
-              contextMenu.item.id && contextMenu.item.status === 'published'
-            "
+            v-if="section.canRevertToDraft"
             class="context-menu-item"
             type="button"
             role="menuitem"
             :disabled="pushingRemote"
-            @click="hidePostAction(contextMenu.item)"
-          >
-            设为隐藏
-          </button>
-          <button
-            v-if="contextMenu.item.id && isLiveStatus(contextMenu.item.status)"
-            class="context-menu-item"
-            type="button"
-            role="menuitem"
-            :disabled="pushingRemote"
-            @click="setPostStatusDraft(contextMenu.item)"
+            @click="setPostStatusDraft(contextMenu.item, [section.siteUrl])"
           >
             转为草稿
           </button>
+          <button
+            v-if="section.canRemoveFromSite"
+            class="context-menu-item danger"
+            type="button"
+            role="menuitem"
+            :disabled="pushingRemote || Boolean(busySiteUrls[section.siteUrl])"
+            @click="unbindSiteFromContextMenu(contextMenu.item, section.siteUrl)"
+          >
+            从此站点删除
+          </button>
+          <button
+            v-if="section.canCancelTarget"
+            class="context-menu-item"
+            type="button"
+            role="menuitem"
+            :disabled="pushingRemote || Boolean(busySiteUrls[section.siteUrl])"
+            @click="unbindSiteFromContextMenu(contextMenu.item, section.siteUrl)"
+          >
+            取消绑定
+          </button>
+        </template>
+        <template
+          v-if="
+            contextMenuSections.length > 0 ||
+            contextMenu.item.id ||
+            contextMenu.item.localFilePath
+          "
+        >
+          <div class="context-menu-divider" role="separator" />
           <button
             class="context-menu-item danger"
             type="button"
@@ -723,9 +766,123 @@
             :disabled="pushingRemote"
             @click="deleteFromContextMenu(contextMenu.item)"
           >
-            删除
+            {{ contextMenuSections.length > 0 ? "彻底删除" : "删除草稿" }}
           </button>
         </template>
+      </div>
+
+      <div
+        v-if="hasActiveDoc && referencesOpen"
+        class="modal-backdrop"
+        @click.self="referencesOpen = false"
+      >
+        <ReferencesPanel
+          :bibliography="editorBibPool"
+          :citation-style="draft.citationStyle"
+          :cited-counts="citationStats.citedCounts"
+          :missing-keys="citationStats.missingKeys"
+          :zotero-binding="zoteroBinding"
+          :zotero-status="zoteroStatus"
+          :zotero-last-sync-at="zoteroLastSyncAt"
+          @update:citation-style="onCitationStyleChange"
+          @upload-bib="onUploadBib"
+          @clear-bib="onClearBib"
+          @insert-citation="onInsertCitation"
+          @bind-zotero="onBindZotero"
+          @unbind-zotero="onUnbindZotero"
+          @sync-zotero="syncActiveZotero({ manual: true })"
+          @close="referencesOpen = false"
+        />
+      </div>
+
+      <div
+        v-if="hasActiveDoc && historyOpen"
+        class="modal-backdrop"
+        @click.self="historyOpen = false"
+      >
+        <div
+          class="modal-card history-modal-card"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="history-modal-title"
+        >
+          <div class="modal-header">
+            <h3 id="history-modal-title" class="modal-title">
+              编辑历史<span
+                v-if="historyListDesc.length > 0"
+                class="modal-title-count"
+              >({{ historyListDesc.length }})</span>
+            </h3>
+            <button
+              class="btn btn-quiet btn-sm modal-close"
+              type="button"
+              aria-label="关闭"
+              @click="historyOpen = false"
+            >
+              ✕
+            </button>
+          </div>
+          <div class="history-modal-body">
+            <p class="muted history-panel-hint" style="margin-top: 0">
+              仅保存在本机，不会同步。打开、编辑（约每 30 秒一条）以及外部 / AI 修改、恢复、放弃草稿之前都会自动记录。
+            </p>
+            <div
+              v-if="historyListDesc.length === 0"
+              class="muted"
+              style="font-size: 13px; padding: 20px 0; text-align: center"
+            >
+              暂无记录
+            </div>
+            <div
+              v-for="entry in historyListDesc"
+              :key="entry.id"
+              class="history-item"
+            >
+              <div class="history-item-top">
+                <span class="history-item-time">{{ formatHistoryTime(entry.at) }}</span>
+                <span class="badge">{{ historyReasonLabels[entry.reason] ?? entry.reason }}</span>
+                <span class="muted">{{ entry.body.replace(/\s+/g, "").length }} 字</span>
+              </div>
+              <div class="history-item-actions">
+                <button
+                  class="btn btn-quiet btn-sm"
+                  type="button"
+                  @click="historyPreviewEntry = entry"
+                >
+                  预览
+                </button>
+                <button
+                  class="btn btn-sm"
+                  type="button"
+                  @click="restoreHistoryEntry(entry)"
+                >
+                  恢复此版本
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div
+        v-if="hasActiveDoc && resolvedHistoryOpen"
+        class="modal-backdrop"
+        @click.self="resolvedHistoryOpen = false"
+      >
+        <AgentHistoryPanel
+          :doc-key="agentDocKey"
+          :doc-body="draft.body"
+          :local-file-path="draft.localFilePath"
+          :site-url="draft.siteUrl || null"
+          :threads="agentThreads"
+          :settings-configured="Boolean(agentConfigured)"
+          @close="resolvedHistoryOpen = false"
+          @open-settings="onOpenSettingsFromHistory"
+          @start-document-comment="onStartDocCommentFromHistory"
+          @reopen-comment="onReopenAgentComment"
+          @delete-comment="onDeleteAgentComment"
+          @scroll-to-anchor="onScrollToAgentAnchor"
+        />
       </div>
 
       <div
@@ -773,7 +930,7 @@
               readonly
               :model-value="historyPreviewEntry.body"
               :doc-key="`history:${historyPreviewEntry.id}`"
-              :base-url="baseUrl"
+              :base-url="activePrimarySiteUrl"
               :bibliography="historyPreviewEntry.bibliography"
               :citation-style="normalizeCitationStyle(historyPreviewEntry.citationStyle)"
             />
@@ -797,98 +954,35 @@
         </div>
       </div>
 
-      <div
-        v-if="scheduleModalOpen"
-        class="modal-backdrop"
-        @click.self="closeScheduleModal"
-      >
-        <div
-          class="modal-card"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="schedule-modal-title"
-        >
-          <div class="modal-header">
-            <h3 id="schedule-modal-title" class="modal-title">
-              {{ scheduleModalScheduled ? "修改定时发布时间" : "定时发布" }}
-            </h3>
-            <button
-              class="btn btn-quiet btn-sm modal-close"
-              type="button"
-              :disabled="pushingRemote"
-              aria-label="关闭"
-              @click="closeScheduleModal"
-            >
-              ✕
-            </button>
-          </div>
-          <form class="modal-body" @submit.prevent="confirmSchedulePublish">
-            <div
-              v-if="scheduleTarget && !scheduleTarget.isActive"
-              class="modal-target-name"
-            >
-              文章：{{ scheduleTarget.title || "无标题" }}
-            </div>
-            <div class="modal-presets">
-              <button
-                class="pill-btn"
-                type="button"
-                @click="setPresetSchedule('hour')"
-              >
-                1 小时后
-              </button>
-              <button
-                class="pill-btn"
-                type="button"
-                @click="setPresetSchedule('tomorrow-morning')"
-              >
-                明早 09:00
-              </button>
-              <button
-                class="pill-btn"
-                type="button"
-                @click="setPresetSchedule('tomorrow-evening')"
-              >
-                明晚 20:00
-              </button>
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="schedule-datetime-input">
-                发布时间
-              </label>
-              <input
-                id="schedule-datetime-input"
-                ref="scheduleInputRef"
-                v-model="scheduleInput"
-                class="field-input"
-                type="datetime-local"
-                required
-                @input="scheduleError = ''"
-              />
-              <span v-if="scheduleError" class="modal-error">
-                {{ scheduleError }}
-              </span>
-            </div>
-            <div class="modal-footer">
-              <button
-                class="btn btn-sm"
-                type="button"
-                :disabled="pushingRemote"
-                @click="closeScheduleModal"
-              >
-                取消
-              </button>
-              <button
-                class="btn btn-primary btn-sm"
-                type="submit"
-                :disabled="pushingRemote"
-              >
-                {{ pushingRemote ? "保存中..." : "确认定时发布" }}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
+      <PublishModal
+        :open="publishModalOpen"
+        :post-title="publishModalTarget?.title ?? draft.title"
+        :sites="config.sites"
+        :site-statuses="siteStatuses"
+        :selected-site-urls="publishModalTarget?.targetSites ?? []"
+        :site-bindings="publishModalTarget?.siteBindings ?? []"
+        :focus-site-url="publishModalTarget?.focusSiteUrl ?? null"
+        :current-status="publishModalTarget?.status ?? draft.status"
+        :current-published-at="
+          publishModalTarget?.publishedAt ?? draft.publishedAt
+        "
+        :has-unpublished-draft="
+          Boolean(
+            publishModalTarget
+              ? publishModalTarget.hasUnpublishedDraft
+              : draft.hasUnpublishedDraft,
+          )
+        "
+        :submitting="pushingRemote"
+        :results="publishModalResults"
+        :recently-added-site-url="recentlyAddedSiteUrl"
+        :recently-added-site-seq="recentlyAddedSiteSeq"
+        @close="closePublishModal"
+        @submit="onPublishModalSubmit"
+        @discard-draft="onPublishModalDiscardDraft"
+        @revert-to-draft="onPublishModalRevertToDraft"
+        @add-site="onAddSiteFromModal"
+      />
     </Teleport>
   </WorkspaceShell>
 </template>
@@ -903,24 +997,38 @@ import {
   ref,
   watch,
 } from "vue";
+import { siteDisplayName } from "@mxr612/blog-cli/site-utils";
 import type {
+  AgentCommentThreadSummary,
+  AgentEditPermission,
+  AgentEditProposal,
   CitationStyle,
   EditHistoryEntry,
   EditHistoryReason,
+  PostSiteBinding,
   PostStatus,
   PostTranslation,
+  PublishMultiSiteResult,
+  PublishTimeMode,
+  SelectionAnchor,
   StudioConfigView,
   StudioPostItem,
+  StudioSiteStatus,
   SyncState,
   ZoteroCollectionBinding,
   ZoteroCollectionItem,
 } from "../types/studio";
+import AgentCommentsPanel from "./AgentCommentsPanel.vue";
+import AgentHistoryPanel from "./AgentHistoryPanel.vue";
 import CrepeEditor, {
   type CitationStatsPayload,
   type HeadingItem,
 } from "./CrepeEditor.vue";
+import PublishModal from "./PublishModal.vue";
 import ReferencesPanel from "./ReferencesPanel.vue";
 import WorkspaceShell from "./WorkspaceShell.vue";
+import { applyMarkdownEditProposal } from "../utils/edit-proposal";
+import type { CommentAnchorUpdate } from "../editor/comment-anchor-feature";
 import {
   isBlankDraft,
   normalizeBodyForCompare,
@@ -934,20 +1042,33 @@ import {
   parseBibtexEntries,
 } from "../utils/citations";
 import {
+  buildPostContextMenuSections,
   canAutoSyncPostStatus,
   hasLocalImagesInMarkdown,
   hasPendingDraftItems,
   hasStagedLocalImagesInMarkdown,
+  itemMatchesStatusFilter,
+  resolveSiteChipVisualState,
   resolveZoteroSyncDecision,
   shouldSyncActiveDocOnFlush,
+  type PostContextMenuSiteSection,
+  type SiteChipTone,
+  type SiteChipVisualState,
 } from "../utils/post-sync";
 
 const props = defineProps<{
   config: StudioConfigView;
+  recentlyAddedSiteUrl?: string | null;
+  recentlyAddedSiteSeq?: number;
+  agentConfigured?: boolean;
+  agentEditPermission?: AgentEditPermission;
 }>();
 
 const emit = defineEmits<{
   toast: [message: string, kind?: "info" | "error"];
+  "open-agent-settings": [];
+  "update-agent-permission": [permission: AgentEditPermission];
+  "add-site": [initial?: { url?: string; alias?: string; username?: string }];
 }>();
 
 const statusTabs: { value: PostStatus; label: string }[] = [
@@ -961,6 +1082,7 @@ function isLiveStatus(status: PostStatus | string): boolean {
 }
 
 const posts = ref<StudioPostItem[]>([]);
+const siteStatuses = ref<StudioSiteStatus[]>([]);
 const loading = ref(true);
 const remoteOk = ref(true);
 const browserOnline = ref(
@@ -987,8 +1109,130 @@ function isNetworkError(err: unknown) {
   );
 }
 
+const PENDING_SELECTION_ANCHOR_ID = "__pending_selection__";
 const sidebarMode = ref<"posts" | "outline">("posts");
 const referencesOpen = ref(false);
+const resolvedHistoryOpen = ref(false);
+const agentPanelRef = ref<InstanceType<typeof AgentCommentsPanel> | null>(null);
+const agentDocKey = ref("");
+const agentDocRevision = ref(1);
+const agentThreads = ref<AgentCommentThreadSummary[]>([]);
+const activeAgentCommentId = ref<string | null>(null);
+const pendingSelectionAnchor = ref<SelectionAnchor | null>(null);
+const pendingSelectionTop = ref<number | null>(null);
+const documentComposerOpen = ref(false);
+const documentStageRef = ref<HTMLElement | null>(null);
+const documentSheetRef = ref<HTMLElement | null>(null);
+const titleInputRef = ref<HTMLTextAreaElement | null>(null);
+const commentAnchorOffsets = ref<Record<string, number>>({});
+let anchorMeasureRaf: number | null = null;
+let sheetResizeObserver: ResizeObserver | null = null;
+
+function resizeTitleTextarea() {
+  const el = titleInputRef.value;
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
+
+function onTitleInput() {
+  if (/[\r\n]/.test(draft.title)) {
+    draft.title = draft.title.replace(/[\r\n]+/g, " ");
+  }
+  markDirty();
+  void nextTick().then(() => {
+    resizeTitleTextarea();
+    scheduleMeasureCommentAnchors();
+  });
+}
+
+function onTitleKeydown(event: KeyboardEvent) {
+  if (event.key === "Enter" && !event.isComposing) {
+    event.preventDefault();
+  }
+}
+
+const openAgentThreadCount = computed(
+  () => agentThreads.value.filter((t) => t.status === "open").length,
+);
+
+const resolvedAgentThreadCount = computed(
+  () => agentThreads.value.filter((t) => t.status === "resolved").length,
+);
+
+const showOpenAgentMargin = computed(
+  () =>
+    openAgentThreadCount.value > 0 ||
+    pendingSelectionAnchor.value !== null ||
+    documentComposerOpen.value,
+);
+
+function measureCommentAnchors() {
+  const stageEl = documentStageRef.value;
+  const sheetEl = documentSheetRef.value;
+  if (!stageEl || !sheetEl || !showOpenAgentMargin.value) return;
+  const originEl =
+    stageEl.querySelector<HTMLElement>(".agent-margin-canvas") ?? stageEl;
+  const originTop = originEl.getBoundingClientRect().top;
+  const next: Record<string, number> = {};
+  const spans = sheetEl.querySelectorAll<HTMLElement>("[data-comment-id]");
+  for (const span of spans) {
+    const id = span.getAttribute("data-comment-id");
+    if (!id || id in next) continue;
+    next[id] = Math.max(0, Math.round(span.getBoundingClientRect().top - originTop));
+  }
+  commentAnchorOffsets.value = next;
+  if (
+    pendingSelectionAnchor.value &&
+    typeof next[PENDING_SELECTION_ANCHOR_ID] === "number"
+  ) {
+    pendingSelectionTop.value = next[PENDING_SELECTION_ANCHOR_ID];
+  }
+}
+
+function scheduleMeasureCommentAnchors() {
+  if (typeof requestAnimationFrame === "undefined") {
+    measureCommentAnchors();
+    return;
+  }
+  if (anchorMeasureRaf !== null) return;
+  anchorMeasureRaf = requestAnimationFrame(() => {
+    anchorMeasureRaf = null;
+    measureCommentAnchors();
+  });
+}
+
+watch(documentSheetRef, (sheetEl) => {
+  sheetResizeObserver?.disconnect();
+  sheetResizeObserver = null;
+  if (sheetEl && typeof ResizeObserver !== "undefined") {
+    sheetResizeObserver = new ResizeObserver(() => {
+      resizeTitleTextarea();
+      scheduleMeasureCommentAnchors();
+    });
+    sheetResizeObserver.observe(sheetEl);
+    resizeTitleTextarea();
+    scheduleMeasureCommentAnchors();
+  }
+});
+
+const agentCommentAnchors = computed(() => {
+  const list = agentThreads.value
+    .filter((t) => t.scopeType === "selection" && t.anchor)
+    .map((t) => ({
+      id: t.id,
+      anchor: t.anchor,
+      status: t.status,
+    }));
+  if (pendingSelectionAnchor.value) {
+    list.push({
+      id: PENDING_SELECTION_ANCHOR_ID,
+      anchor: pendingSelectionAnchor.value,
+      status: "open" as const,
+    });
+  }
+  return list;
+});
 const headings = ref<HeadingItem[]>([]);
 const citationStats = ref<CitationStatsPayload>({
   citedCounts: {},
@@ -1009,8 +1253,14 @@ const tagInput = ref("");
 
 interface PublishTarget {
   isActive: boolean;
+  docId?: string | null;
   id?: string;
+  siteUrl?: string | null;
+  focusSiteUrl?: string | null;
+  targetSites: string[];
+  siteBindings: PostSiteBinding[];
   title: string;
+  summary: string;
   body: string;
   status: PostStatus;
   tags: string[];
@@ -1021,25 +1271,40 @@ interface PublishTarget {
   localFilePath: string | null;
 }
 
-const publishMenuRef = ref<HTMLElement | null>(null);
-const publishMenuOpen = ref(false);
+const sitePickerRef = ref<HTMLElement | null>(null);
+const sitePickerOpen = ref(false);
 const contextMenuRef = ref<HTMLElement | null>(null);
 const contextMenu = ref<{
   x: number;
   y: number;
   item: StudioPostItem;
 } | null>(null);
-const scheduleTarget = ref<PublishTarget | null>(null);
-const scheduleModalOpen = ref(false);
-const scheduleInputRef = ref<HTMLInputElement | null>(null);
-const scheduleInput = ref("");
-const scheduleError = ref("");
+const publishModalOpen = ref(false);
+const publishModalTarget = ref<PublishTarget | null>(null);
+const publishModalResults = ref<PublishMultiSiteResult[] | null>(null);
+let addSiteSource: "picker" | "modal" | null = null;
 const nowMs = ref(Date.now());
 
 const autoSaving = ref(false);
 const syncPending = ref(false);
 const syncingDraft = ref(false);
 const pushingRemote = ref(false);
+const busySiteUrls = reactive<Record<string, "binding" | "unbinding">>({});
+const pendingSiteOps = new Set<Promise<unknown>>();
+
+function trackSiteOp<T>(promise: Promise<T>): Promise<T> {
+  pendingSiteOps.add(promise);
+  void promise.finally(() => {
+    pendingSiteOps.delete(promise);
+  });
+  return promise;
+}
+
+async function waitForPendingSiteOps() {
+  while (pendingSiteOps.size > 0) {
+    await Promise.all([...pendingSiteOps]);
+  }
+}
 
 const hasActiveDoc = ref(false);
 watch(hasActiveDoc, (open) => {
@@ -1065,10 +1330,14 @@ let reconnectTimer: ReturnType<typeof setInterval> | null = null;
 let nowTimer: ReturnType<typeof setInterval> | null = null;
 let savePromise: Promise<void> | null = null;
 let savePendingAfterFlight = false;
-let lastAccountKey = `${props.config.baseUrl}\0${props.config.username ?? ""}`;
+let syncDraftPromise: Promise<void> | null = null;
 
 const draft = reactive({
   id: "" as string,
+  docId: "" as string,
+  siteUrl: "" as string,
+  targetSites: [] as string[],
+  siteBindings: [] as PostSiteBinding[],
   slug: "" as string,
   title: "",
   summary: "",
@@ -1090,6 +1359,204 @@ const draft = reactive({
   localFilePath: null as string | null,
   dirty: false,
 });
+
+watch(
+  [() => draft.title, titleInputRef, showOpenAgentMargin],
+  () => {
+    resizeTitleTextarea();
+  },
+  { flush: "post" },
+);
+
+const postCapableSites = computed(() =>
+  props.config.sites.filter((s) => s.features?.posts !== false),
+);
+
+const activePrimarySiteUrl = computed(
+  () => draft.siteUrl || draft.siteBindings[0]?.siteUrl || baseUrl.value || "",
+);
+
+const singleUploadSiteUrl = computed(() =>
+  draft.siteBindings.length === 1 && draft.targetSites.length <= 1
+    ? draft.siteBindings[0]?.siteUrl || draft.siteUrl || null
+    : null,
+);
+
+const pendingTargetSites = computed(() => {
+  const bound = new Set(draft.siteBindings.map((b) => b.siteUrl));
+  return draft.targetSites.filter((url) => !bound.has(url));
+});
+
+function siteDisplayForUrl(siteUrl: string): string {
+  const matched = props.config.sites.find((s) => s.url === siteUrl);
+  return siteDisplayName(siteUrl, matched?.alias ?? null);
+}
+
+const contextMenuSections = computed<PostContextMenuSiteSection[]>(() => {
+  if (!contextMenu.value) return [];
+  const item = contextMenu.value.item;
+  return buildPostContextMenuSections({
+    item,
+    resolveSiteName: siteDisplayForUrl,
+    isScheduled: isScheduledTimestamp,
+    isActiveDirty: isSelected(item) && draft.dirty,
+    busySiteUrls,
+  });
+});
+
+function itemHasLiveUnpublishedDraft(item: {
+  status: PostStatus | string;
+  draft?: unknown;
+  hasDraft?: boolean;
+  syncState?: SyncState;
+  siteBindings?: PostSiteBinding[];
+}): boolean {
+  const bindings = item.siteBindings ?? [];
+  if (bindings.length > 0) {
+    return bindings.some(
+      (b) =>
+        isLiveStatus(b.status) &&
+        (Boolean(b.hasDraft) || b.syncState === "modified"),
+    );
+  }
+  return Boolean(
+    isLiveStatus(item.status) &&
+      (item.draft || item.hasDraft || item.syncState === "modified"),
+  );
+}
+
+function boundSiteChipState(b: PostSiteBinding): SiteChipVisualState {
+  const isBusy = Boolean(busySiteUrls[b.siteUrl]);
+  const isPending =
+    isBusy ||
+    draft.dirty ||
+    b.syncState === "modified" ||
+    b.syncState === "local-only";
+  return resolveSiteChipVisualState({
+    bound: true,
+    status: b.status,
+    hasDraft: b.hasDraft,
+    syncState: b.syncState,
+    pendingSync: isPending,
+  });
+}
+
+function boundSiteChipStatusText(b: PostSiteBinding): string {
+  if (busySiteUrls[b.siteUrl] === "unbinding") return "解除中...";
+  if (boundSiteChipState(b).tone === "pending") return "待同步";
+  const base = statusLabel(b.status, b.publishedAt);
+  if (isLiveStatus(b.status) && b.hasDraft) return `${base} · 草稿`;
+  return base;
+}
+
+function boundSiteChipTooltip(b: PostSiteBinding): string {
+  return `${b.siteUrl} (${boundSiteChipStatusText(b)})`;
+}
+
+function siteChipTooltip(
+  siteName: string,
+  state: SiteChipVisualState,
+  statusText: string,
+): string {
+  if (state.tone === "pending") return `${siteName} · 待同步`;
+  if (state.tone === "published") {
+    return state.dashed ? `${siteName} · 已发布（有草稿）` : `${siteName} · ${statusText}`;
+  }
+  if (state.tone === "hidden") {
+    return state.dashed ? `${siteName} · 已隐藏（有草稿）` : `${siteName} · ${statusText}`;
+  }
+  return `${siteName} · 草稿`;
+}
+
+function itemSiteBadges(item: StudioPostItem): {
+  chips: Array<{
+    key: string;
+    label: string;
+    tone: SiteChipTone;
+    dashed: boolean;
+    title: string;
+  }>;
+  overflow: number;
+  overflowTitle: string;
+} {
+  const activeSelected = isSelected(item);
+  const bound = item.siteBindings ?? [];
+  const boundSet = new Set(bound.map((b) => b.siteUrl));
+  const planned = (item.targetSites ?? []).filter((u) => !boundSet.has(u));
+  const all: Array<{
+    key: string;
+    label: string;
+    tone: SiteChipTone;
+    dashed: boolean;
+    title: string;
+  }> = [
+    ...bound.map((b) => {
+      const label = siteDisplayForUrl(b.siteUrl);
+      const isPending =
+        activeSelected &&
+        (draft.dirty || Boolean(busySiteUrls[b.siteUrl]));
+      const state = resolveSiteChipVisualState({
+        bound: true,
+        status: b.status,
+        hasDraft: b.hasDraft,
+        syncState: b.syncState,
+        pendingSync: isPending,
+      });
+      return {
+        key: `b:${b.siteUrl}`,
+        label,
+        tone: state.tone,
+        dashed: state.dashed,
+        title: siteChipTooltip(
+          label,
+          state,
+          statusLabel(b.status, b.publishedAt),
+        ),
+      };
+    }),
+    ...planned.map((u) => {
+      const label = siteDisplayForUrl(u);
+      const state = resolveSiteChipVisualState({ bound: false });
+      return {
+        key: `p:${u}`,
+        label,
+        tone: state.tone,
+        dashed: state.dashed,
+        title: `${label} · 待同步`,
+      };
+    }),
+  ];
+  if (all.length === 0) {
+    const state = resolveSiteChipVisualState({ localOnly: true });
+    return {
+      chips: [
+        {
+          key: "local",
+          label: "本地",
+          tone: state.tone,
+          dashed: state.dashed,
+          title: "仅本地草稿（未绑定站点）",
+        },
+      ],
+      overflow: 0,
+      overflowTitle: "",
+    };
+  }
+  const chips = all.slice(0, 2);
+  const overflow = Math.max(0, all.length - 2);
+  const overflowTitle = all
+    .slice(2)
+    .map((c) => c.label)
+    .join(", ");
+  return { chips, overflow, overflowTitle };
+}
+
+function remoteOkForSite(siteUrl?: string | null): boolean {
+  if (!browserOnline.value) return false;
+  if (!siteUrl) return remoteOk.value;
+  const hit = siteStatuses.value.find((s) => s.url === siteUrl);
+  return hit ? hit.remoteOk : remoteOk.value;
+}
 
 const wordCount = computed(() => draft.body.replace(/\s+/g, "").length);
 const editorBibPool = computed(() =>
@@ -1137,16 +1604,6 @@ const isDraftScheduled = computed(() =>
   isScheduledTimestamp(draft.status, draft.publishedAt),
 );
 
-const scheduleModalScheduled = computed(() =>
-  Boolean(
-    scheduleTarget.value &&
-    isScheduledTimestamp(
-      scheduleTarget.value.status,
-      scheduleTarget.value.publishedAt,
-    ),
-  ),
-);
-
 function postDisplayDate(item: StudioPostItem): string | null | undefined {
   if (isDraftFilterOnly.value) {
     return item.draftUpdatedAt || item.updatedAt || item.publishedAt;
@@ -1164,13 +1621,8 @@ const filteredPosts = computed(() => {
   const q = search.value.trim().toLowerCase();
   return posts.value
     .filter((item) => {
-      if (statusFilter.value !== null) {
-        const matchesStatus = item.status === statusFilter.value;
-        const matchesPublishedDraft =
-          statusFilter.value === "draft" && Boolean(item.hasDraft);
-        if (!matchesStatus && !matchesPublishedDraft) {
-          return false;
-        }
+      if (!itemMatchesStatusFilter(item, statusFilter.value)) {
+        return false;
       }
       if (!q) return true;
       return [item.title, item.slug, item.summary, ...(item.tags ?? [])]
@@ -1189,7 +1641,15 @@ const hasPendingDrafts = computed(() =>
   hasPendingDraftItems({
     hasActiveDoc: hasActiveDoc.value,
     activeBody: draft.body,
-    posts: posts.value,
+    activeHasRemoteBinding:
+      draft.siteBindings.length > 0 || draft.targetSites.length > 0,
+    posts: posts.value.map((p) => ({
+      status: p.status,
+      syncState: p.syncState,
+      hasPendingLocalImages: p.hasPendingLocalImages,
+      hasRemoteBinding:
+        (p.siteBindings?.length ?? 0) > 0 || (p.targetSites?.length ?? 0) > 0,
+    })),
   }),
 );
 
@@ -1198,43 +1658,17 @@ const activeListPost = computed(() => {
   return (
     posts.value.find(
       (item) =>
-        (draft.id && item.id === draft.id) ||
+        (draft.docId && item.docId === draft.docId) ||
         (draft.localFilePath && item.localFilePath === draft.localFilePath) ||
+        (draft.id && item.id === draft.id) ||
         item.key === activeKey.value,
     ) ?? null
   );
 });
 
-const showPublishAction = computed(
-  () =>
-    draft.status === "draft" ||
-    draft.hasUnpublishedDraft ||
-    isDraftScheduled.value,
+const publishActionLabel = computed(() =>
+  pushingRemote.value ? "发布中..." : "发布",
 );
-
-const publishActionLabel = computed(() => {
-  if (pushingRemote.value) return "处理中...";
-  if (draft.status === "draft") return "发布";
-  if (draft.status === "hidden") {
-    return isDraftScheduled.value && !draft.hasUnpublishedDraft
-      ? "立即生效"
-      : "更新隐藏";
-  }
-  if (isDraftScheduled.value && !draft.hasUnpublishedDraft) return "立即发布";
-  return "发布更新";
-});
-
-const saveStateLabel = computed(() => {
-  if (!hasActiveDoc.value) return "";
-  if (isLiveStatus(draft.status)) {
-    if (draft.hasUnpublishedDraft) return "有未发布修改";
-    if (draft.status === "hidden") {
-      return isDraftScheduled.value ? "定时隐藏" : "已隐藏";
-    }
-    return isDraftScheduled.value ? "已定时发布" : "已发布";
-  }
-  return "";
-});
 
 function statusLabel(status: PostStatus | string, publishedAt?: string | null) {
   if (status === "published") {
@@ -1242,17 +1676,6 @@ function statusLabel(status: PostStatus | string, publishedAt?: string | null) {
   }
   if (status === "hidden") return "已隐藏";
   return "草稿";
-}
-
-function statusBadgeClass(
-  status: PostStatus | string,
-  publishedAt?: string | null,
-) {
-  if (status === "hidden") return "badge-hidden";
-  if (status !== "published") return "";
-  return isScheduledTimestamp(status, publishedAt)
-    ? "badge-scheduled"
-    : "badge-published";
 }
 
 function clearTimers() {
@@ -1340,6 +1763,7 @@ async function syncActiveZotero(options: { manual: boolean }) {
         .setZoteroBinding({
           postId: draft.id || null,
           localFilePath: draft.localFilePath,
+          siteUrl: draft.siteUrl || null,
           binding: toPlainZoteroBinding(updatedBinding),
         })
         .catch(() => {});
@@ -1424,6 +1848,7 @@ function persistBibPool(bibtex: string) {
     .setBibPool({
       postId: draft.id || null,
       localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
       bibtex,
     })
     .catch(() => {});
@@ -1440,6 +1865,7 @@ async function loadBibPoolForActiveDoc() {
     const pool = await window.studio.getBibPool({
       postId: draft.id || null,
       localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
     });
     if (
       !hasActiveDoc.value ||
@@ -1478,6 +1904,7 @@ async function loadZoteroBindingForActiveDoc() {
     const binding = await window.studio.getZoteroBinding({
       postId: draft.id || null,
       localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
     });
     if (
       !hasActiveDoc.value ||
@@ -1527,6 +1954,7 @@ function onUploadBib(bibtex: string) {
       void window.studio.clearZoteroBinding({
         postId: draft.id || null,
         localFilePath: draft.localFilePath,
+        siteUrl: draft.siteUrl || null,
       });
     }
     emit(
@@ -1549,6 +1977,7 @@ function onClearBib() {
       void window.studio.clearZoteroBinding({
         postId: draft.id || null,
         localFilePath: draft.localFilePath,
+        siteUrl: draft.siteUrl || null,
       });
     }
   }
@@ -1558,6 +1987,7 @@ function onClearBib() {
       .clearBibPool({
         postId: draft.id || null,
         localFilePath: draft.localFilePath,
+        siteUrl: draft.siteUrl || null,
       })
       .catch(() => {});
   }
@@ -1570,6 +2000,7 @@ function onClearBib() {
 
 function onInsertCitation(key: string) {
   crepeRef.value?.insertCitation(key);
+  referencesOpen.value = false;
 }
 
 async function onBindZotero(payload: {
@@ -1597,6 +2028,7 @@ async function onBindZotero(payload: {
     const saved = await window.studio.setZoteroBinding({
       postId: draft.id || null,
       localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
       binding: toPlainZoteroBinding(binding),
     });
     zoteroBinding.value = saved;
@@ -1617,6 +2049,7 @@ async function onUnbindZotero() {
       .clearZoteroBinding({
         postId: draft.id || null,
         localFilePath: draft.localFilePath,
+        siteUrl: draft.siteUrl || null,
       })
       .catch(() => {});
   }
@@ -1636,21 +2069,33 @@ function resetEditorState() {
     referenceHtmls: [],
     referenceLayout: "plain",
   };
-  publishMenuOpen.value = false;
+  sitePickerOpen.value = false;
   contextMenu.value = null;
-  scheduleModalOpen.value = false;
-  scheduleTarget.value = null;
+  publishModalOpen.value = false;
+  publishModalTarget.value = null;
+  publishModalResults.value = null;
   savePendingAfterFlight = false;
   docSession += 1;
   selectToken += 1;
   pendingSelectKey.value = null;
   activeHistoryKey = "";
+  agentDocKey.value = "";
+  agentDocRevision.value = 1;
+  agentThreads.value = [];
+  activeAgentCommentId.value = null;
+  pendingSelectionAnchor.value = null;
+  pendingSelectionTop.value = null;
+  documentComposerOpen.value = false;
   historyPreviewEntry.value = null;
   historyEntries.value = [];
   hasActiveDoc.value = false;
   activeKey.value = "";
   externalNotice.value = null;
   draft.id = "";
+  draft.docId = "";
+  draft.siteUrl = "";
+  draft.targetSites = [];
+  draft.siteBindings = [];
   draft.slug = "";
   draft.title = "";
   draft.summary = "";
@@ -1684,27 +2129,11 @@ function formatShortDate(value?: string | null) {
 }
 
 function formatDateTimeDisplay(iso?: string | null): string {
-
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function toLocalInputValue(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function fromLocalInputValue(val: string): string | null {
-  const trimmed = val.trim();
-  if (!trimmed) return null;
-  const d = new Date(trimmed);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 function isSelected(item: StudioPostItem) {
@@ -1733,6 +2162,10 @@ interface DocSnapshot {
   key: string;
   historyKey: string;
   id: string;
+  docId: string;
+  siteUrl: string;
+  targetSites: string[];
+  siteBindings: PostSiteBinding[];
   slug: string;
   title: string;
   summary: string;
@@ -1753,6 +2186,10 @@ function captureDocSnapshot(): DocSnapshot {
     key: activeKey.value,
     historyKey: activeHistoryKey,
     id: draft.id,
+    docId: draft.docId,
+    siteUrl: draft.siteUrl,
+    targetSites: [...draft.targetSites],
+    siteBindings: draft.siteBindings.map((b) => ({ ...b })),
     slug: draft.slug,
     title: draft.title,
     summary: draft.summary,
@@ -1772,6 +2209,17 @@ function captureDocSnapshot(): DocSnapshot {
 function buildLocalSavePayload(snap: DocSnapshot, filePath: string | null) {
   return {
     filePath,
+    docId: snap.docId || null,
+    targetSites: [...snap.targetSites],
+    existingBindings: snap.siteBindings.map((b) => ({
+      siteUrl: b.siteUrl,
+      postId: b.postId,
+      slug: b.slug,
+      status: b.status,
+      publishedAt: b.publishedAt,
+      publicPath: b.publicPath,
+      updatedAt: b.updatedAt,
+    })),
     post: {
       id: snap.id || undefined,
       slug: snap.slug || undefined,
@@ -1799,7 +2247,7 @@ const resolvedPathByKey = new Map<string, string>();
 
 function queueLocalSave(
   build: () => ReturnType<typeof buildLocalSavePayload>,
-): Promise<{ filePath: string; id?: string | null }> {
+): Promise<{ filePath: string; id?: string | null; docId?: string | null }> {
   const run = localSaveChain
     .catch(() => {})
     .then(() => window.studio.saveLocalFile(build()));
@@ -1813,7 +2261,13 @@ function queueLocalSave(
  * unsaved edits, so switching can never drop them.
  */
 async function persistDetachedSnapshot(snap: DocSnapshot) {
-  recordHistory(snap.historyKey, "edit", snap);
+  recordHistory(
+    snap.historyKey,
+    "edit",
+    snap,
+    snap.localFilePath,
+    snap.siteUrl || null,
+  );
   try {
     const res = await queueLocalSave(() =>
       buildLocalSavePayload(
@@ -1824,7 +2278,12 @@ async function persistDetachedSnapshot(snap: DocSnapshot) {
     resolvedPathByKey.set(snap.key, res.filePath);
     const finalKey = historyKeyOf(snap.id || res.id || "", res.filePath, snap.key);
     if (finalKey !== snap.historyKey) {
-      migrateHistory(snap.historyKey, finalKey);
+      migrateHistory(
+        snap.historyKey,
+        finalKey,
+        res.filePath,
+        snap.siteUrl || null,
+      );
     }
     void refreshList(true, true);
   } catch (err) {
@@ -1861,6 +2320,20 @@ interface HistoryContent {
 const historyOpen = ref(false);
 const historyEntries = ref<EditHistoryEntry[]>([]);
 let activeHistoryKey = "";
+
+watch(
+  [
+    showOpenAgentMargin,
+    agentThreads,
+    activeAgentCommentId,
+    docVersion,
+    () => draft.body,
+  ],
+  () => {
+    void nextTick().then(scheduleMeasureCommentAnchors);
+  },
+  { flush: "post" },
+);
 let historyChain: Promise<unknown> = Promise.resolve();
 
 function queueHistory<T>(task: () => Promise<T>): Promise<T | undefined> {
@@ -1893,6 +2366,8 @@ function recordHistory(
   docKey: string,
   reason: EditHistoryReason,
   content: HistoryContent,
+  localFilePath: string | null = draft.localFilePath,
+  siteUrl: string | null = draft.siteUrl || null,
 ) {
   if (!docKey) return;
   const entry = {
@@ -1904,24 +2379,88 @@ function recordHistory(
     citationStyle: content.citationStyle,
   };
   void queueHistory(async () => {
-    const entries = await window.studio.recordEditHistory({ docKey, entry });
+    const entries = await window.studio.recordEditHistory({
+      docKey,
+      localFilePath,
+      siteUrl,
+      entry,
+    });
     if (docKey === activeHistoryKey) historyEntries.value = entries;
   });
 }
 
-function migrateHistory(fromKey: string, toKey: string) {
+function migrateHistory(
+  fromKey: string,
+  toKey: string,
+  localFilePath: string | null = draft.localFilePath,
+  siteUrl: string | null = draft.siteUrl || null,
+) {
   if (!fromKey || !toKey || fromKey === toKey) return;
   void queueHistory(async () => {
-    const entries = await window.studio.migrateEditHistory({ fromKey, toKey });
+    const entries = await window.studio.migrateEditHistory({
+      fromKey,
+      toKey,
+      localFilePath,
+      siteUrl,
+    });
     if (toKey === activeHistoryKey) historyEntries.value = entries;
   });
+  if (typeof window.studio?.migrateAgentDoc === "function") {
+    void window.studio
+      .migrateAgentDoc({
+        fromKey,
+        toKey,
+        localFilePath,
+        siteUrl,
+      })
+      .then(() => {
+        if (toKey === activeHistoryKey) {
+          agentDocKey.value = toKey;
+          void refreshAgentThreadsForActiveDoc();
+        }
+      })
+      .catch(() => {
+        if (toKey === activeHistoryKey) {
+          agentDocKey.value = toKey;
+        }
+      });
+  } else if (toKey === activeHistoryKey) {
+    agentDocKey.value = toKey;
+  }
+}
+
+async function refreshAgentThreadsForActiveDoc() {
+  const key = agentDocKey.value;
+  if (!key || typeof window.studio?.listAgentComments !== "function") {
+    agentThreads.value = [];
+    return;
+  }
+  try {
+    const list = await window.studio.listAgentComments({
+      docKey: key,
+      localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
+      currentMarkdown: draft.body,
+    });
+    if (key === agentDocKey.value) {
+      agentThreads.value = list;
+    }
+  } catch {
+    // Non-fatal while unauthenticated or initializing
+  }
 }
 
 function loadActiveHistory() {
   const key = activeHistoryKey;
   if (!key) return;
+  const localFilePath = draft.localFilePath;
+  const siteUrl = draft.siteUrl || null;
   void queueHistory(async () => {
-    const entries = await window.studio.listEditHistory({ docKey: key });
+    const entries = await window.studio.listEditHistory({
+      docKey: key,
+      localFilePath,
+      siteUrl,
+    });
     if (key === activeHistoryKey) historyEntries.value = entries;
   });
 }
@@ -1933,6 +2472,10 @@ function ensureActiveHistoryKey() {
   if (nextKey === activeHistoryKey) return;
   const prevKey = activeHistoryKey;
   activeHistoryKey = nextKey;
+  if (!prevKey) {
+    agentDocKey.value = nextKey;
+    return;
+  }
   migrateHistory(prevKey, nextKey);
 }
 
@@ -1945,7 +2488,10 @@ function applyHistoryContent(entry: HistoryContent) {
   draft.citationStyle = normalizeCitationStyle(
     entry.citationStyle || draft.citationStyle,
   );
-  if (bodyChanged) docVersion.value += 1;
+  if (bodyChanged) {
+    docVersion.value += 1;
+    agentDocRevision.value += 1;
+  }
   markDirty();
 }
 
@@ -1961,6 +2507,7 @@ const historyReasonLabels: Record<EditHistoryReason, string> = {
   edit: "编辑",
   "before-external": "外部修改前",
   "before-bridge": "AI / CLI 修改前",
+  "before-agent": "写作助手修改前",
   "before-restore": "恢复前",
   "before-discard": "放弃草稿前",
   "before-remote": "远端替换前",
@@ -1987,6 +2534,7 @@ function restoreHistoryEntry(entry: EditHistoryEntry) {
   }
   recordHistory(activeHistoryKey, "before-restore", cur);
   applyHistoryContent(entry);
+  historyOpen.value = false;
   emit(
     "toast",
     `已恢复 ${formatHistoryTime(entry.at)} 的版本（恢复前的内容已存入历史）`,
@@ -1997,6 +2545,7 @@ function toggleHistoryPanel() {
   historyOpen.value = !historyOpen.value;
   if (historyOpen.value) {
     referencesOpen.value = false;
+    resolvedHistoryOpen.value = false;
     loadActiveHistory();
   }
 }
@@ -2005,13 +2554,366 @@ function toggleReferencesPanel() {
   referencesOpen.value = !referencesOpen.value;
   if (referencesOpen.value) {
     historyOpen.value = false;
+    resolvedHistoryOpen.value = false;
   }
+}
+
+function toggleResolvedHistoryPanel() {
+  resolvedHistoryOpen.value = !resolvedHistoryOpen.value;
+  if (resolvedHistoryOpen.value) {
+    historyOpen.value = false;
+    referencesOpen.value = false;
+  }
+}
+
+function onOpenSettingsFromHistory() {
+  resolvedHistoryOpen.value = false;
+  emit("open-agent-settings");
+}
+
+function onStartDocCommentFromHistory() {
+  resolvedHistoryOpen.value = false;
+  startDocumentComment();
+}
+
+function startDocumentComment() {
+  pendingSelectionAnchor.value = null;
+  pendingSelectionTop.value = null;
+  activeAgentCommentId.value = null;
+  documentComposerOpen.value = true;
+  void nextTick().then(scheduleMeasureCommentAnchors);
+}
+
+async function onReopenAgentComment(commentId: string) {
+  const key = agentDocKey.value;
+  if (!key || !commentId || typeof window.studio?.resolveAgentComment !== "function") {
+    return;
+  }
+  try {
+    await window.studio.resolveAgentComment({
+      docKey: key,
+      localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
+      commentId,
+      resolved: false,
+      document: {
+        title: draft.title,
+        tags: [...draft.tags],
+        body: draft.body,
+        docRevision: agentDocRevision.value,
+        bibliography: editorBibPool.value,
+        postId: draft.id || null,
+        localFilePath: draft.localFilePath,
+        siteUrl: draft.siteUrl || null,
+      },
+    });
+    activeAgentCommentId.value = commentId;
+    resolvedHistoryOpen.value = false;
+    await refreshAgentThreadsForActiveDoc();
+    await nextTick();
+    agentPanelRef.value?.refreshActiveDetail(commentId);
+    scheduleMeasureCommentAnchors();
+  } catch (err) {
+    emit(
+      "toast",
+      err instanceof Error ? err.message : String(err),
+      "error",
+    );
+  }
+}
+
+async function onDeleteAgentComment(commentId: string) {
+  const key = agentDocKey.value;
+  if (!key || !commentId || typeof window.studio?.deleteAgentComment !== "function") {
+    return;
+  }
+  try {
+    await window.studio.deleteAgentComment({
+      docKey: key,
+      localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
+      commentId,
+    });
+    if (activeAgentCommentId.value === commentId) {
+      activeAgentCommentId.value = null;
+    }
+    await refreshAgentThreadsForActiveDoc();
+  } catch (err) {
+    emit(
+      "toast",
+      err instanceof Error ? err.message : String(err),
+      "error",
+    );
+  }
+}
+
+function onCreateSelectionComment(
+  anchor: SelectionAnchor,
+  viewportTop?: number,
+) {
+  let rawViewportTop = viewportTop;
+  if (typeof rawViewportTop !== "number" && typeof window !== "undefined") {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (rect.height > 0 || rect.top > 0) {
+        rawViewportTop = rect.top;
+      }
+    }
+  }
+  const measureOriginTop = () => {
+    const stageEl = documentStageRef.value;
+    if (!stageEl) return null;
+    const originEl =
+      stageEl.querySelector<HTMLElement>(".agent-margin-canvas") ?? stageEl;
+    return originEl.getBoundingClientRect().top;
+  };
+  const initialOriginTop = measureOriginTop();
+  pendingSelectionTop.value =
+    initialOriginTop !== null && typeof rawViewportTop === "number"
+      ? Math.max(0, Math.round(rawViewportTop - initialOriginTop))
+      : null;
+  documentComposerOpen.value = false;
+  pendingSelectionAnchor.value = anchor;
+  activeAgentCommentId.value = null;
+  void nextTick().then(() => {
+    const postOriginTop = measureOriginTop();
+    if (postOriginTop !== null && typeof rawViewportTop === "number") {
+      pendingSelectionTop.value = Math.max(
+        0,
+        Math.round(rawViewportTop - postOriginTop),
+      );
+    }
+    scheduleMeasureCommentAnchors();
+  });
+}
+
+function onSelectEditorComment(commentId: string) {
+  if (commentId === PENDING_SELECTION_ANCHOR_ID) return;
+  pendingSelectionAnchor.value = null;
+  pendingSelectionTop.value = null;
+  documentComposerOpen.value = false;
+  activeAgentCommentId.value = commentId;
+}
+
+function onScrollToAgentAnchor(commentId: string) {
+  resolvedHistoryOpen.value = false;
+  const ok = crepeRef.value?.scrollToComment(commentId);
+  if (!ok) {
+    emit("toast", "当前正文中未定位到该选区", "error");
+  }
+}
+
+const pendingAnchorUpdates = new Map<string, CommentAnchorUpdate>();
+let pendingAnchorDocKey = "";
+let anchorSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clonePlainAnchor(anchor: SelectionAnchor): SelectionAnchor {
+  return {
+    exact: String(anchor.exact ?? ""),
+    prefix: String(anchor.prefix ?? ""),
+    suffix: String(anchor.suffix ?? ""),
+    headingPath: [...(anchor.headingPath ?? [])],
+    approxCharOffset: Number(anchor.approxCharOffset ?? 0),
+  };
+}
+
+function cancelPendingAgentAnchors() {
+  if (anchorSyncTimer) {
+    clearTimeout(anchorSyncTimer);
+    anchorSyncTimer = null;
+  }
+  pendingAnchorUpdates.clear();
+  pendingAnchorDocKey = "";
+}
+
+function flushPendingAgentAnchors() {
+  if (anchorSyncTimer) {
+    clearTimeout(anchorSyncTimer);
+    anchorSyncTimer = null;
+  }
+  if (pendingAnchorUpdates.size === 0) return;
+  const docKey = pendingAnchorDocKey || agentDocKey.value;
+  const updates = [...pendingAnchorUpdates.values()].map((u) => ({
+    commentId: u.commentId,
+    anchor: clonePlainAnchor(u.anchor),
+    anchorStatus: u.anchorStatus,
+  }));
+  pendingAnchorUpdates.clear();
+  pendingAnchorDocKey = "";
+  if (
+    !docKey ||
+    typeof window.studio?.updateAgentCommentAnchors !== "function"
+  ) {
+    return;
+  }
+  void window.studio
+    .updateAgentCommentAnchors({
+      docKey,
+      localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
+      updates,
+    })
+    .catch(() => {});
+}
+
+function onEditorCommentAnchorsChanged(updates: CommentAnchorUpdate[]) {
+  if (!hasActiveDoc.value || updates.length === 0) return;
+  const currentDocKey = agentDocKey.value;
+  if (
+    pendingAnchorDocKey &&
+    currentDocKey &&
+    pendingAnchorDocKey !== currentDocKey
+  ) {
+    flushPendingAgentAnchors();
+  }
+  pendingAnchorDocKey = currentDocKey;
+
+  const byId = new Map<string, CommentAnchorUpdate>();
+  for (const u of updates) {
+    const plain: CommentAnchorUpdate = {
+      commentId: u.commentId,
+      anchor: clonePlainAnchor(u.anchor),
+      anchorStatus: u.anchorStatus,
+    };
+    if (u.commentId === PENDING_SELECTION_ANCHOR_ID) {
+      if (plain.anchorStatus === "attached") {
+        pendingSelectionAnchor.value = plain.anchor;
+      }
+      continue;
+    }
+    byId.set(u.commentId, plain);
+    pendingAnchorUpdates.set(u.commentId, plain);
+    agentPanelRef.value?.syncLocalAnchor(
+      u.commentId,
+      plain.anchor,
+      u.anchorStatus,
+    );
+  }
+
+  agentThreads.value = agentThreads.value.map((t) => {
+    const hit = byId.get(t.id);
+    return hit
+      ? { ...t, anchor: hit.anchor, anchorStatus: hit.anchorStatus }
+      : t;
+  });
+
+  if (anchorSyncTimer) clearTimeout(anchorSyncTimer);
+  anchorSyncTimer = setTimeout(() => {
+    flushPendingAgentAnchors();
+  }, 250);
+}
+
+async function onApplyAgentProposal(payload: {
+  commentId: string;
+  proposal: AgentEditProposal;
+  resolveAfter?: boolean;
+}) {
+  if (!hasActiveDoc.value) return;
+  syncLiveEditor();
+  const prevBody = draft.body;
+  const res = applyMarkdownEditProposal(prevBody, payload.proposal);
+  if (!res.ok) {
+    await window.studio
+      .updateAgentProposalStatus({
+        docKey: agentDocKey.value,
+        localFilePath: draft.localFilePath,
+        siteUrl: draft.siteUrl || null,
+        commentId: payload.commentId,
+        proposalId: payload.proposal.id,
+        status: "outdated",
+      })
+      .catch(() => {});
+    agentPanelRef.value?.refreshActiveDetail();
+    void refreshAgentThreadsForActiveDoc();
+    emit("toast", res.message, "error");
+    return;
+  }
+
+  cancelPendingAgentAnchors();
+  recordHistory(activeHistoryKey, "before-agent", currentContent());
+  draft.body = res.nextBody;
+  syncCitedBibliography(res.nextBody);
+  docVersion.value += 1;
+  agentDocRevision.value += 1;
+  markDirty();
+
+  await window.studio
+    .updateAgentProposalStatus({
+      docKey: agentDocKey.value,
+      localFilePath: draft.localFilePath,
+      siteUrl: draft.siteUrl || null,
+      commentId: payload.commentId,
+      proposalId: payload.proposal.id,
+      status: "accepted",
+      appliedEdit: {
+        prevBody,
+        nextBody: res.nextBody,
+        startOffset: res.startOffset,
+        endOffset: res.endOffset,
+        replacement: payload.proposal.replacement,
+      },
+    })
+    .catch(() => {});
+
+  if (payload.resolveAfter) {
+    await window.studio
+      .resolveAgentComment({
+        docKey: agentDocKey.value,
+        localFilePath: draft.localFilePath,
+        siteUrl: draft.siteUrl || null,
+        commentId: payload.commentId,
+        resolved: true,
+        document: {
+          title: draft.title,
+          tags: [...draft.tags],
+          body: draft.body,
+          docRevision: agentDocRevision.value,
+          bibliography: editorBibPool.value,
+          postId: draft.id || null,
+          localFilePath: draft.localFilePath,
+          siteUrl: draft.siteUrl || null,
+        },
+      })
+      .catch(() => {});
+    if (activeAgentCommentId.value === payload.commentId) {
+      activeAgentCommentId.value = null;
+    }
+    emit("toast", "已应用修改并解决评论（可通过本地历史恢复）");
+  } else {
+    emit("toast", "已应用修改建议（可通过本地历史恢复）");
+  }
+
+  await refreshAgentThreadsForActiveDoc();
+  agentPanelRef.value?.refreshActiveDetail();
+  scheduleMeasureCommentAnchors();
+}
+
+function resolveEffectiveTargetSites(item: {
+  targetSites?: string[];
+  siteBindings?: PostSiteBinding[];
+  siteUrl?: string | null;
+}): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string | null) => {
+    if (!raw) return;
+    if (!seen.has(raw)) {
+      seen.add(raw);
+      out.push(raw);
+    }
+  };
+  for (const url of item.targetSites ?? []) add(url);
+  for (const b of item.siteBindings ?? []) add(b.siteUrl);
+  add(item.siteUrl ?? null);
+  return out;
 }
 
 function loadDraftFromItem(
   item: StudioPostItem,
   options: { discardOutgoing?: boolean } = {},
 ) {
+  flushPendingAgentAnchors();
   // Never let a document switch drop unsaved edits of the outgoing document,
   // whoever triggered the switch and however slow the save in flight is.
   if (hasActiveDoc.value && !options.discardOutgoing) {
@@ -2023,10 +2925,11 @@ function loadDraftFromItem(
   docSession += 1;
   historyPreviewEntry.value = null;
   clearTimers();
-  publishMenuOpen.value = false;
+  sitePickerOpen.value = false;
   contextMenu.value = null;
-  scheduleModalOpen.value = false;
-  scheduleTarget.value = null;
+  publishModalOpen.value = false;
+  publishModalTarget.value = null;
+  publishModalResults.value = null;
   savePendingAfterFlight = false;
   hasActiveDoc.value = true;
   activeKey.value = item.key;
@@ -2047,9 +2950,15 @@ function loadDraftFromItem(
       ? staged.citationStyle
       : item.citationStyle,
   );
+  const bindings = (item.siteBindings ?? []).map((b) => ({ ...b }));
+  const targetSites = resolveEffectiveTargetSites(item);
 
-  draft.id = item.id ?? "";
-  draft.slug = item.slug ?? "";
+  draft.id = item.id ?? bindings[0]?.postId ?? "";
+  draft.docId = item.docId ?? "";
+  draft.siteUrl = item.siteUrl ?? bindings[0]?.siteUrl ?? "";
+  draft.siteBindings = bindings;
+  draft.targetSites = targetSites;
+  draft.slug = item.slug ?? bindings[0]?.slug ?? "";
   draft.title = effectiveTitle;
   draft.summary = item.summary ?? "";
   draft.body = effectiveBody;
@@ -2064,12 +2973,15 @@ function loadDraftFromItem(
   draft.translationStatus = item.translationStatus ?? "missing";
   draft.translations = item.translations;
   draft.updatedAt = item.updatedAt ?? "";
-  draft.hasUnpublishedDraft = Boolean(
-    isLiveStatus(status) &&
-    (staged || item.hasDraft || item.syncState === "modified"),
-  );
+  draft.hasUnpublishedDraft = itemHasLiveUnpublishedDraft({
+    status,
+    draft: item.draft,
+    hasDraft: item.hasDraft,
+    syncState: item.syncState,
+    siteBindings: bindings,
+  });
   draft.draftUpdatedAt = item.draftUpdatedAt ?? staged?.updatedAt ?? null;
-  draft.publicPath = item.publicPath ?? "";
+  draft.publicPath = item.publicPath ?? bindings[0]?.publicPath ?? "";
   draft.localFilePath = item.localFilePath ?? null;
   draft.dirty = false;
   externalNotice.value = null;
@@ -2081,9 +2993,16 @@ function loadDraftFromItem(
   };
   docVersion.value += 1;
   activeHistoryKey = historyKeyOf(draft.id, draft.localFilePath, item.key);
+  agentDocKey.value = activeHistoryKey;
+  agentDocRevision.value = 1;
+  activeAgentCommentId.value = null;
+  pendingSelectionAnchor.value = null;
+  pendingSelectionTop.value = null;
+  documentComposerOpen.value = false;
   historyEntries.value = [];
   recordHistory(activeHistoryKey, "open", currentContent());
   loadActiveHistory();
+  void refreshAgentThreadsForActiveDoc();
   candidateBib.value = "";
   void loadBibPoolForActiveDoc();
   void loadZoteroBindingForActiveDoc();
@@ -2098,13 +3017,24 @@ function scheduleAutoSave() {
   }, 600);
 }
 
-function canAutoSyncStatus(status: PostStatus, id: string) {
-  return canAutoSyncPostStatus(status, id);
+function canAutoSyncStatus(
+  status: PostStatus,
+  id: string,
+  hasBindings = draft.siteBindings.length > 0 || draft.targetSites.length > 0,
+) {
+  return hasBindings && canAutoSyncPostStatus(status, id);
 }
 
 function scheduleAutoSync() {
   if (autoSyncTimer) clearTimeout(autoSyncTimer);
-  if (!hasActiveDoc.value || !canAutoSyncStatus(draft.status, draft.id)) {
+  if (
+    !hasActiveDoc.value ||
+    !canAutoSyncStatus(
+      draft.status,
+      draft.id,
+      draft.siteBindings.length > 0 || draft.targetSites.length > 0,
+    )
+  ) {
     syncPending.value = false;
     return;
   }
@@ -2137,6 +3067,7 @@ function onCrepeUpdate(markdown: string) {
   }
   draft.body = markdown;
   syncCitedBibliography(markdown);
+  agentDocRevision.value += 1;
   markDirty();
 }
 
@@ -2191,8 +3122,13 @@ function buildActivePublishTarget(): PublishTarget {
   const currentBody = draft.body;
   return {
     isActive: true,
+    docId: draft.docId || null,
     id: draft.id || undefined,
+    siteUrl: draft.siteUrl || null,
+    targetSites: [...draft.targetSites],
+    siteBindings: draft.siteBindings.map((b) => ({ ...b })),
     title: draft.title,
+    summary: draft.summary,
     body: currentBody,
     status: draft.status,
     tags: [...draft.tags],
@@ -2219,90 +3155,409 @@ function validateTargetForPublish(target: {
   return true;
 }
 
-function validateBeforePublish(): boolean {
-  return validateTargetForPublish(buildActivePublishTarget());
+function bindingForSite(siteUrl: string): PostSiteBinding | undefined {
+  return draft.siteBindings.find((b) => b.siteUrl === siteUrl);
 }
 
-function defaultScheduleInput(): string {
-  const target = new Date(Date.now() + 60 * 60 * 1000);
-  target.setMinutes(0, 0, 0);
-  return toLocalInputValue(target.toISOString());
+function isBoundToSite(siteUrl: string): boolean {
+  return draft.siteBindings.some((b) => b.siteUrl === siteUrl);
 }
 
-function setPresetSchedule(
-  kind: "hour" | "tomorrow-morning" | "tomorrow-evening",
+function isTargetOrBoundSite(siteUrl: string): boolean {
+  return isBoundToSite(siteUrl) || draft.targetSites.includes(siteUrl);
+}
+
+async function bindSiteToDraft(siteUrl: string) {
+  if (busySiteUrls[siteUrl] || pushingRemote.value) return;
+  if (isBoundToSite(siteUrl)) return;
+  const siteMeta = props.config.sites.find((s) => s.url === siteUrl);
+  if (siteMeta?.authType === "none") {
+    emit("toast", `请先登录 ${siteDisplayForUrl(siteUrl)}`, "error");
+    return;
+  }
+
+  if (!draft.targetSites.includes(siteUrl)) {
+    draft.targetSites = [...draft.targetSites, siteUrl];
+  }
+  busySiteUrls[siteUrl] = "binding";
+  const docSessionSnap = docSession;
+  const keySnap = activeKey.value;
+  const sentSeq = editSeq;
+  const sentBody = draft.body;
+
+  const task = (async () => {
+    try {
+      await flushAutoSave();
+      if (!hasActiveDoc.value || docSession !== docSessionSnap) return;
+
+      const res = await window.studio.bindPostSite({
+        docId: draft.docId || null,
+        localFilePath: draft.localFilePath,
+        siteUrl,
+        title: draft.title.trim(),
+        summary: draft.summary,
+        body: draft.body,
+        tags: [...draft.tags],
+        publishedAt: draft.publishedAt,
+        bibliography: draft.bibliography,
+        citationStyle: draft.citationStyle,
+        existingBindings: draft.siteBindings.map((b) => ({
+          siteUrl: b.siteUrl,
+          postId: b.postId,
+          slug: b.slug,
+          status: b.status,
+          publishedAt: b.publishedAt,
+          publicPath: b.publicPath,
+          updatedAt: b.updatedAt,
+        })),
+        originSiteUrl: draft.siteUrl || null,
+      });
+
+      if (!hasActiveDoc.value || docSession !== docSessionSnap) return;
+      draft.docId = res.docId ?? "";
+      draft.localFilePath = res.localFilePath || draft.localFilePath;
+      draft.targetSites = resolveEffectiveTargetSites({
+        targetSites: res.targetSites,
+        siteBindings: res.siteBindings,
+        siteUrl: draft.siteUrl,
+      });
+      draft.siteBindings = res.siteBindings.map((b) => ({ ...b }));
+      if (!draft.id && draft.siteBindings[0]?.postId) {
+        draft.id = draft.siteBindings[0].postId;
+      }
+      if (!draft.siteUrl && draft.siteBindings[0]?.siteUrl) {
+        draft.siteUrl = draft.siteBindings[0].siteUrl;
+      }
+      if (!draft.slug && draft.siteBindings[0]?.slug) {
+        draft.slug = draft.siteBindings[0].slug;
+      }
+      const nextKey = draft.docId ? `doc:${draft.docId}` : keySnap;
+      activeKey.value = nextKey;
+      if (draft.localFilePath) {
+        resolvedPathByKey.set(nextKey, draft.localFilePath);
+      }
+
+      if (res.rewrittenBody && editSeq === sentSeq && draft.body === sentBody) {
+        recordHistory(activeHistoryKey, "before-remote", currentContent());
+        draft.body = res.rewrittenBody;
+        if (editSeq === sentSeq) {
+          draft.dirty = false;
+        }
+      }
+
+      if (draft.localFilePath) {
+        upsertLocalPostInList(
+          {
+            ...captureDocSnapshot(),
+            id: draft.id,
+            docId: draft.docId || null,
+            siteUrl: draft.siteUrl || null,
+            targetSites: [...draft.targetSites],
+            siteBindings: draft.siteBindings.map((b) => ({ ...b })),
+            updatedAt: new Date().toISOString(),
+            publicPath: draft.publicPath,
+            translationStatus: draft.translationStatus,
+            translations: draft.translations,
+            sourceLocale: draft.sourceLocale,
+            activeKeySnap: keySnap,
+          },
+          draft.localFilePath,
+          res.ok ? (editSeq !== sentSeq ? "modified" : "synced") : "modified",
+        );
+      }
+
+      if (!res.ok) {
+        if (res.offline) {
+          emit(
+            "toast",
+            `无法连接 ${siteDisplayForUrl(siteUrl)}，联网后将自动同步草稿`,
+          );
+        } else {
+          emit("toast", res.error || "同步草稿到站点失败", "error");
+        }
+      } else if ((res.uploadedImageCount ?? 0) > 0) {
+        emit("toast", `已将草稿及 ${res.uploadedImageCount} 张图片同步到 ${siteDisplayForUrl(siteUrl)}`);
+      } else if (!res.alreadyBound) {
+        emit("toast", `已将草稿同步到 ${siteDisplayForUrl(siteUrl)}`);
+      }
+
+      if (editSeq !== sentSeq) {
+        draft.dirty = true;
+        scheduleAutoSave();
+      }
+    } catch (err) {
+      if (hasActiveDoc.value && docSession === docSessionSnap && !isBoundToSite(siteUrl)) {
+        draft.targetSites = draft.targetSites.filter((u) => u !== siteUrl);
+      }
+      if (!isAuthError(err)) {
+        emit("toast", err instanceof Error ? err.message : String(err), "error");
+      }
+    } finally {
+      delete busySiteUrls[siteUrl];
+    }
+  })();
+
+  await trackSiteOp(task);
+  void refreshList(true, true);
+}
+
+async function requestUnbindSite(
+  siteUrl: string,
+  options?: { confirmAlways?: boolean; skipConfirm?: boolean },
 ) {
-  const target = new Date();
-  if (kind === "hour") {
-    target.setTime(target.getTime() + 60 * 60 * 1000);
-    target.setSeconds(0, 0);
+  if (busySiteUrls[siteUrl] || pushingRemote.value) return;
+  const binding = bindingForSite(siteUrl);
+  if (!options?.skipConfirm && binding) {
+    if (isLiveStatus(binding.status)) {
+      if (
+        !window.confirm(
+          `确定解除与「${siteDisplayForUrl(siteUrl)}」的绑定吗？这将会删除该站点上已发布的文章，本地文档和其他站点不受影响。`,
+        )
+      ) {
+        return;
+      }
+    } else if (options?.confirmAlways) {
+      if (
+        !window.confirm(
+          `确定从「${siteDisplayForUrl(siteUrl)}」删除远端草稿并解除绑定吗？本地文档和其他站点不受影响。`,
+        )
+      ) {
+        return;
+      }
+    }
+  }
+
+  busySiteUrls[siteUrl] = "unbinding";
+  const docSessionSnap = docSession;
+  const keySnap = activeKey.value;
+  const sentSeq = editSeq;
+
+  const task = (async () => {
+    try {
+      await flushAutoSave();
+      if (!hasActiveDoc.value || docSession !== docSessionSnap) return;
+
+      const res = await window.studio.unbindPostSite({
+        docId: draft.docId || null,
+        localFilePath: draft.localFilePath,
+        siteUrl,
+        postId: binding?.postId ?? null,
+        existingBindings: draft.siteBindings.map((b) => ({
+          siteUrl: b.siteUrl,
+          postId: b.postId,
+          slug: b.slug,
+          status: b.status,
+          publishedAt: b.publishedAt,
+          publicPath: b.publicPath,
+          updatedAt: b.updatedAt,
+        })),
+      });
+
+      if (!hasActiveDoc.value || docSession !== docSessionSnap) return;
+      if (!res.ok) {
+        emit("toast", res.error || "解除绑定失败", "error");
+        return;
+      }
+
+      const prevHistoryKey = activeHistoryKey;
+      draft.docId = res.docId ?? "";
+      draft.localFilePath = res.localFilePath;
+      draft.siteBindings = res.siteBindings.map((b) => ({ ...b }));
+      const primary = draft.siteBindings[0];
+      draft.id = primary?.postId ?? "";
+      draft.siteUrl = primary?.siteUrl ?? "";
+      draft.slug = primary?.slug ?? "";
+      draft.publicPath = primary?.publicPath ?? "";
+      draft.status = res.status ?? primary?.status ?? "draft";
+      draft.publishedAt = res.publishedAt ?? primary?.publishedAt ?? null;
+      draft.targetSites = resolveEffectiveTargetSites({
+        targetSites: res.targetSites,
+        siteBindings: res.siteBindings,
+        siteUrl: draft.siteUrl,
+      });
+      if (!isLiveStatus(draft.status)) {
+        draft.hasUnpublishedDraft = false;
+        draft.draftUpdatedAt = null;
+      }
+
+      const nextKey = draft.docId
+        ? `doc:${draft.docId}`
+        : draft.localFilePath
+          ? `local:${draft.localFilePath}`
+          : keySnap;
+      activeKey.value = nextKey;
+      if (draft.localFilePath) {
+        resolvedPathByKey.set(nextKey, draft.localFilePath);
+      }
+
+      const nextHistoryKey = historyKeyOf(
+        draft.id,
+        draft.localFilePath,
+        nextKey,
+      );
+      if (nextHistoryKey !== prevHistoryKey) {
+        migrateHistory(
+          prevHistoryKey,
+          nextHistoryKey,
+          draft.localFilePath,
+          draft.siteUrl || null,
+        );
+      } else {
+        ensureActiveHistoryKey();
+      }
+
+      if (
+        res.previousLocalFilePath &&
+        res.localFilePath &&
+        res.previousLocalFilePath !== res.localFilePath
+      ) {
+        if (draft.id) {
+          if (zoteroBinding.value) {
+            void window.studio
+              .migrateZoteroBinding({
+                fromLocalFilePath: res.previousLocalFilePath,
+                toPostId: draft.id,
+                siteUrl: draft.siteUrl || null,
+              })
+              .catch(() => {});
+          }
+          void window.studio
+            .migrateBibPool({
+              fromLocalFilePath: res.previousLocalFilePath,
+              toPostId: draft.id,
+              siteUrl: draft.siteUrl || null,
+            })
+            .catch(() => {});
+        } else {
+          if (zoteroBinding.value) {
+            void window.studio
+              .setZoteroBinding({
+                postId: null,
+                localFilePath: res.localFilePath,
+                siteUrl: null,
+                binding: toPlainZoteroBinding(zoteroBinding.value),
+              })
+              .catch(() => {});
+          }
+          if (candidateBib.value.trim()) {
+            persistBibPool(candidateBib.value);
+          }
+        }
+      }
+
+      if (draft.localFilePath) {
+        upsertLocalPostInList(
+          {
+            ...captureDocSnapshot(),
+            id: draft.id,
+            docId: draft.docId || null,
+            siteUrl: draft.siteUrl || null,
+            targetSites: [...draft.targetSites],
+            siteBindings: draft.siteBindings.map((b) => ({ ...b })),
+            updatedAt: new Date().toISOString(),
+            publicPath: draft.publicPath,
+            translationStatus: draft.translationStatus,
+            translations: draft.translations,
+            sourceLocale: draft.sourceLocale,
+            activeKeySnap: keySnap,
+          },
+          draft.localFilePath,
+          draft.siteBindings.length > 0 ? "synced" : "local-only",
+        );
+      }
+
+      if (editSeq !== sentSeq) {
+        draft.dirty = true;
+        scheduleAutoSave();
+      }
+
+      if (!binding) {
+        emit("toast", `已取消 ${siteDisplayForUrl(siteUrl)}`);
+      } else if (isLiveStatus(binding.status)) {
+        emit(
+          "toast",
+          `已解除与 ${siteDisplayForUrl(siteUrl)} 的绑定并删除该站点文章`,
+        );
+      } else {
+        emit(
+          "toast",
+          `已解除与 ${siteDisplayForUrl(siteUrl)} 的绑定并删除远端草稿`,
+        );
+      }
+    } catch (err) {
+      if (!isAuthError(err)) {
+        emit("toast", err instanceof Error ? err.message : String(err), "error");
+      }
+    } finally {
+      delete busySiteUrls[siteUrl];
+    }
+  })();
+
+  await trackSiteOp(task);
+  void refreshList(true, true);
+}
+
+function toggleSiteBinding(siteUrl: string) {
+  if (isTargetOrBoundSite(siteUrl)) {
+    void requestUnbindSite(siteUrl);
   } else {
-    target.setDate(target.getDate() + 1);
-    target.setHours(kind === "tomorrow-morning" ? 9 : 20, 0, 0, 0);
+    void bindSiteToDraft(siteUrl);
   }
-  scheduleInput.value = toLocalInputValue(target.toISOString());
-  scheduleError.value = "";
 }
 
-async function handlePrimaryPublish() {
-  publishMenuOpen.value = false;
-  if (!hasActiveDoc.value || pushingRemote.value) return;
-  if (draft.status === "draft") {
-    await pushToSite("published", {
-      clearPublishedAt: true,
-      toastMessage: "文章已发布",
-    });
-    return;
-  }
-  if (draft.status === "hidden") {
-    await updateHiddenFromMenu();
-    return;
-  }
-  if (isDraftScheduled.value && !draft.hasUnpublishedDraft) {
-    await pushToSite("published", {
-      clearPublishedAt: true,
-      toastMessage: "文章已立即发布",
-    });
-    return;
-  }
-  await pushToSite("published", {
-    toastMessage: isDraftScheduled.value ? "已更新定时发布" : "已发布更新",
-  });
+function onAddSiteFromPicker() {
+  addSiteSource = "picker";
+  sitePickerOpen.value = false;
+  emit("add-site");
 }
 
-async function publishImmediatelyFromMenu() {
-  publishMenuOpen.value = false;
-  if (!hasActiveDoc.value || pushingRemote.value) return;
-  if (draft.status === "draft" || isDraftScheduled.value) {
-    await pushToSite("published", {
-      clearPublishedAt: true,
-      toastMessage: draft.status === "draft" ? "文章已发布" : "文章已立即发布",
-    });
-    return;
-  }
-  await pushToSite("published", { toastMessage: "已发布更新" });
+function onAddSiteFromModal(initial?: {
+  url?: string;
+  alias?: string;
+  username?: string;
+}) {
+  addSiteSource = "modal";
+  emit("add-site", initial);
 }
 
-async function updateHiddenFromMenu() {
-  publishMenuOpen.value = false;
-  if (!hasActiveDoc.value || pushingRemote.value) return;
-  if (isDraftScheduled.value && !draft.hasUnpublishedDraft) {
-    await pushToSite("hidden", {
-      clearPublishedAt: true,
-      toastMessage: "隐藏文章已生效",
-    });
-    return;
-  }
-  await pushToSite("hidden", { toastMessage: "已更新隐藏文章" });
-}
+watch(
+  () => props.recentlyAddedSiteSeq,
+  (nextSeq, prevSeq) => {
+    if (!nextSeq || nextSeq === prevSeq) return;
+    const url = props.recentlyAddedSiteUrl;
+    if (!url) return;
+    if (addSiteSource === "picker" && hasActiveDoc.value && !publishModalOpen.value) {
+      if (!isTargetOrBoundSite(url)) {
+        void bindSiteToDraft(url);
+      }
+    }
+    addSiteSource = null;
+  },
+);
 
 function openPostContextMenu(event: MouseEvent, item: StudioPostItem) {
-  publishMenuOpen.value = false;
-  const menuW = 196;
+  sitePickerOpen.value = false;
+  const menuW = 240;
   const menuH = 260;
   const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuW));
   const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuH));
   contextMenu.value = { x, y, item };
+  void nextTick(() => {
+    const el = contextMenuRef.value;
+    if (!el || !contextMenu.value) return;
+    const rect = el.getBoundingClientRect();
+    const clampedX = Math.max(
+      8,
+      Math.min(contextMenu.value.x, window.innerWidth - rect.width - 8),
+    );
+    const clampedY = Math.max(
+      8,
+      Math.min(contextMenu.value.y, window.innerHeight - rect.height - 8),
+    );
+    if (clampedX !== contextMenu.value.x || clampedY !== contextMenu.value.y) {
+      contextMenu.value = { ...contextMenu.value, x: clampedX, y: clampedY };
+    }
+  });
 }
 
 function closeContextMenu() {
@@ -2324,8 +3579,13 @@ async function resolvePublishTarget(
       const localStatus = local.status ?? item.status;
       return {
         isActive: false,
-        id: item.id,
+        docId: item.docId ?? null,
+        id: local.id ?? item.id,
+        siteUrl: item.siteUrl,
+        targetSites: resolveEffectiveTargetSites(item),
+        siteBindings: (item.siteBindings ?? []).map((b) => ({ ...b })),
         title: local.title ?? item.title,
+        summary: local.summary ?? item.summary ?? "",
         body: local.body,
         status: localStatus,
         tags: [...(local.tags ?? item.tags)],
@@ -2341,32 +3601,53 @@ async function resolvePublishTarget(
       // Fallback to item snapshot
     }
   }
-  if (item.id && remoteOk.value) {
+  if (
+    item.id &&
+    item.siteUrl &&
+    item.siteBindings.length <= 1 &&
+    remoteOkForSite(item.siteUrl)
+  ) {
     try {
-      const fresh = await window.studio.getPost(item.id);
-      const staged = isLiveStatus(fresh.status) ? fresh.draft : null;
-      return {
-        isActive: false,
-        id: fresh.id ?? item.id,
-        title: staged ? staged.title : (fresh.title ?? ""),
-        body: staged ? staged.body : (fresh.body ?? ""),
-        status: fresh.status,
-        tags: [...(staged ? staged.tags : (fresh.tags ?? []))],
-        publishedAt: staged ? staged.publishedAt : (fresh.publishedAt ?? null),
-        bibliography:
-          staged && typeof staged.bibliography === "string"
-            ? staged.bibliography
-            : (fresh.bibliography ?? ""),
-        citationStyle: normalizeCitationStyle(
-          staged?.citationStyle !== undefined
-            ? staged.citationStyle
-            : fresh.citationStyle,
-        ),
-        hasUnpublishedDraft: Boolean(
-          isLiveStatus(fresh.status) && (staged || fresh.hasDraft),
-        ),
-        localFilePath: item.localFilePath,
-      };
+      const fresh = await window.studio.getPost({
+        siteUrl: item.siteUrl,
+        id: item.id,
+      });
+      if (fresh) {
+        const staged = isLiveStatus(fresh.status) ? fresh.draft : null;
+        return {
+          isActive: false,
+          docId: item.docId ?? fresh.docId ?? null,
+          id: fresh.id ?? item.id,
+          siteUrl: item.siteUrl,
+          targetSites: resolveEffectiveTargetSites({
+            targetSites: item.targetSites,
+            siteBindings: fresh.siteBindings ?? item.siteBindings,
+            siteUrl: item.siteUrl,
+          }),
+          siteBindings: (fresh.siteBindings ?? item.siteBindings ?? []).map((b) => ({
+            ...b,
+          })),
+          title: staged ? staged.title : (fresh.title ?? ""),
+          summary: fresh.summary ?? item.summary ?? "",
+          body: staged ? staged.body : (fresh.body ?? ""),
+          status: fresh.status,
+          tags: [...(staged ? staged.tags : (fresh.tags ?? []))],
+          publishedAt: staged ? staged.publishedAt : (fresh.publishedAt ?? null),
+          bibliography:
+            staged && typeof staged.bibliography === "string"
+              ? staged.bibliography
+              : (fresh.bibliography ?? ""),
+          citationStyle: normalizeCitationStyle(
+            staged?.citationStyle !== undefined
+              ? staged.citationStyle
+              : fresh.citationStyle,
+          ),
+          hasUnpublishedDraft: Boolean(
+            isLiveStatus(fresh.status) && (staged || fresh.hasDraft),
+          ),
+          localFilePath: item.localFilePath,
+        };
+      }
     } catch {
       // Fallback to cached item
     }
@@ -2374,8 +3655,13 @@ async function resolvePublishTarget(
   const staged = isLiveStatus(item.status) ? item.draft : null;
   return {
     isActive: false,
+    docId: item.docId ?? null,
     id: item.id,
+    siteUrl: item.siteUrl,
+    targetSites: resolveEffectiveTargetSites(item),
+    siteBindings: (item.siteBindings ?? []).map((b) => ({ ...b })),
     title: staged ? staged.title : (item.title ?? ""),
+    summary: item.summary ?? "",
     body: staged ? staged.body : (item.body ?? ""),
     status: item.status,
     tags: [...(staged ? staged.tags : (item.tags ?? []))],
@@ -2389,65 +3675,262 @@ async function resolvePublishTarget(
         ? staged.citationStyle
         : item.citationStyle,
     ),
-    hasUnpublishedDraft: Boolean(
-      isLiveStatus(item.status) &&
-      (staged || item.hasDraft || item.syncState === "modified"),
-    ),
+    hasUnpublishedDraft: itemHasLiveUnpublishedDraft({
+      status: item.status,
+      draft: item.draft,
+      hasDraft: item.hasDraft,
+      syncState: item.syncState,
+      siteBindings: item.siteBindings,
+    }),
     localFilePath: item.localFilePath,
   };
 }
 
-async function saveTargetStatusToSite(
-  target: PublishTarget,
-  targetStatus: PostStatus,
-  options: {
-    toastMessage?: string;
-    publishedAt?: string | null;
-    hasPublishedAt?: boolean;
-    clearPublishedAt?: boolean;
-  } = {},
-): Promise<boolean> {
-  if (target.isActive) {
-    return pushToSite(targetStatus, options);
-  }
-  if (isLiveStatus(targetStatus) && !validateTargetForPublish(target)) {
-    return false;
-  }
-
-  pushingRemote.value = true;
+async function openPublishModal(
+  explicitItem?: StudioPostItem,
+  options?: { siteUrl?: string },
+) {
+  closeContextMenu();
+  sitePickerOpen.value = false;
+  if (pushingRemote.value) return;
   try {
-    await window.studio.saveRemotePost({
-      id: target.id || undefined,
-      title: target.title.trim(),
-      body: target.body,
-      status: targetStatus,
-      tags: [...target.tags],
-      publishedAt:
-        options.publishedAt !== undefined
-          ? options.publishedAt
-          : target.publishedAt,
-      hasPublishedAt: Boolean(options.hasPublishedAt),
-      clearPublishedAt: options.clearPublishedAt,
-      bibliography: target.bibliography,
-      citationStyle: target.citationStyle,
-      localFilePath: target.localFilePath,
-      writeLocal: true,
+    const target = explicitItem
+      ? await resolvePublishTarget(explicitItem)
+      : hasActiveDoc.value
+        ? buildActivePublishTarget()
+        : null;
+    if (!target) return;
+    publishModalTarget.value = {
+      ...target,
+      focusSiteUrl: options?.siteUrl ?? null,
+    };
+    publishModalResults.value = null;
+    publishModalOpen.value = true;
+  } catch (err) {
+    if (!isAuthError(err)) {
+      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    }
+  }
+}
+
+function closePublishModal() {
+  if (pushingRemote.value) return;
+  publishModalOpen.value = false;
+  publishModalTarget.value = null;
+  publishModalResults.value = null;
+}
+
+async function onPublishModalSubmit(payload: {
+  siteUrls: string[];
+  status: "published" | "hidden";
+  timeMode: PublishTimeMode;
+  publishedAt: string | null;
+}) {
+  if (pushingRemote.value) return;
+  const target = publishModalTarget.value?.isActive
+    ? buildActivePublishTarget()
+    : publishModalTarget.value ??
+      (hasActiveDoc.value ? buildActivePublishTarget() : null);
+  if (!target || !validateTargetForPublish(target)) return;
+
+  const isTargetingActive =
+    target.isActive ||
+    (hasActiveDoc.value &&
+      ((target.docId && draft.docId && target.docId === draft.docId) ||
+        (target.localFilePath &&
+          draft.localFilePath &&
+          target.localFilePath === draft.localFilePath)));
+
+  clearTimers();
+  pushingRemote.value = true;
+  publishModalResults.value = null;
+  const sessionAtStart = docSession;
+  const prevLocalPath = target.localFilePath;
+  const prevPostId = target.id || "";
+
+  try {
+    if (isTargetingActive && target.isActive) {
+      await flushAutoSave();
+      await waitForPendingSiteOps();
+      if (syncDraftPromise) {
+        await syncDraftPromise;
+      }
+      if (docSession !== sessionAtStart || !hasActiveDoc.value) {
+        return;
+      }
+    }
+    const liveTarget =
+      isTargetingActive && target.isActive
+        ? buildActivePublishTarget()
+        : target;
+    if (!validateTargetForPublish(liveTarget)) return;
+
+    const sentSeq = editSeq;
+    const sentBody = liveTarget.body;
+    const res = await window.studio.publishMulti({
+      docId: liveTarget.docId || null,
+      localFilePath: liveTarget.localFilePath,
+      title: liveTarget.title.trim(),
+      summary: liveTarget.summary,
+      body: sentBody,
+      status: payload.status,
+      tags: [...liveTarget.tags],
+      timeMode: payload.timeMode,
+      publishedAt: payload.publishedAt,
+      bibliography: liveTarget.bibliography,
+      citationStyle: liveTarget.citationStyle,
+      siteUrls: payload.siteUrls,
+      existingBindings: liveTarget.siteBindings.map((b) => ({
+        siteUrl: b.siteUrl,
+        postId: b.postId,
+        publishedAt: b.publishedAt,
+      })),
+      originSiteUrl: liveTarget.siteUrl || null,
     });
+
+    if (!prevPostId && res.post?.id && (prevLocalPath || liveTarget.localFilePath)) {
+      const fromLocalPath = prevLocalPath || liveTarget.localFilePath!;
+      if (zoteroBinding.value) {
+        void window.studio
+          .migrateZoteroBinding({
+            fromLocalFilePath: fromLocalPath,
+            toPostId: res.post.id,
+            siteUrl: res.post.siteUrl ?? null,
+          })
+          .catch(() => {});
+      }
+      void window.studio
+        .migrateBibPool({
+          fromLocalFilePath: fromLocalPath,
+          toPostId: res.post.id,
+          siteUrl: res.post.siteUrl ?? null,
+        })
+        .catch(() => {});
+    }
+
     nowMs.value = Date.now();
-    remoteOk.value = true;
-    emit(
-      "toast",
-      options.toastMessage ??
-        (targetStatus === "hidden"
-          ? target.status === "hidden"
-            ? "已更新隐藏文章"
-            : "文章已设为隐藏"
-          : target.status === "published"
-            ? "已发布更新"
-            : "文章已发布"),
-    );
+    publishModalResults.value = res.results;
+    const okCount = res.results.filter((r) => r.ok).length;
+    const failResults = res.results.filter((r) => !r.ok);
+    if (okCount > 0) {
+      remoteOk.value = res.ok;
+    }
+
+    const sameActiveDoc =
+      isTargetingActive && hasActiveDoc.value && docSession === sessionAtStart;
+    if (sameActiveDoc) syncLiveEditor();
+    const editedMeanwhile =
+      sameActiveDoc &&
+      liveTarget.isActive &&
+      (editSeq !== sentSeq ||
+        draft.body !== sentBody ||
+        Boolean(res.localWriteSkipped));
+
+    if (sameActiveDoc && res.post && !editedMeanwhile) {
+      if (
+        normalizeBodyForCompare(res.post.body ?? "") !==
+        normalizeBodyForCompare(draft.body)
+      ) {
+        recordHistory(activeHistoryKey, "before-remote", currentContent());
+      }
+      const nextHistoryKey = historyKeyOf(
+        res.post.id ?? "",
+        res.localFilePath,
+        res.post.key,
+      );
+      migrateHistory(
+        activeHistoryKey,
+        nextHistoryKey,
+        res.localFilePath,
+        res.post.siteUrl ?? null,
+      );
+      loadDraftFromItem(
+        {
+          ...res.post,
+          localFilename: shortFilename(res.localFilePath),
+        },
+        { discardOutgoing: true },
+      );
+    } else if (sameActiveDoc) {
+      draft.docId = res.docId || draft.docId;
+      draft.localFilePath = res.localFilePath || draft.localFilePath;
+      draft.targetSites = resolveEffectiveTargetSites({
+        targetSites: res.targetSites,
+        siteBindings: res.siteBindings,
+        siteUrl: res.post?.siteUrl ?? draft.siteUrl,
+      });
+      if (res.siteBindings.length > 0) {
+        draft.siteBindings = res.siteBindings.map((b) => ({ ...b }));
+      }
+      if (res.post) {
+        draft.id = res.post.id ?? draft.id;
+        draft.slug = res.post.slug;
+        draft.siteUrl = res.post.siteUrl ?? draft.siteUrl;
+        draft.status = res.post.status;
+        draft.publishedAt = res.post.publishedAt ?? null;
+        draft.hasPublishedAt = false;
+        draft.publicPath = res.post.publicPath;
+        draft.updatedAt = res.post.updatedAt;
+        draft.sourceLocale = res.post.sourceLocale ?? draft.sourceLocale;
+        draft.translationStatus = res.post.translationStatus;
+        draft.translations = res.post.translations;
+        activeKey.value = res.post.key;
+        ensureActiveHistoryKey();
+      } else if (draft.docId) {
+        activeKey.value = `doc:${draft.docId}`;
+      }
+      if (editedMeanwhile) {
+        markDirty();
+      }
+    }
+
+    if (publishModalTarget.value) {
+      publishModalTarget.value = {
+        ...publishModalTarget.value,
+        docId: res.docId,
+        id: res.post?.id ?? publishModalTarget.value.id,
+        siteUrl: res.post?.siteUrl ?? publishModalTarget.value.siteUrl,
+        targetSites: res.targetSites,
+        siteBindings: res.siteBindings,
+        status: res.post?.status ?? publishModalTarget.value.status,
+        publishedAt: res.post?.publishedAt ?? publishModalTarget.value.publishedAt,
+        localFilePath: res.localFilePath,
+      };
+    }
+
+    if (failResults.length === 0) {
+      publishModalOpen.value = false;
+      publishModalTarget.value = null;
+      publishModalResults.value = null;
+      const suffix = editedMeanwhile ? "（处理期间的新修改已保留为草稿）" : "";
+      if (okCount > 1) {
+        emit(
+          "toast",
+          `${payload.status === "hidden" ? "已隐藏发布" : "已发布/更新"}到 ${okCount} 个站点${suffix}`,
+        );
+      } else {
+        const isScheduled =
+          payload.timeMode === "custom" &&
+          payload.publishedAt &&
+          Date.parse(payload.publishedAt) > Date.now();
+        emit(
+          "toast",
+          (payload.status === "hidden"
+            ? "文章已设为隐藏"
+            : isScheduled
+              ? `已设置定时发布（${formatDateTimeDisplay(payload.publishedAt)}）`
+              : "文章已发布") + suffix,
+        );
+      }
+    } else {
+      const msg =
+        okCount > 0
+          ? `${okCount} 个站点成功，${failResults.length} 个站点失败`
+          : failResults[0]?.error || "发布失败";
+      emit("toast", msg, "error");
+    }
+
     await refreshList(true, true);
-    return true;
   } catch (err) {
     if (!isAuthError(err)) {
       if (isNetworkError(err)) {
@@ -2455,184 +3938,99 @@ async function saveTargetStatusToSite(
       }
       emit("toast", err instanceof Error ? err.message : String(err), "error");
     }
-    return false;
   } finally {
     pushingRemote.value = false;
   }
 }
 
-async function publishTargetToSite(
-  target: PublishTarget,
-  options: {
-    toastMessage?: string;
-    publishedAt?: string | null;
-    hasPublishedAt?: boolean;
-    clearPublishedAt?: boolean;
-  } = {},
-): Promise<boolean> {
-  return saveTargetStatusToSite(target, "published", options);
-}
-
-async function publishFromContextMenu(
-  item: StudioPostItem,
-  options: { mode: "immediate" | "update" },
-) {
-  closeContextMenu();
-  if (pushingRemote.value) return;
-  try {
-    const target = await resolvePublishTarget(item);
-    if (options.mode === "immediate") {
-      await publishTargetToSite(target, {
-        clearPublishedAt: true,
-        toastMessage:
-          target.status === "published" ? "文章已立即发布" : "文章已发布",
-      });
-      return;
-    }
-    const nextStatus: PostStatus =
-      target.status === "hidden" ? "hidden" : "published";
-    await saveTargetStatusToSite(target, nextStatus, {
-      toastMessage:
-        nextStatus === "hidden"
-          ? "已更新隐藏文章"
-          : isScheduledTimestamp(target.status, target.publishedAt)
-            ? "已更新定时发布"
-            : "已发布更新",
-    });
-  } catch (err) {
-    if (!isAuthError(err)) {
-      emit("toast", err instanceof Error ? err.message : String(err), "error");
-    }
-  }
-}
-
-async function hidePostAction(explicitItem: StudioPostItem | null) {
-  publishMenuOpen.value = false;
-  closeContextMenu();
-  if (pushingRemote.value) return;
-
-  if (!explicitItem) {
-    if (!hasActiveDoc.value) return;
-    await pushToSite("hidden", {
-      clearPublishedAt: draft.status === "draft" || isDraftScheduled.value,
-      toastMessage: "文章已设为隐藏（仅可通过链接访问）",
-    });
-    return;
-  }
-
-  try {
-    const target = await resolvePublishTarget(explicitItem);
-    await saveTargetStatusToSite(target, "hidden", {
-      clearPublishedAt:
-        target.status === "draft" ||
-        isScheduledTimestamp(target.status, target.publishedAt),
-      toastMessage: "文章已设为隐藏（仅可通过链接访问）",
-    });
-  } catch (err) {
-    if (!isAuthError(err)) {
-      emit("toast", err instanceof Error ? err.message : String(err), "error");
-    }
-  }
-}
-
-async function makePublicFromHidden(explicitItem: StudioPostItem | null) {
-  publishMenuOpen.value = false;
-  closeContextMenu();
-  if (pushingRemote.value) return;
-
-  if (!explicitItem) {
-    if (!hasActiveDoc.value) return;
-    await pushToSite("published", {
-      clearPublishedAt: isDraftScheduled.value,
-      toastMessage: "文章已公开",
-    });
-    return;
-  }
-
-  try {
-    const target = await resolvePublishTarget(explicitItem);
-    await saveTargetStatusToSite(target, "published", {
-      clearPublishedAt: isScheduledTimestamp(target.status, target.publishedAt),
-      toastMessage: "文章已公开",
-    });
-  } catch (err) {
-    if (!isAuthError(err)) {
-      emit("toast", err instanceof Error ? err.message : String(err), "error");
-    }
-  }
-}
-
-async function scheduleFromContextMenu(item: StudioPostItem) {
-  closeContextMenu();
-  if (pushingRemote.value) return;
-  try {
-    const target = await resolvePublishTarget(item);
-    await openScheduleModal(target);
-  } catch (err) {
-    if (!isAuthError(err)) {
-      emit("toast", err instanceof Error ? err.message : String(err), "error");
-    }
-  }
-}
-
-async function openScheduleModal(explicitTarget?: PublishTarget) {
-  publishMenuOpen.value = false;
-  closeContextMenu();
-  if (pushingRemote.value) return;
-  const target =
-    explicitTarget ?? (hasActiveDoc.value ? buildActivePublishTarget() : null);
-  if (!target || !validateTargetForPublish(target)) return;
-
-  nowMs.value = Date.now();
-  scheduleTarget.value = target;
-  scheduleInput.value =
-    isScheduledTimestamp(target.status, target.publishedAt) &&
-    target.publishedAt
-      ? toLocalInputValue(target.publishedAt)
-      : defaultScheduleInput();
-  scheduleError.value = "";
-  scheduleModalOpen.value = true;
-  await nextTick();
-  scheduleInputRef.value?.focus();
-}
-
-function closeScheduleModal() {
-  if (pushingRemote.value) return;
-  scheduleModalOpen.value = false;
-  scheduleTarget.value = null;
-  scheduleError.value = "";
-}
-
-async function confirmSchedulePublish() {
-  if (pushingRemote.value) return;
-  const target =
-    scheduleTarget.value ??
-    (hasActiveDoc.value ? buildActivePublishTarget() : null);
+async function onPublishModalDiscardDraft(siteUrls?: string[]) {
+  const target = publishModalTarget.value;
   if (!target) return;
-  const iso = fromLocalInputValue(scheduleInput.value);
-  if (!iso) {
-    scheduleError.value = "请选择有效的发布时间";
-    return;
-  }
-  const isFuture = Date.parse(iso) > Date.now();
-  const ok = await publishTargetToSite(target, {
-    publishedAt: iso,
-    hasPublishedAt: true,
-    toastMessage: isFuture
-      ? `已设置定时发布（${formatDateTimeDisplay(iso)}）`
-      : `已发布（${formatDateTimeDisplay(iso)}）`,
-  });
+  const scopedUrls =
+    siteUrls && siteUrls.length > 0 ? siteUrls : undefined;
+  const ok = await discardPublishedDraft(
+    target.isActive
+      ? undefined
+      : {
+          docId: target.docId,
+          id: target.id,
+          siteUrl: target.siteUrl ?? null,
+          targetSites: target.targetSites,
+          siteBindings: target.siteBindings,
+          slug: "",
+          title: target.title,
+          summary: target.summary,
+          body: target.body,
+          status: target.status,
+          tags: target.tags,
+          publishedAt: target.publishedAt,
+          updatedAt: "",
+          translationStatus: "missing",
+          publicPath: "",
+          key: activeKey.value,
+          localFilePath: target.localFilePath,
+          localFilename: null,
+          syncState: "modified",
+        },
+    scopedUrls,
+  );
   if (ok) {
-    scheduleModalOpen.value = false;
-    scheduleTarget.value = null;
-    scheduleError.value = "";
+    publishModalOpen.value = false;
+    publishModalTarget.value = null;
+    publishModalResults.value = null;
   }
 }
 
-function onImageUploaded(payload: { url: string; offline: boolean }) {
+async function onPublishModalRevertToDraft(siteUrls?: string[]) {
+  const target = publishModalTarget.value;
+  if (!target) return;
+  const scopedUrls =
+    siteUrls && siteUrls.length > 0 ? siteUrls : undefined;
+  const ok = await setPostStatusDraft(
+    target.isActive
+      ? null
+      : {
+          docId: target.docId,
+          id: target.id,
+          siteUrl: target.siteUrl ?? null,
+          targetSites: target.targetSites,
+          siteBindings: target.siteBindings,
+          slug: "",
+          title: target.title,
+          summary: target.summary,
+          body: target.body,
+          status: target.status,
+          tags: target.tags,
+          publishedAt: target.publishedAt,
+          updatedAt: "",
+          translationStatus: "missing",
+          publicPath: "",
+          key: activeKey.value,
+          localFilePath: target.localFilePath,
+          localFilename: null,
+          syncState: "modified",
+        },
+    scopedUrls,
+  );
+  if (ok) {
+    publishModalOpen.value = false;
+    publishModalTarget.value = null;
+    publishModalResults.value = null;
+  }
+}
+
+function onImageUploaded(payload: {
+  url: string;
+  offline: boolean;
+  stagedLocal?: boolean;
+}) {
   if (payload.offline) {
     remoteOk.value = false;
     emit("toast", "当前离线，图片已暂存本地，联网后将自动上传至图床");
+    return;
+  }
+  if (payload.stagedLocal) {
+    emit("toast", "图片已暂存本地，发布时将自动上传到对应站点");
     return;
   }
   emit("toast", `图片已上传：${payload.url}`);
@@ -2647,6 +4045,10 @@ function onImageUploadError(err: unknown) {
 function upsertLocalPostInList(
   snap: {
     id: string;
+    docId?: string | null;
+    siteUrl?: string | null;
+    targetSites?: string[];
+    siteBindings?: PostSiteBinding[];
     slug: string;
     title: string;
     summary: string;
@@ -2673,14 +4075,21 @@ function upsertLocalPostInList(
   const filename = shortFilename(filePath);
   const idx = posts.value.findIndex(
     (p) =>
-      (snap.id && p.id === snap.id) ||
+      (snap.docId && p.docId === snap.docId) ||
       p.localFilePath === filePath ||
+      (snap.id && p.id === snap.id) ||
       p.key === snap.activeKeySnap,
   );
   const existing = idx >= 0 ? posts.value[idx] : undefined;
+  const nextSiteBindings = snap.siteBindings ?? existing?.siteBindings ?? [];
+  const nextTargetSites = snap.targetSites ?? existing?.targetSites ?? [];
   const nextItem: StudioPostItem = {
     ...(existing ?? {}),
     id: snap.id || existing?.id,
+    docId: snap.docId ?? existing?.docId ?? null,
+    siteUrl: snap.siteUrl !== undefined ? snap.siteUrl : (existing?.siteUrl ?? null),
+    targetSites: [...nextTargetSites],
+    siteBindings: nextSiteBindings.map((b) => ({ ...b })),
     slug: snap.slug || existing?.slug || filename.replace(/\.md$/i, ""),
     title: snap.title,
     summary: snap.summary,
@@ -2697,7 +4106,9 @@ function upsertLocalPostInList(
     updatedAt:
       snap.updatedAt || existing?.updatedAt || new Date().toISOString(),
     sourceLocale: (snap.sourceLocale || existing?.sourceLocale) as
-      "zh" | "en" | undefined,
+      | "zh"
+      | "en"
+      | undefined,
     translationStatus:
       snap.translationStatus || existing?.translationStatus || "missing",
     translations: snap.translations ?? existing?.translations,
@@ -2708,7 +4119,10 @@ function upsertLocalPostInList(
         ? snap.draftUpdatedAt
         : existing?.draftUpdatedAt,
     publicPath: snap.publicPath || existing?.publicPath || "",
-    key: snap.id || existing?.key || `local:${filePath}`,
+    key:
+      snap.docId
+        ? `doc:${snap.docId}`
+        : existing?.key || (snap.id ? snap.id : `local:${filePath}`),
     localFilePath: filePath,
     localFilename: filename,
     syncState,
@@ -2730,7 +4144,11 @@ function upsertLocalPostInList(
 
 let listSeq = 0;
 
-async function refreshList(preserveCurrent = true, silent = false) {
+async function refreshList(
+  preserveCurrent = true,
+  silent = false,
+  options?: { localOnly?: boolean },
+) {
   const seq = ++listSeq;
   if (!silent && posts.value.length === 0) {
     loading.value = true;
@@ -2744,20 +4162,17 @@ async function refreshList(preserveCurrent = true, silent = false) {
     syncingDraft.value ||
     pushingRemote.value;
   try {
-    const res = await window.studio.listPosts();
-    if (seq !== listSeq || res.baseUrl !== props.config.baseUrl) {
+    const res = await window.studio.listPosts(options);
+    if (seq !== listSeq) {
       return;
     }
     baseUrl.value = res.baseUrl;
-    if (!res.authenticated) {
-      remoteOk.value = false;
-      posts.value = [];
-      resetEditorState();
-      return;
+    if (!res.localOnly) {
+      siteStatuses.value = res.siteStatuses ?? [];
+      remoteOk.value = res.remoteOk;
     }
     nowMs.value = Date.now();
     posts.value = res.items;
-    remoteOk.value = res.remoteOk;
     if (preserveCurrent && hasActiveDoc.value) {
       syncLiveEditor();
       // Whether the list can describe the open document's content: it was
@@ -2773,19 +4188,38 @@ async function refreshList(preserveCurrent = true, silent = false) {
         !pushingRemote.value;
       const match = res.items.find(
         (p) =>
+          (draft.docId && p.docId === draft.docId) ||
+          (draft.localFilePath && p.localFilePath === draft.localFilePath) ||
+          (draft.siteUrl &&
+            draft.id &&
+            p.siteUrl === draft.siteUrl &&
+            p.id === draft.id) ||
           (draft.id && p.id === draft.id) ||
-          (draft.localFilePath && p.localFilePath === draft.localFilePath),
+          p.key === activeKey.value,
       );
       if (match) {
         activeKey.value = match.key;
-        if (!draft.dirty && !autoSaving.value && !syncingDraft.value) {
+        if (
+          !draft.dirty &&
+          !autoSaving.value &&
+          !syncingDraft.value &&
+          !pushingRemote.value &&
+          Object.keys(busySiteUrls).length === 0
+        ) {
+          draft.docId = match.docId ?? draft.docId;
           draft.id = match.id ?? draft.id;
           draft.slug = match.slug;
+          draft.siteUrl = match.siteUrl ?? draft.siteUrl;
+          draft.siteBindings = (match.siteBindings ?? []).map((b) => ({ ...b }));
+          draft.targetSites = resolveEffectiveTargetSites(match);
           draft.updatedAt = match.updatedAt;
-          draft.hasUnpublishedDraft = Boolean(
-            isLiveStatus(match.status) &&
-            (match.draft || match.hasDraft || match.syncState === "modified"),
-          );
+          draft.hasUnpublishedDraft = itemHasLiveUnpublishedDraft({
+            status: match.status,
+            draft: match.draft,
+            hasDraft: match.hasDraft,
+            syncState: match.syncState,
+            siteBindings: match.siteBindings,
+          });
           if (!draft.hasUnpublishedDraft) {
             draft.publishedAt = match.publishedAt ?? null;
           }
@@ -2795,6 +4229,7 @@ async function refreshList(preserveCurrent = true, silent = false) {
               : match.body;
           if (
             listIsCurrent &&
+            draft.siteBindings.length > 0 &&
             hasLocalImagesInMarkdown(draft.body) &&
             !hasLocalImagesInMarkdown(effectiveMatchBody) &&
             effectiveMatchBody !== draft.body
@@ -2812,7 +4247,15 @@ async function refreshList(preserveCurrent = true, silent = false) {
           draft.translations = match.translations;
           ensureActiveHistoryKey();
         }
-      } else if (draft.id && res.remoteOk && listIsCurrent) {
+      } else if (
+        !res.localOnly &&
+        !draft.dirty &&
+        !draft.localFilePath &&
+        draft.id &&
+        res.remoteOk &&
+        res.authenticated &&
+        listIsCurrent
+      ) {
         recordHistory(activeHistoryKey, "before-close", currentContent());
         resetEditorState();
       }
@@ -2849,7 +4292,12 @@ async function selectPost(item: StudioPostItem) {
     }
     // Open the list copy immediately; the network fetch only revalidates it.
     loadDraftFromItem(item);
-    if (item.id && remoteOk.value) {
+    if (
+      item.id &&
+      item.siteUrl &&
+      item.siteBindings.length <= 1 &&
+      remoteOkForSite(item.siteUrl)
+    ) {
       void revalidateOpenedPost(item, docSession, editSeq);
     }
   } finally {
@@ -2889,9 +4337,29 @@ async function revalidateOpenedPost(
   session: number,
   seq: number,
 ) {
+  if (!item.id || !item.siteUrl || item.docId || item.siteBindings.length > 1) {
+    return;
+  }
   let fresh: StudioPostItem;
   try {
-    fresh = { ...item, ...(await window.studio.getPost(item.id!)) };
+    const fetched = await window.studio.getPost({
+      siteUrl: item.siteUrl,
+      id: item.id,
+    });
+    if (!fetched) return;
+    fresh = {
+      ...item,
+      ...fetched,
+      docId: item.docId ?? fetched.docId ?? null,
+      targetSites: resolveEffectiveTargetSites({
+        targetSites: [
+          ...(item.targetSites ?? []),
+          ...(fetched.targetSites ?? []),
+        ],
+        siteBindings: fetched.siteBindings ?? item.siteBindings,
+        siteUrl: item.siteUrl,
+      }),
+    };
   } catch {
     return;
   }
@@ -2901,7 +4369,8 @@ async function revalidateOpenedPost(
     editSeq !== seq ||
     draft.dirty ||
     autoSaving.value ||
-    savePromise !== null
+    savePromise !== null ||
+    Object.keys(busySiteUrls).length > 0
   ) {
     return;
   }
@@ -2936,17 +4405,42 @@ async function fetchItemForEditing(
         citationStyle: normalizeCitationStyle(
           local.citationStyle ?? item.citationStyle,
         ),
-        hasDraft: isLiveStatus(localStatus),
+        hasDraft: Boolean(
+          isLiveStatus(localStatus) &&
+          (item.hasDraft || item.syncState === "modified"),
+        ),
       };
     } catch {
       // Fallback to item snapshot
     }
   }
 
-  if (item.id && remoteOk.value) {
+  if (
+    item.id &&
+    item.siteUrl &&
+    item.siteBindings.length <= 1 &&
+    remoteOkForSite(item.siteUrl)
+  ) {
     try {
-      const fresh = await window.studio.getPost(item.id);
-      return { ...item, ...fresh };
+      const fresh = await window.studio.getPost({
+        siteUrl: item.siteUrl,
+        id: item.id,
+      });
+      if (fresh) {
+        return {
+          ...item,
+          ...fresh,
+          docId: item.docId ?? fresh.docId ?? null,
+          targetSites: resolveEffectiveTargetSites({
+            targetSites: [
+              ...(item.targetSites ?? []),
+              ...(fresh.targetSites ?? []),
+            ],
+            siteBindings: fresh.siteBindings ?? item.siteBindings,
+            siteUrl: item.siteUrl,
+          }),
+        };
+      }
     } catch {
       // Fallback to cached item
     }
@@ -2962,6 +4456,10 @@ async function createNewDraft() {
   const stamp = Date.now();
   loadDraftFromItem({
     key: `new:${stamp}`,
+    docId: null,
+    siteUrl: null,
+    targetSites: [],
+    siteBindings: [],
     slug: "",
     title: "",
     summary: "",
@@ -2982,7 +4480,13 @@ async function runSingleAutoSave() {
   if (!hasActiveDoc.value) return;
   syncLiveEditor();
   if (!draft.dirty) return;
-  if (!draft.id && !draft.localFilePath && isBlankDraft(draft)) {
+  if (
+    !draft.id &&
+    !draft.docId &&
+    !draft.localFilePath &&
+    draft.targetSites.length === 0 &&
+    isBlankDraft(draft)
+  ) {
     draft.dirty = false;
     return;
   }
@@ -3007,12 +4511,14 @@ async function runSingleAutoSave() {
     );
     resolvedPathByKey.set(snap.key, res.filePath);
     const savedId = snap.id || res.id || "";
+    const savedDocId = snap.docId || res.docId || "";
     const savedHistoryKey = historyKeyOf(savedId, res.filePath, snap.key);
 
     if (hasActiveDoc.value && docSession === sessionAtStart) {
       const isFirstLocalPath = !draft.localFilePath && Boolean(res.filePath);
       draft.localFilePath = res.filePath;
       if (!draft.id && res.id) draft.id = res.id;
+      if (!draft.docId && savedDocId) draft.docId = savedDocId;
       if (isFirstLocalPath && candidateBib.value.trim()) {
         persistBibPool(candidateBib.value);
       }
@@ -3025,17 +4531,28 @@ async function runSingleAutoSave() {
         draft.hasUnpublishedDraft = true;
         draft.draftUpdatedAt = savedAt;
       }
+      const pendingBindings = snap.siteBindings.map((b) => ({
+        ...b,
+        syncState: "modified" as const,
+        ...(isLiveStatus(b.status) ? { hasDraft: true } : {}),
+      }));
+      if (pendingBindings.length > 0) {
+        draft.siteBindings = pendingBindings.map((b) => ({ ...b }));
+      }
       upsertLocalPostInList(
         {
           ...snap,
           id: savedId,
+          docId: savedDocId || null,
+          siteBindings: pendingBindings,
           publishedAt: isLiveStatus(snap.status)
             ? (activeListPost.value?.publishedAt ?? snap.publishedAt)
             : snap.publishedAt,
           updatedAt: savedAt,
           hasPendingLocalImages:
-            hasStagedLocalImagesInMarkdown(snap.body) ||
-            Boolean(activeListPost.value?.hasPendingLocalImages),
+            snap.siteBindings.length > 0 &&
+            (hasStagedLocalImagesInMarkdown(snap.body) ||
+              Boolean(activeListPost.value?.hasPendingLocalImages)),
           ...(isLiveStatus(snap.status)
             ? {
                 hasDraft: true,
@@ -3044,19 +4561,39 @@ async function runSingleAutoSave() {
             : {}),
         },
         res.filePath,
-        savedId ? "modified" : "local-only",
+        savedId || snap.siteBindings.length > 0 ? "modified" : "local-only",
       );
       if (
         editSeq === seqAtStart &&
-        canAutoSyncStatus(snap.status, savedId) &&
-        !(snap.status === "draft" && !savedId && isBlankDraft(snap))
+        canAutoSyncStatus(
+          snap.status,
+          savedId,
+          snap.siteBindings.length > 0 || snap.targetSites.length > 0,
+        ) &&
+        !(
+          snap.status === "draft" &&
+          !savedId &&
+          snap.targetSites.length === 0 &&
+          isBlankDraft(snap)
+        )
       ) {
         scheduleAutoSync();
       }
     } else if (savedHistoryKey !== snap.historyKey) {
-      migrateHistory(snap.historyKey, savedHistoryKey);
+      migrateHistory(
+        snap.historyKey,
+        savedHistoryKey,
+        res.filePath,
+        snap.siteUrl || null,
+      );
     }
-    recordHistory(savedHistoryKey, "edit", snap);
+    recordHistory(
+      savedHistoryKey,
+      "edit",
+      snap,
+      res.filePath,
+      snap.siteUrl || null,
+    );
   } catch (err) {
     if (!isAuthError(err)) {
       emit("toast", err instanceof Error ? err.message : String(err), "error");
@@ -3095,162 +4632,217 @@ async function flushAutoSave() {
 }
 
 async function syncCurrentDraft() {
+  if (syncDraftPromise) {
+    return syncDraftPromise;
+  }
   if (!hasActiveDoc.value || pushingRemote.value || syncingDraft.value) {
     return;
   }
-  await flushAutoSave();
-  if (
-    !hasActiveDoc.value ||
-    draft.dirty ||
-    !canAutoSyncStatus(draft.status, draft.id) ||
-    (draft.status === "draft" && !draft.id && isBlankDraft(draft))
-  ) {
+  const hasRemoteIntent =
+    draft.siteBindings.length > 0 || draft.targetSites.length > 0;
+  if (!hasRemoteIntent) {
     syncPending.value = false;
     return;
   }
+  const run = (async () => {
+    await waitForPendingSiteOps();
+    await flushAutoSave();
+    const nowHasRemoteIntent =
+      draft.siteBindings.length > 0 || draft.targetSites.length > 0;
+    if (
+      !hasActiveDoc.value ||
+      !nowHasRemoteIntent ||
+      draft.dirty ||
+      !canAutoSyncStatus(draft.status, draft.id, nowHasRemoteIntent) ||
+      (draft.status === "draft" &&
+        !draft.id &&
+        draft.targetSites.length === 0 &&
+        isBlankDraft(draft))
+    ) {
+      syncPending.value = false;
+      return;
+    }
 
-  syncingDraft.value = true;
-  syncPending.value = false;
-  if (autoSyncTimer) {
-    clearTimeout(autoSyncTimer);
-    autoSyncTimer = null;
-  }
-  const seqAtStart = editSeq;
-  const prevPostId = draft.id;
-  const sessionAtStart = docSession;
-  const snapLocalPath = draft.localFilePath;
-  const sentBody = draft.body;
+    syncingDraft.value = true;
+    syncPending.value = false;
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+    const seqAtStart = editSeq;
+    const prevPostId = draft.id;
+    const sessionAtStart = docSession;
+    const snapLocalPath = draft.localFilePath;
+    const sentBody = draft.body;
+    const bindingsSnapshot = draft.siteBindings.map((b) => ({
+      siteUrl: b.siteUrl,
+      postId: b.postId,
+      status: b.status,
+    }));
+    const targetsSnapshot = [...draft.targetSites];
 
-  try {
-    const res =
-      isLiveStatus(draft.status) && draft.id
-        ? await window.studio.savePostDraft({
-            id: draft.id,
-            title: draft.title.trim(),
-            body: draft.body,
-            tags: [...draft.tags],
-            publishedAt: draft.publishedAt,
-            hasPublishedAt: draft.hasPublishedAt,
-            bibliography: draft.bibliography,
-            citationStyle: draft.citationStyle,
-            localFilePath: draft.localFilePath,
-            writeLocal: true,
-          })
-        : await window.studio.saveRemotePost({
-            id: draft.id || undefined,
-            title: draft.title.trim(),
-            body: draft.body,
-            status: "draft",
-            tags: [...draft.tags],
-            publishedAt: draft.publishedAt,
-            hasPublishedAt: draft.hasPublishedAt,
-            bibliography: draft.bibliography,
-            citationStyle: draft.citationStyle,
-            localFilePath: draft.localFilePath,
-            writeLocal: true,
-          });
+    try {
+      const res = await window.studio.saveDraftMulti({
+        docId: draft.docId || null,
+        localFilePath: draft.localFilePath,
+        title: draft.title.trim(),
+        summary: draft.summary,
+        body: draft.body,
+        tags: [...draft.tags],
+        publishedAt: draft.publishedAt,
+        hasPublishedAt: draft.hasPublishedAt,
+        bibliography: draft.bibliography,
+        citationStyle: draft.citationStyle,
+        targetSites: targetsSnapshot,
+        bindings: bindingsSnapshot,
+        existingBindings: draft.siteBindings.map((b) => ({
+          siteUrl: b.siteUrl,
+          postId: b.postId,
+          slug: b.slug,
+          status: b.status,
+          publishedAt: b.publishedAt,
+          publicPath: b.publicPath,
+          updatedAt: b.updatedAt,
+        })),
+        originSiteUrl: draft.siteUrl || null,
+      });
 
-    remoteOk.value = true;
-    if (hasActiveDoc.value && docSession === sessionAtStart) {
-      syncLiveEditor();
-      if (!prevPostId && res.post.id && snapLocalPath) {
-        // Not awaited: everything below must run in the same tick as the
-        // session check above.
-        if (zoteroBinding.value) {
+      const anyOk = res.results.some((r) => r.ok);
+      if (anyOk) {
+        remoteOk.value = res.ok;
+      }
+      if (hasActiveDoc.value && docSession === sessionAtStart && res.post) {
+        syncLiveEditor();
+        if (!prevPostId && res.post.id && snapLocalPath) {
+          if (zoteroBinding.value) {
+            void window.studio
+              .migrateZoteroBinding({
+                fromLocalFilePath: snapLocalPath,
+                toPostId: res.post.id,
+                siteUrl: res.post.siteUrl ?? null,
+              })
+              .catch(() => {});
+          }
           void window.studio
-            .migrateZoteroBinding({
+            .migrateBibPool({
               fromLocalFilePath: snapLocalPath,
               toPostId: res.post.id,
+              siteUrl: res.post.siteUrl ?? null,
             })
             .catch(() => {});
         }
-        void window.studio
-          .migrateBibPool({
-            fromLocalFilePath: snapLocalPath,
-            toPostId: res.post.id,
-          })
-          .catch(() => {});
-      }
-      draft.id = res.post.id ?? draft.id;
-      draft.slug = res.post.slug;
-      draft.updatedAt = res.post.updatedAt;
-      draft.publicPath = res.post.publicPath;
-      draft.sourceLocale = res.post.sourceLocale ?? draft.sourceLocale;
-      draft.translationStatus = res.post.translationStatus;
-      draft.translations = res.post.translations;
-      draft.localFilePath = res.localFilePath;
-      activeKey.value = res.post.id ?? res.post.slug;
-
-      const hasStagedDraft = Boolean(
-        isLiveStatus(res.post.status) && (res.post.draft || res.post.hasDraft),
-      );
-      const nextDraftUpdatedAt =
-        res.post.draft?.updatedAt ?? res.post.draftUpdatedAt ?? null;
-      draft.hasUnpublishedDraft = hasStagedDraft;
-      draft.draftUpdatedAt = nextDraftUpdatedAt;
-
-      ensureActiveHistoryKey();
-      if (
-        editSeq === seqAtStart &&
-        draft.body === sentBody &&
-        !res.localWriteSkipped
-      ) {
-        const uploadedCount = res.uploadedImageCount ?? 0;
-        if (
-          uploadedCount > 0 &&
-          typeof res.post.body === "string" &&
-          res.post.body !== draft.body
-        ) {
-          recordHistory(activeHistoryKey, "before-remote", currentContent());
-          draft.body = res.post.body;
-          emit("toast", `已自动上传 ${uploadedCount} 张本地暂存图片至图床`);
+        draft.docId = res.docId ?? draft.docId;
+        draft.id = res.post.id ?? draft.id;
+        draft.slug = res.post.slug;
+        draft.siteUrl = res.post.siteUrl ?? draft.siteUrl;
+        if (res.siteBindings.length > 0 || res.results.some((r) => r.ok)) {
+          draft.siteBindings = res.siteBindings.map((b) => ({ ...b }));
+          draft.targetSites = resolveEffectiveTargetSites({
+            targetSites: res.targetSites ?? draft.targetSites,
+            siteBindings: res.siteBindings,
+            siteUrl: draft.siteUrl,
+          });
         }
-        draft.dirty = false;
-        draft.hasPublishedAt = false;
-        upsertLocalPostInList(
-          {
-            id: res.post.id ?? "",
-            slug: res.post.slug,
-            title: res.post.title,
-            summary: res.post.summary,
-            body: res.post.body,
-            status: res.post.status,
-            tags: res.post.tags,
-            publishedAt: res.post.publishedAt,
-            bibliography: res.post.bibliography ?? "",
-            citationStyle: normalizeCitationStyle(res.post.citationStyle),
-            updatedAt: res.post.updatedAt,
-            draft: res.post.draft ?? null,
-            hasDraft: hasStagedDraft,
-            draftUpdatedAt: nextDraftUpdatedAt,
-            publicPath: res.post.publicPath,
-            translationStatus: res.post.translationStatus,
-            translations: res.post.translations,
-            sourceLocale: res.post.sourceLocale,
-            activeKeySnap: activeKey.value,
-          },
-          res.localFilePath,
-          "synced",
+        draft.updatedAt = res.post.updatedAt;
+        draft.publicPath = res.post.publicPath;
+        draft.sourceLocale = res.post.sourceLocale ?? draft.sourceLocale;
+        draft.translationStatus = res.post.translationStatus;
+        draft.translations = res.post.translations;
+        draft.localFilePath = res.localFilePath;
+        activeKey.value = res.post.key;
+
+        const hasStagedDraft = Boolean(
+          isLiveStatus(res.post.status) &&
+          (res.post.draft ||
+            res.post.hasDraft ||
+            draft.siteBindings.some((b) => b.hasDraft)),
         );
-      } else {
-        // The user kept editing while this request was in flight. The newer
-        // content must be saved (and synced) again: leaving `dirty` false here
-        // used to let a post switch skip that save and lose the edits.
-        draft.dirty = true;
-        scheduleAutoSave();
+        const nextDraftUpdatedAt =
+          res.post.draft?.updatedAt ?? res.post.draftUpdatedAt ?? null;
+        draft.hasUnpublishedDraft = hasStagedDraft;
+        draft.draftUpdatedAt = nextDraftUpdatedAt;
+
+        ensureActiveHistoryKey();
+        if (
+          editSeq === seqAtStart &&
+          draft.body === sentBody &&
+          !res.localWriteSkipped
+        ) {
+          const uploadedCount = res.uploadedImageCount ?? 0;
+          const singleOk =
+            res.results.length === 1 && res.results[0]?.ok
+              ? res.results[0]
+              : null;
+          const rewritten = singleOk?.rewrittenBody;
+          if (
+            uploadedCount > 0 &&
+            typeof rewritten === "string" &&
+            rewritten !== draft.body
+          ) {
+            recordHistory(activeHistoryKey, "before-remote", currentContent());
+            draft.body = rewritten;
+            emit("toast", `已自动上传 ${uploadedCount} 张本地暂存图片至图床`);
+          } else if (uploadedCount > 0 && res.results.length > 1) {
+            emit("toast", `已将 ${uploadedCount} 处本地图片上传并同步到对应站点`);
+          }
+          if (res.ok) {
+            draft.dirty = false;
+            draft.hasPublishedAt = false;
+          }
+          upsertLocalPostInList(
+            {
+              id: res.post.id ?? "",
+              docId: draft.docId || null,
+              siteUrl: draft.siteUrl || null,
+              targetSites: [...draft.targetSites],
+              siteBindings: draft.siteBindings.map((b) => ({ ...b })),
+              slug: res.post.slug,
+              title: res.post.title,
+              summary: res.post.summary,
+              body: draft.body,
+              status: res.post.status,
+              tags: res.post.tags,
+              publishedAt: res.post.publishedAt,
+              bibliography: res.post.bibliography ?? "",
+              citationStyle: normalizeCitationStyle(res.post.citationStyle),
+              updatedAt: res.post.updatedAt,
+              draft: res.post.draft ?? null,
+              hasDraft: hasStagedDraft,
+              draftUpdatedAt: nextDraftUpdatedAt,
+              publicPath: res.post.publicPath,
+              translationStatus: res.post.translationStatus,
+              translations: res.post.translations,
+              sourceLocale: res.post.sourceLocale,
+              activeKeySnap: activeKey.value,
+            },
+            res.localFilePath,
+            res.ok ? "synced" : "modified",
+          );
+        } else {
+          draft.dirty = true;
+          scheduleAutoSave();
+        }
       }
+    } catch (err) {
+      if (!isAuthError(err) && isNetworkError(err)) {
+        remoteOk.value = false;
+      }
+    } finally {
+      syncingDraft.value = false;
+      syncPending.value = false;
     }
-  } catch (err) {
-    if (!isAuthError(err) && isNetworkError(err)) {
-      remoteOk.value = false;
+  })();
+
+  syncDraftPromise = run.finally(() => {
+    if (syncDraftPromise === run) {
+      syncDraftPromise = null;
     }
-  } finally {
-    syncingDraft.value = false;
-    syncPending.value = false;
-  }
+  });
+  return syncDraftPromise;
 }
 
 async function flushAndSyncNow() {
+  await waitForPendingSiteOps();
   await flushAutoSave();
   if (
     shouldSyncActiveDocOnFlush({
@@ -3259,9 +4851,14 @@ async function flushAndSyncNow() {
       id: draft.id,
       body: draft.body,
       localFilePath: draft.localFilePath,
+      hasRemoteBinding:
+        draft.siteBindings.length > 0 || draft.targetSites.length > 0,
       syncPending: syncPending.value,
       isBlankNewDraft:
-        draft.status === "draft" && !draft.id && isBlankDraft(draft),
+        draft.status === "draft" &&
+        !draft.id &&
+        draft.targetSites.length === 0 &&
+        isBlankDraft(draft),
       activeItemSyncState: activeListPost.value?.syncState ?? null,
       activeItemHasPendingLocalImages:
         activeListPost.value?.hasPendingLocalImages,
@@ -3272,173 +4869,58 @@ async function flushAndSyncNow() {
   await refreshList(true, true);
 }
 
-async function pushToSite(
-  targetStatus?: PostStatus,
-  options: {
-    toastMessage?: string;
-    publishedAt?: string | null;
-    hasPublishedAt?: boolean;
-    clearPublishedAt?: boolean;
-  } = {},
+async function discardPublishedDraft(
+  explicitItem?: StudioPostItem,
+  siteUrls?: string[],
 ): Promise<boolean> {
-  if (!hasActiveDoc.value) return false;
-  const prevStatus = draft.status;
-  const nextStatus = targetStatus ?? draft.status;
-  if (isLiveStatus(nextStatus)) {
-    if (!validateBeforePublish()) return false;
-  } else {
-    syncLiveEditor();
-  }
-
-  clearTimers();
-  pushingRemote.value = true;
-  const prevPostId = draft.id;
-  const prevLocalPath = draft.localFilePath;
-  const sessionAtStart = docSession;
-  try {
-    await flushAutoSave();
-    if (docSession !== sessionAtStart || !hasActiveDoc.value) {
-      // The user switched posts while the pre-publish save ran; publishing
-      // whatever is open now would target the wrong post.
-      return false;
-    }
-    const sentSeq = editSeq;
-    const sentBody = draft.body;
-    const res = await window.studio.saveRemotePost({
-      id: draft.id || undefined,
-      title: draft.title.trim(),
-      body: draft.body,
-      status: nextStatus,
-      tags: [...draft.tags],
-      publishedAt:
-        options.publishedAt !== undefined
-          ? options.publishedAt
-          : draft.publishedAt,
-      hasPublishedAt:
-        options.hasPublishedAt !== undefined
-          ? options.hasPublishedAt
-          : draft.hasPublishedAt,
-      clearPublishedAt: options.clearPublishedAt,
-      bibliography: draft.bibliography,
-      citationStyle: draft.citationStyle,
-      localFilePath: draft.localFilePath,
-      writeLocal: true,
-    });
-    if (!prevPostId && res.post.id && prevLocalPath) {
-      if (zoteroBinding.value) {
-        void window.studio
-          .migrateZoteroBinding({
-            fromLocalFilePath: prevLocalPath,
-            toPostId: res.post.id,
-          })
-          .catch(() => {});
-      }
-      void window.studio
-        .migrateBibPool({
-          fromLocalFilePath: prevLocalPath,
-          toPostId: res.post.id,
-        })
-        .catch(() => {});
-    }
-    nowMs.value = Date.now();
-    remoteOk.value = true;
-    const sameDoc = hasActiveDoc.value && docSession === sessionAtStart;
-    if (sameDoc) syncLiveEditor();
-    const editedMeanwhile =
-      sameDoc &&
-      (editSeq !== sentSeq ||
-        draft.body !== sentBody ||
-        Boolean(res.localWriteSkipped));
-    if (sameDoc && !editedMeanwhile) {
-      if (
-        normalizeBodyForCompare(res.post.body ?? "") !==
-        normalizeBodyForCompare(draft.body)
-      ) {
-        recordHistory(activeHistoryKey, "before-remote", currentContent());
-      }
-      const nextHistoryKey = historyKeyOf(
-        res.post.id ?? "",
-        res.localFilePath,
-        res.post.id ?? res.post.slug,
-      );
-      migrateHistory(activeHistoryKey, nextHistoryKey);
-      loadDraftFromItem({
-        ...res.post,
-        draft: null,
-        hasDraft: false,
-        draftUpdatedAt: null,
-        key: res.post.id ?? res.post.slug,
-        localFilePath: res.localFilePath,
-        localFilename: shortFilename(res.localFilePath),
-        syncState: "synced",
-      });
-    } else if (sameDoc) {
-      // Edits made while publishing must survive: adopt the server identity
-      // and status but keep the newer content, staged as a new draft.
-      draft.id = res.post.id ?? draft.id;
-      draft.slug = res.post.slug;
-      draft.status = res.post.status;
-      draft.publishedAt = res.post.publishedAt ?? null;
-      draft.hasPublishedAt = false;
-      draft.publicPath = res.post.publicPath;
-      draft.updatedAt = res.post.updatedAt;
-      draft.sourceLocale = res.post.sourceLocale ?? draft.sourceLocale;
-      draft.translationStatus = res.post.translationStatus;
-      draft.translations = res.post.translations;
-      draft.localFilePath = res.localFilePath;
-      activeKey.value = res.post.id ?? res.post.slug;
-      ensureActiveHistoryKey();
-      markDirty();
-    }
-    emit(
-      "toast",
-      (options.toastMessage ??
-        (nextStatus === "published"
-          ? prevStatus === "published"
-            ? "已发布更新"
-            : "文章已发布"
-          : nextStatus === "hidden"
-            ? prevStatus === "hidden"
-              ? "已更新隐藏文章"
-              : "文章已设为隐藏"
-            : "已保存为草稿")) +
-        (editedMeanwhile ? "（处理期间的新修改已保留为草稿）" : ""),
-    );
-    await refreshList(true, true);
-    return true;
-  } catch (err) {
-    if (!isAuthError(err)) {
-      if (isNetworkError(err)) {
-        remoteOk.value = false;
-      }
-      emit("toast", err instanceof Error ? err.message : String(err), "error");
-    }
-    return false;
-  } finally {
-    pushingRemote.value = false;
-  }
-}
-
-async function discardPublishedDraft(explicitItem?: StudioPostItem) {
-  publishMenuOpen.value = false;
   closeContextMenu();
-  if (pushingRemote.value) return;
+  if (pushingRemote.value) return false;
 
   const targetingActive =
     !explicitItem ||
     isSelected(explicitItem) ||
-    (draft.id && draft.id === explicitItem.id);
-  const targetId = targetingActive ? draft.id : explicitItem?.id;
-  const targetLocalPath = targetingActive
-    ? draft.localFilePath
-    : explicitItem?.localFilePath;
+    Boolean(draft.docId && explicitItem.docId === draft.docId) ||
+    Boolean(
+      draft.localFilePath &&
+        explicitItem.localFilePath === draft.localFilePath,
+    ) ||
+    Boolean(draft.id && draft.id === explicitItem.id);
 
-  if (!targetId) return;
-  const confirmMessage = targetingActive
-    ? "确定放弃当前未发布的修改吗？将恢复为已发布版本。"
-    : `确定放弃「${explicitItem?.title || "无标题"}」未发布的修改吗？将恢复为已发布版本。`;
+  const sourceBindings = targetingActive
+    ? draft.siteBindings.length > 0
+      ? draft.siteBindings
+      : draft.id && draft.siteUrl
+        ? [{ siteUrl: draft.siteUrl, postId: draft.id, status: draft.status }]
+        : []
+    : (explicitItem?.siteBindings?.length
+        ? explicitItem.siteBindings
+        : explicitItem?.id && explicitItem?.siteUrl
+          ? [
+              {
+                siteUrl: explicitItem.siteUrl,
+                postId: explicitItem.id,
+                status: explicitItem.status,
+              },
+            ]
+          : []);
+  const siteFilter =
+    siteUrls && siteUrls.length > 0 ? new Set(siteUrls) : null;
+  const liveBindings = sourceBindings.filter(
+    (b) => isLiveStatus(b.status) && (!siteFilter || siteFilter.has(b.siteUrl)),
+  );
+  if (liveBindings.length === 0) return false;
+
+  const singleScopedSiteName =
+    siteUrls && siteUrls.length === 1 && liveBindings.length === 1
+      ? siteDisplayForUrl(liveBindings[0]!.siteUrl)
+      : null;
+  const confirmMessage = singleScopedSiteName
+    ? `确定放弃「${singleScopedSiteName}」上未发布的修改吗？将恢复为该站点已发布版本。`
+    : targetingActive
+      ? "确定放弃当前未发布的修改吗？将恢复为已发布版本。"
+      : `确定放弃「${explicitItem?.title || "无标题"}」未发布的修改吗？将恢复为已发布版本。`;
   if (!window.confirm(confirmMessage)) {
-    return;
+    return false;
   }
 
   const sessionAtStart = docSession;
@@ -3449,94 +4931,268 @@ async function discardPublishedDraft(explicitItem?: StudioPostItem) {
   }
   pushingRemote.value = true;
   try {
-    const res = await window.studio.discardPostDraft({
-      id: targetId,
-      localFilePath: targetLocalPath,
+    const res = await window.studio.discardDraftMulti({
+      docId: targetingActive ? draft.docId || null : (explicitItem?.docId ?? null),
+      localFilePath: targetingActive
+        ? draft.localFilePath
+        : explicitItem?.localFilePath,
+      bindings: liveBindings.map((b) => ({
+        siteUrl: b.siteUrl,
+        postId: b.postId,
+      })),
     });
-    remoteOk.value = true;
-    if (targetingActive && docSession === sessionAtStart && hasActiveDoc.value) {
-      // Keep anything typed during the request in history, then drop it on
-      // purpose: that is what "discard" means. It must not be persisted as
-      // the outgoing document either.
+    if (res.ok) remoteOk.value = true;
+    if (
+      targetingActive &&
+      docSession === sessionAtStart &&
+      hasActiveDoc.value &&
+      res.post
+    ) {
       syncLiveEditor();
       recordHistory(activeHistoryKey, "before-discard", currentContent());
       clearTimers();
       draft.dirty = false;
-      loadDraftFromItem({
-        ...res.post,
-        draft: null,
-        hasDraft: false,
-        draftUpdatedAt: null,
-        key: res.post.id ?? res.post.slug,
-        localFilePath: res.localFilePath,
-        localFilename: shortFilename(res.localFilePath),
-        syncState: "synced",
-      }, { discardOutgoing: true });
+      loadDraftFromItem(
+        {
+          ...res.post,
+          localFilename: res.localFilePath
+            ? shortFilename(res.localFilePath)
+            : res.post.localFilename,
+        },
+        { discardOutgoing: true },
+      );
     }
-    emit("toast", "已恢复为已发布版本");
+    if (res.errors && res.errors.length > 0) {
+      emit("toast", res.errors[0]?.error || "部分站点放弃草稿失败", "error");
+    } else if (singleScopedSiteName) {
+      emit("toast", `已放弃「${singleScopedSiteName}」上的未发布草稿`);
+    } else {
+      emit("toast", "已恢复为已发布版本");
+    }
     await refreshList(true, true);
+    return Boolean(res.ok);
   } catch (err) {
     if (!isAuthError(err)) {
       emit("toast", err instanceof Error ? err.message : String(err), "error");
     }
+    return false;
   } finally {
     pushingRemote.value = false;
   }
 }
 
-async function setPostStatusDraft(explicitItem: StudioPostItem | null) {
-  publishMenuOpen.value = false;
+async function setPostStatusDraft(
+  explicitItem: StudioPostItem | null,
+  siteUrls?: string[],
+): Promise<boolean> {
   closeContextMenu();
-  if (pushingRemote.value) return;
+  if (pushingRemote.value) return false;
 
   const targetingActive =
     !explicitItem ||
     isSelected(explicitItem) ||
-    (draft.id && draft.id === explicitItem.id);
-  const targetId = targetingActive ? draft.id : explicitItem?.id;
-  if (!targetId) return;
+    Boolean(draft.docId && explicitItem.docId === draft.docId) ||
+    Boolean(
+      draft.localFilePath &&
+        explicitItem.localFilePath === draft.localFilePath,
+    ) ||
+    Boolean(draft.id && draft.id === explicitItem.id);
 
+  const sourceBindings = targetingActive
+    ? draft.siteBindings.length > 0
+      ? draft.siteBindings
+      : draft.id && draft.siteUrl
+        ? [
+            {
+              siteUrl: draft.siteUrl,
+              postId: draft.id,
+              status: draft.status,
+              publishedAt: draft.publishedAt,
+            },
+          ]
+        : []
+    : (explicitItem?.siteBindings?.length
+        ? explicitItem.siteBindings
+        : explicitItem?.id && explicitItem?.siteUrl
+          ? [
+              {
+                siteUrl: explicitItem.siteUrl,
+                postId: explicitItem.id,
+                status: explicitItem.status,
+                publishedAt: explicitItem.publishedAt,
+              },
+            ]
+          : []);
+  const siteFilter =
+    siteUrls && siteUrls.length > 0 ? new Set(siteUrls) : null;
+  const targetLiveBindings = sourceBindings.filter(
+    (b) => isLiveStatus(b.status) && (!siteFilter || siteFilter.has(b.siteUrl)),
+  );
+  if (targetLiveBindings.length === 0) return false;
+
+  const singleScopedSiteName =
+    siteUrls && siteUrls.length === 1 && targetLiveBindings.length === 1
+      ? siteDisplayForUrl(targetLiveBindings[0]!.siteUrl)
+      : null;
   const titleLabel = targetingActive
     ? draft.title || "无标题"
     : explicitItem?.title || "无标题";
-  if (
-    !window.confirm(`确定撤回「${titleLabel}」为草稿吗？文章将不再对外可访问。`)
-  ) {
-    return;
+  const confirmMessage = singleScopedSiteName
+    ? `确定将在「${singleScopedSiteName}」发布的「${titleLabel}」撤回为草稿吗？该站点将不再对外可访问。`
+    : `确定撤回「${titleLabel}」为草稿吗？文章将不再对外可访问。`;
+  if (!window.confirm(confirmMessage)) {
+    return false;
   }
 
-  const toastMessage = "已转为草稿";
-  if (targetingActive) {
-    await pushToSite("draft", { clearPublishedAt: true, toastMessage });
-    return;
-  }
-
+  const sessionAtStart = docSession;
   pushingRemote.value = true;
   try {
-    const target = await resolvePublishTarget(explicitItem!);
-    await window.studio.saveRemotePost({
-      id: target.id,
-      title: target.title.trim(),
+    let target: PublishTarget;
+    if (targetingActive) {
+      await flushAutoSave();
+      if (docSession !== sessionAtStart || !hasActiveDoc.value) return false;
+      target = buildActivePublishTarget();
+    } else {
+      target = await resolvePublishTarget(explicitItem!);
+    }
+    const res = await window.studio.publishMulti({
+      docId: target.docId || null,
+      localFilePath: target.localFilePath,
+      title: target.title.trim() || "无标题",
+      summary: target.summary,
       body: target.body,
       status: "draft",
       tags: [...target.tags],
+      timeMode: "now",
       publishedAt: null,
-      hasPublishedAt: false,
-      clearPublishedAt: true,
       bibliography: target.bibliography,
       citationStyle: target.citationStyle,
-      localFilePath: target.localFilePath,
-      writeLocal: true,
+      siteUrls: targetLiveBindings.map((b) => b.siteUrl),
+      existingBindings: sourceBindings.map((b) => ({
+        siteUrl: b.siteUrl,
+        postId: b.postId,
+        slug: "slug" in b ? b.slug : undefined,
+        status: b.status,
+        publishedAt: b.publishedAt ?? null,
+        publicPath: "publicPath" in b ? b.publicPath : undefined,
+        updatedAt: "updatedAt" in b ? b.updatedAt : undefined,
+      })),
+      originSiteUrl: target.siteUrl || null,
     });
-    remoteOk.value = true;
-    emit("toast", toastMessage);
+    if (
+      targetingActive &&
+      hasActiveDoc.value &&
+      docSession === sessionAtStart &&
+      res.post
+    ) {
+      loadDraftFromItem(res.post, { discardOutgoing: true });
+    }
+    const fail = res.results.find((r) => !r.ok);
+    if (fail) {
+      emit("toast", fail.error || "部分站点撤回草稿失败", "error");
+    } else if (singleScopedSiteName) {
+      emit("toast", `已将「${singleScopedSiteName}」中的文章转为草稿`);
+    } else {
+      emit("toast", "已转为草稿");
+    }
+    await refreshList(true, true);
+    return res.ok;
+  } catch (err) {
+    if (!isAuthError(err)) {
+      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    }
+    return false;
+  } finally {
+    pushingRemote.value = false;
+  }
+}
+
+async function unbindSiteFromContextMenu(
+  item: StudioPostItem,
+  siteUrl: string,
+) {
+  closeContextMenu();
+  if (pushingRemote.value || busySiteUrls[siteUrl]) return;
+
+  const targetingActive =
+    isSelected(item) ||
+    Boolean(draft.docId && item.docId === draft.docId) ||
+    Boolean(draft.localFilePath && item.localFilePath === draft.localFilePath) ||
+    Boolean(draft.id && item.id === draft.id);
+
+  if (targetingActive) {
+    await requestUnbindSite(siteUrl, { confirmAlways: true });
+    return;
+  }
+
+  const binding =
+    item.siteBindings.find((b) => b.siteUrl === siteUrl) ??
+    (item.id && item.siteUrl === siteUrl
+      ? {
+          siteUrl: item.siteUrl,
+          postId: item.id,
+          status: item.status,
+        }
+      : undefined);
+  const siteName = siteDisplayForUrl(siteUrl);
+  if (binding) {
+    const confirmMsg = isLiveStatus(binding.status)
+      ? `确定从「${siteName}」删除这篇文章吗？本地文档和其他站点不受影响。`
+      : `确定从「${siteName}」删除远端草稿并解除绑定吗？本地文档和其他站点不受影响。`;
+    if (!window.confirm(confirmMsg)) return;
+  }
+
+  busySiteUrls[siteUrl] = "unbinding";
+  try {
+    const existingBindings =
+      item.siteBindings.length > 0
+        ? item.siteBindings.map((b) => ({
+            siteUrl: b.siteUrl,
+            postId: b.postId,
+            slug: b.slug,
+            status: b.status,
+            publishedAt: b.publishedAt,
+            publicPath: b.publicPath,
+            updatedAt: b.updatedAt,
+          }))
+        : item.id && item.siteUrl
+          ? [
+              {
+                siteUrl: item.siteUrl,
+                postId: item.id,
+                slug: item.slug,
+                status: item.status,
+                publishedAt: item.publishedAt,
+                publicPath: item.publicPath,
+                updatedAt: item.updatedAt,
+              },
+            ]
+          : [];
+    const res = await window.studio.unbindPostSite({
+      docId: item.docId ?? null,
+      localFilePath: item.localFilePath,
+      siteUrl,
+      postId: binding?.postId ?? null,
+      existingBindings,
+    });
+    if (!res.ok) {
+      emit("toast", res.error || "解除绑定失败", "error");
+      return;
+    }
+    if (!binding) {
+      emit("toast", `已取消 ${siteName}`);
+    } else if (isLiveStatus(binding.status)) {
+      emit("toast", `已从「${siteName}」删除文章`);
+    } else {
+      emit("toast", `已从「${siteName}」删除远端草稿`);
+    }
     await refreshList(true, true);
   } catch (err) {
     if (!isAuthError(err)) {
       emit("toast", err instanceof Error ? err.message : String(err), "error");
     }
   } finally {
-    pushingRemote.value = false;
+    delete busySiteUrls[siteUrl];
   }
 }
 
@@ -3622,7 +5278,8 @@ async function reloadFromExternal(
 
 async function deleteFromContextMenu(item: StudioPostItem) {
   closeContextMenu();
-  if ((!item.id && !item.localFilePath) || pushingRemote.value) {
+  const hasAnyBinding = (item.siteBindings?.length ?? 0) > 0;
+  if ((!item.id && !item.localFilePath && !hasAnyBinding) || pushingRemote.value) {
     return;
   }
   if (
@@ -3634,27 +5291,44 @@ async function deleteFromContextMenu(item: StudioPostItem) {
   }
   const targetingActive =
     isSelected(item) ||
-    (draft.id && item.id && draft.id === item.id) ||
+    (draft.docId && item.docId && draft.docId === item.docId) ||
     (draft.localFilePath &&
       item.localFilePath &&
-      draft.localFilePath === item.localFilePath);
+      draft.localFilePath === item.localFilePath) ||
+    (draft.id && item.id && draft.id === item.id);
   if (targetingActive) {
     clearTimers();
   }
   pushingRemote.value = true;
   try {
-    if (item.id) {
+    if (hasAnyBinding) {
+      const res = await window.studio.archiveMulti({
+        docId: item.docId ?? null,
+        localFilePath: item.localFilePath,
+        bindings: item.siteBindings.map((b) => ({
+          siteUrl: b.siteUrl,
+          postId: b.postId,
+        })),
+      });
+      if (res.errors && res.errors.length > 0) {
+        emit("toast", res.errors[0]?.error || "部分站点删除失败", "error");
+      } else {
+        emit("toast", "文章已删除");
+      }
+    } else if (item.id) {
       await window.studio.archivePost({
+        siteUrl: item.siteUrl,
         id: item.id,
         localFilePath: item.localFilePath,
       });
+      emit("toast", "文章已删除");
     } else if (item.localFilePath) {
       await window.studio.deleteLocalFile(item.localFilePath);
+      emit("toast", "草稿已删除");
     }
     if (targetingActive) {
       resetEditorState();
     }
-    emit("toast", "文章已删除");
     await refreshList(true, true);
   } catch (err) {
     if (!isAuthError(err)) {
@@ -3665,18 +5339,24 @@ async function deleteFromContextMenu(item: StudioPostItem) {
   }
 }
 
-function openPublicPostUrl(publicPath?: string | null) {
+function openSitePostUrl(
+  siteUrl?: string | null,
+  publicPath?: string | null,
+) {
   closeContextMenu();
-  if (!publicPath || !baseUrl.value) return;
+  if (!publicPath || !siteUrl) return;
   void window.studio.openExternal(
-    `${baseUrl.value.replace(/\/+$/, "")}${publicPath}`,
+    `${siteUrl.replace(/\/+$/, "")}${publicPath}`,
   );
 }
 
-async function copyPublicPostUrl(publicPath?: string | null) {
+async function copySitePostUrl(
+  siteUrl?: string | null,
+  publicPath?: string | null,
+) {
   closeContextMenu();
-  if (!publicPath || !baseUrl.value) return;
-  const fullUrl = `${baseUrl.value.replace(/\/+$/, "")}${publicPath}`;
+  if (!publicPath || !siteUrl) return;
+  const fullUrl = `${siteUrl.replace(/\/+$/, "")}${publicPath}`;
   try {
     await navigator.clipboard.writeText(fullUrl);
     emit("toast", "链接已复制");
@@ -3685,29 +5365,29 @@ async function copyPublicPostUrl(publicPath?: string | null) {
   }
 }
 
-watch(
-  () => [props.config.baseUrl, props.config.username],
-  () => {
-    baseUrl.value = props.config.baseUrl;
-    const nextAccountKey = `${props.config.baseUrl}\0${props.config.username ?? ""}`;
-    const sameAccount = nextAccountKey === lastAccountKey;
-    if (!sameAccount) {
-      lastAccountKey = nextAccountKey;
-      posts.value = [];
-      resolvedPathByKey.clear();
-      search.value = "";
-      loading.value = true;
-      resetEditorState();
-    }
-    void refreshList(sameAccount);
-  },
+const sitesWatchSignature = computed(() =>
+  props.config.sites
+    .map(
+      (s) =>
+        `${s.url}\0${s.authType}\0${s.alias ?? ""}\0${s.username ?? ""}\0${s.features.posts}`,
+    )
+    .join("|"),
 );
+
+watch(sitesWatchSignature, () => {
+  baseUrl.value = props.config.baseUrl;
+  void refreshList(true, true);
+});
 
 let bridgeMirrorTimer: ReturnType<typeof setTimeout> | null = null;
 watch(
   () => ({
     hasActiveDoc: hasActiveDoc.value,
     id: draft.id,
+    docId: draft.docId,
+    siteUrl: draft.siteUrl,
+    targetSites: draft.targetSites,
+    siteBindings: draft.siteBindings,
     slug: draft.slug,
     title: draft.title,
     summary: draft.summary,
@@ -3731,6 +5411,10 @@ watch(
         val.hasActiveDoc
           ? {
               id: val.id || undefined,
+              docId: val.docId || null,
+              siteUrl: val.siteUrl || null,
+              targetSites: [...val.targetSites],
+              siteBindings: val.siteBindings.map((b) => ({ ...b })),
               slug: val.slug || undefined,
               title: val.title,
               summary: val.summary,
@@ -3775,11 +5459,11 @@ function onOffline() {
 function onGlobalPointerDown(event: PointerEvent) {
   const target = event.target;
   if (
-    publishMenuOpen.value &&
+    sitePickerOpen.value &&
     target instanceof Node &&
-    !publishMenuRef.value?.contains(target)
+    !sitePickerRef.value?.contains(target)
   ) {
-    publishMenuOpen.value = false;
+    sitePickerOpen.value = false;
   }
   if (
     contextMenu.value &&
@@ -3792,21 +5476,35 @@ function onGlobalPointerDown(event: PointerEvent) {
 
 function onGlobalKeyDown(event: KeyboardEvent) {
   if (event.key !== "Escape") return;
-  if (scheduleModalOpen.value) {
-    closeScheduleModal();
+  if (historyPreviewEntry.value) {
+    historyPreviewEntry.value = null;
+    return;
+  }
+  if (referencesOpen.value) {
+    referencesOpen.value = false;
+    return;
+  }
+  if (historyOpen.value) {
+    historyOpen.value = false;
+    return;
+  }
+  if (resolvedHistoryOpen.value) {
+    resolvedHistoryOpen.value = false;
     return;
   }
   if (contextMenu.value) {
     closeContextMenu();
     return;
   }
-  if (publishMenuOpen.value) {
-    publishMenuOpen.value = false;
+  if (sitePickerOpen.value) {
+    sitePickerOpen.value = false;
   }
 }
 
 onMounted(() => {
-  void refreshList(false);
+  void refreshList(false, false, { localOnly: true }).then(() =>
+    refreshList(true, true),
+  );
   window.addEventListener("focus", onWindowFocus);
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
@@ -3819,7 +5517,7 @@ onMounted(() => {
     nowMs.value = Date.now();
   }, 30000);
   reconnectTimer = setInterval(() => {
-    if (!remoteOk.value || hasPendingDrafts.value) {
+    if (hasPendingDrafts.value) {
       void flushAndSyncNow();
     }
   }, 15000);
@@ -3865,6 +5563,10 @@ onMounted(() => {
         const stamp = Date.now();
         loadDraftFromItem({
           key: `new:${stamp}`,
+          docId: null,
+          siteUrl: null,
+          targetSites: [],
+          siteBindings: [],
           slug: "",
           title: "",
           summary: "",
@@ -3930,21 +5632,52 @@ onMounted(() => {
     window.studio.onBridgeRefresh(() => {
       void refreshList(true, true);
     }),
+    typeof window.studio?.onAgentEvent === "function"
+      ? window.studio.onAgentEvent((event) => {
+          if (
+            event.type === "comments_changed" &&
+            hasActiveDoc.value &&
+            event.docKey === agentDocKey.value
+          ) {
+            void refreshAgentThreadsForActiveDoc();
+            return;
+          }
+          if (
+            event.type === "document_edited" &&
+            hasActiveDoc.value &&
+            event.docKey === agentDocKey.value
+          ) {
+            syncLiveEditor();
+            cancelPendingAgentAnchors();
+            recordHistory(activeHistoryKey, "before-agent", currentContent());
+            draft.body = event.nextBody;
+            syncCitedBibliography(event.nextBody);
+            docVersion.value += 1;
+            agentDocRevision.value += 1;
+            markDirty();
+            void refreshAgentThreadsForActiveDoc();
+            void nextTick().then(scheduleMeasureCommentAnchors);
+          }
+        })
+      : () => {},
     window.studio.onMenuCommand((cmd) => {
       if (cmd === "new-post") void createNewDraft();
       else if (cmd === "save-local") void flushAndSyncNow();
-      else if (
-        cmd === "push-remote" &&
-        hasActiveDoc.value &&
-        showPublishAction.value
-      ) {
-        void handlePrimaryPublish();
+      else if (cmd === "push-remote" && hasActiveDoc.value) {
+        void openPublishModal();
       }
     }),
   );
 });
 
 onBeforeUnmount(() => {
+  flushPendingAgentAnchors();
+  sheetResizeObserver?.disconnect();
+  sheetResizeObserver = null;
+  if (anchorMeasureRaf !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(anchorMeasureRaf);
+    anchorMeasureRaf = null;
+  }
   clearTimers();
   stopZoteroPolling();
   if (reconnectTimer) {

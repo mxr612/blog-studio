@@ -3,6 +3,9 @@
     <header class="editor-topbar table-topbar">
       <div class="topbar-group topbar-left">
         <span class="topbar-title">友情链接</span>
+        <span v-if="singleSite" class="badge badge-site">
+          {{ siteDisplayName(singleSite.url, singleSite.alias) }}
+        </span>
         <span class="badge">{{ persistedCount }} 条</span>
         <span
           v-if="statusNote"
@@ -37,6 +40,7 @@
         <button
           class="btn btn-primary btn-sm"
           type="button"
+          :disabled="Boolean(loadError)"
           @click="addDraftRow"
         >
           + 新增友链
@@ -44,8 +48,41 @@
       </div>
     </header>
 
+    <div
+      v-if="sites.length > 1"
+      class="links-site-bar"
+      role="tablist"
+      aria-label="选择管理站点"
+    >
+      <button
+        v-for="site in sites"
+        :key="site.url"
+        class="pill-btn"
+        :class="{ active: selectedSiteUrl === site.url }"
+        :aria-selected="selectedSiteUrl === site.url"
+        role="tab"
+        :title="site.url"
+        type="button"
+        @click="selectedSiteUrl = site.url"
+      >
+        {{ siteDisplayName(site.url, site.alias) }}
+      </button>
+    </div>
+
     <div class="table-scroll">
       <div v-if="loading" class="empty-state">加载友链列表...</div>
+
+      <div v-else-if="loadError" class="empty-state">
+        <div style="font-size: 14px; font-weight: 500; color: var(--text)">
+          {{ loadOffline ? "当前站点暂时无法连接" : "加载友链失败" }}
+        </div>
+        <div class="muted" style="font-size: 12.5px">
+          {{ loadError }}
+        </div>
+        <button class="btn btn-primary btn-sm" type="button" @click="load(false)">
+          重试
+        </button>
+      </div>
 
       <div v-else-if="rows.length === 0" class="empty-state">
         <div>还没有添加任何友情链接</div>
@@ -293,7 +330,8 @@ import {
   watch,
   type ComponentPublicInstance,
 } from "vue";
-import type { LinkItem } from "../types/studio";
+import { siteDisplayName } from "@mxr612/blog-cli/site-utils";
+import type { LinkItem, StudioSiteEntry } from "../types/studio";
 
 interface SavedSnapshot {
   name: string;
@@ -322,15 +360,35 @@ interface EditableLinkRow {
 }
 
 const props = defineProps<{
-  siteKey: string;
+  sites: StudioSiteEntry[];
 }>();
 
 const emit = defineEmits<{
   toast: [message: string, kind?: "info" | "error"];
 }>();
 
+const selectedSiteUrl = ref<string>(props.sites[0]?.url ?? "");
+const singleSite = computed(() =>
+  props.sites.length === 1 ? (props.sites[0] ?? null) : null,
+);
+const sitesSignature = computed(() =>
+  props.sites.map((s) => `${s.url}\0${s.authType}\0${s.alias ?? ""}`).join("|"),
+);
+
+watch(
+  () => props.sites,
+  (nextSites) => {
+    if (!nextSites.some((s) => s.url === selectedSiteUrl.value)) {
+      selectedSiteUrl.value = nextSites[0]?.url ?? "";
+    }
+  },
+  { immediate: true, deep: true },
+);
+
 const rows = ref<EditableLinkRow[]>([]);
 const loading = ref(true);
+const loadError = ref("");
+const loadOffline = ref(false);
 const reordering = ref(false);
 const search = ref("");
 const statusNote = ref("");
@@ -505,18 +563,35 @@ function mergeRemoteLinks(remote: LinkItem[], preserveDirty: boolean) {
 }
 
 async function load(silent = false) {
+  const siteUrl = selectedSiteUrl.value;
+  if (!siteUrl) {
+    rows.value = [];
+    loadError.value = "";
+    loadOffline.value = false;
+    loading.value = false;
+    return;
+  }
   const seq = ++loadSeq;
-  const reqSiteKey = props.siteKey;
   if (!silent && rows.value.length === 0) {
     loading.value = true;
   }
   try {
-    const list = await window.studio.listLinks();
-    if (seq !== loadSeq || props.siteKey !== reqSiteKey) return;
-    mergeRemoteLinks(list, silent);
+    const res = await window.studio.listLinks(siteUrl);
+    if (seq !== loadSeq || selectedSiteUrl.value !== siteUrl) return;
+    if (!res.ok) {
+      loadOffline.value = Boolean(res.offline);
+      loadError.value = res.error || "无法连接到站点";
+      rows.value = [];
+      return;
+    }
+    loadError.value = "";
+    loadOffline.value = false;
+    mergeRemoteLinks(res.items, silent);
   } catch (err) {
-    if (seq === loadSeq && props.siteKey === reqSiteKey && !silent && !isAuthError(err)) {
-      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    if (seq === loadSeq && selectedSiteUrl.value === siteUrl) {
+      loadOffline.value = false;
+      loadError.value = err instanceof Error ? err.message : String(err);
+      rows.value = [];
     }
   } finally {
     if (seq === loadSeq) {
@@ -582,9 +657,11 @@ async function commitRow(
   row.errorMsg = "";
   row.saving = true;
   const wasNew = !row.id;
+  const siteUrl = selectedSiteUrl.value;
 
   try {
     const saved = await window.studio.saveLink({
+      siteUrl,
       id: row.id ?? undefined,
       payload: {
         name: row.name.trim(),
@@ -595,6 +672,7 @@ async function commitRow(
         isActive: row.isActive,
       },
     });
+    if (selectedSiteUrl.value !== siteUrl) return;
     row.id = saved.id;
     row.name = saved.name;
     row.url = saved.url;
@@ -673,9 +751,11 @@ async function removeRow(row: EditableLinkRow) {
   }
   const label = row.name.trim() || row.url.trim() || "该友链";
   if (!window.confirm(`确定删除友链“${label}”吗？`)) return;
+  const siteUrl = selectedSiteUrl.value;
   row.saving = true;
   try {
-    await window.studio.deleteLink(row.id);
+    await window.studio.deleteLink({ siteUrl, id: row.id });
+    if (selectedSiteUrl.value !== siteUrl) return;
     rows.value = rows.value.filter((item) => item.key !== row.key);
     flashStatus("已删除友链");
   } catch (err) {
@@ -712,6 +792,9 @@ async function persistReorderedSort() {
 
   if (changed.length === 0) return;
 
+  const siteUrl = selectedSiteUrl.value;
+  if (!siteUrl) return;
+
   reordering.value = true;
   statusNote.value = "正在保存排序...";
   for (const { row, nextSort } of changed) {
@@ -735,6 +818,7 @@ async function persistReorderedSort() {
             isActive: row.isActive,
           });
         const saved = await window.studio.saveLink({
+          siteUrl,
           id: row.id!,
           payload: {
             name: base.name,
@@ -745,6 +829,7 @@ async function persistReorderedSort() {
             isActive: base.isActive,
           },
         });
+        if (selectedSiteUrl.value !== siteUrl) return;
         row.sort = saved.sort;
         if (row.saved) {
           row.saved.sort = saved.sort;
@@ -871,17 +956,16 @@ onActivated(() => {
   void load(rows.value.length > 0);
 });
 
-watch(
-  () => props.siteKey,
-  () => {
-    cleanupDrag();
-    rows.value = [];
-    search.value = "";
-    statusNote.value = "";
-    loading.value = true;
-    void load(false);
-  },
-);
+watch([selectedSiteUrl, sitesSignature], () => {
+  cleanupDrag();
+  rows.value = [];
+  loadError.value = "";
+  loadOffline.value = false;
+  search.value = "";
+  statusNote.value = "";
+  loading.value = true;
+  void load(false);
+});
 
 onMounted(() => {
   window.addEventListener("focus", onWindowFocus);
@@ -890,9 +974,8 @@ onMounted(() => {
     window.studio.onBridgeRefresh(() => {
       void load(true);
     }),
-    window.studio.onConfigChanged((next) => {
-      const nextKey = `${next.baseUrl}\0${next.username ?? ""}`;
-      if (nextKey === props.siteKey) {
+    window.studio.onConfigChanged(() => {
+      if (selectedSiteUrl.value) {
         void load(true);
       }
     }),

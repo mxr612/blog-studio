@@ -14,14 +14,12 @@
     >
       <span
         class="rail-status-dot"
-        :class="statusDotClass"
+        :class="triggerDotClass"
         aria-hidden="true"
       />
-      <span class="rail-trigger-host">{{
-        siteDisplayName(config.baseUrl, config.siteAlias)
-      }}</span>
+      <span class="rail-trigger-host">{{ triggerLabel }}</span>
       <span v-if="config.sites.length > 1" class="rail-site-count">
-        {{ config.sites.length }} 站点
+        {{ triggerCountBadge }}
       </span>
       <span
         v-if="needsInstall"
@@ -34,116 +32,16 @@
       v-if="isOpen"
       class="rail-popover-shell"
       role="dialog"
-      aria-label="站点状态、切换、主题与集成"
+      aria-label="站点管理、主题与集成"
     >
       <div class="rail-popover-card">
-        <!-- 1. 当前站点状态、别名编辑与退出 -->
-        <div class="rail-popover-section">
-          <div class="field-row" style="justify-content: space-between">
-            <div class="field-row" style="gap: 6px; min-width: 0">
-              <span class="rail-status-dot" :class="statusDotClass" />
-              <strong style="font-size: 13px; white-space: nowrap">
-                {{
-                  connectionState === "connected"
-                    ? "已连接站点"
-                    : connectionState === "checking"
-                      ? "正在连接..."
-                      : "离线模式"
-                }}
-              </strong>
-            </div>
-            <span class="badge">{{ statusBadge }}</span>
-          </div>
-
-          <div class="muted rail-auth-meta">
-            <span>{{ config.baseUrl }}</span>
-            <span
-              v-if="
-                connectionState === 'connected' &&
-                connectedPostCount !== null &&
-                config.features.posts
-              "
-            >
-              {{ connectedPostCount }} 篇文章
-            </span>
-            <span v-if="installStatus"> CLI v{{ installStatus.version }} </span>
-          </div>
-
-          <div v-if="!editingAlias" class="rail-alias-row">
-            <span class="muted" style="font-size: 12px">
-              {{ config.siteAlias ? `别名：${config.siteAlias}` : "未设置别名" }}
-            </span>
-            <button
-              class="btn btn-quiet btn-xs"
-              type="button"
-              @click="startAliasEdit"
-            >
-              {{ config.siteAlias ? "编辑别名" : "设置别名" }}
-            </button>
-          </div>
-          <form
-            v-else
-            class="rail-alias-form"
-            @submit.prevent="saveAlias"
-          >
-            <input
-              ref="aliasInputRef"
-              v-model="aliasDraft"
-              class="field-input rail-alias-input"
-              placeholder="输入别名（留空清除）"
-              :disabled="savingAlias"
-              @keydown.esc.stop.prevent="cancelAliasEdit"
-            />
-            <button
-              class="btn btn-primary btn-xs"
-              type="submit"
-              :disabled="savingAlias"
-            >
-              {{ savingAlias ? "保存中" : "保存" }}
-            </button>
-            <button
-              class="btn btn-quiet btn-xs"
-              type="button"
-              :disabled="savingAlias"
-              @click="cancelAliasEdit"
-            >
-              取消
-            </button>
-          </form>
-
-          <div
-            v-if="connectionState === 'offline' && connectionError"
-            class="rail-check-note error"
-          >
-            {{ connectionError }}
-          </div>
-
-          <div class="field-row" style="justify-content: space-between">
-            <span class="muted" style="font-size: 12px">
-              {{
-                config.authType === "bearer"
-                  ? "Bearer Token"
-                  : `已登录${config.username ? `（${config.username}）` : ""}`
-              }}
-            </span>
-            <button
-              class="btn btn-danger btn-sm"
-              type="button"
-              :disabled="loggingOut"
-              @click="logoutSite(config.baseUrl)"
-            >
-              {{ loggingOut ? "退出中..." : "退出登录" }}
-            </button>
-          </div>
-        </div>
-
-        <!-- 2. 多站点切换与添加 -->
+        <!-- 1. 站点管理 -->
         <div class="rail-popover-section">
           <div class="field-row" style="justify-content: space-between">
             <div class="field-row" style="gap: 6px">
-              <span style="font-size: 13px; font-weight: 500">站点</span>
+              <span style="font-size: 13px; font-weight: 500">站点管理</span>
               <span
-                v-if="config.sites.length > 1"
+                v-if="config.sites.length > 0"
                 class="muted"
                 style="font-size: 11px"
               >
@@ -159,52 +57,128 @@
             </button>
           </div>
 
-          <div v-if="otherSites.length > 0" class="rail-saved-sites">
-            <div
-              v-for="site in otherSites"
-              :key="site.url"
-              class="rail-saved-row"
+          <div v-if="config.sites.length === 0" class="rail-empty-sites">
+            <div class="muted" style="font-size: 12px; line-height: 1.5">
+              尚未添加站点。你可以直接撰写和保存本地草稿，随时添加站点后再多站点发布。
+            </div>
+            <button
+              class="btn btn-primary btn-sm"
+              type="button"
+              style="width: 100%"
+              @click="openAddSite()"
             >
-              <button
-                class="btn btn-quiet btn-sm rail-site-switch"
-                type="button"
-                :title="site.url"
-                @click="onSelectOtherSite(site)"
-              >
-                <span class="rail-site-item">
-                  <span class="rail-site-name">
-                    {{ siteDisplayName(site.url, site.alias) }}
-                    <span
-                      v-if="site.authType === 'none'"
-                      class="badge badge-modified"
-                    >
-                      需登录
-                    </span>
-                  </span>
+              + 添加站点
+            </button>
+          </div>
+
+          <div v-else class="rail-saved-sites">
+            <div
+              v-for="site in config.sites"
+              :key="site.url"
+              class="rail-site-card"
+            >
+              <div class="rail-site-card-head">
+                <div class="rail-site-title-wrap">
                   <span
-                    v-if="site.alias || site.username"
-                    class="rail-site-sub"
-                  >
-                    {{
-                      [site.alias ? siteHostLabel(site.url) : "", site.username]
-                        .filter(Boolean)
-                        .join(" · ")
-                    }}
-                  </span>
+                    class="rail-status-dot"
+                    :class="siteDotClass(site)"
+                    aria-hidden="true"
+                  />
+                  <div style="min-width: 0; flex: 1">
+                    <div class="rail-site-name truncate" :title="site.url">
+                      {{ siteDisplayName(site.url, site.alias) }}
+                    </div>
+                    <div class="rail-site-sub truncate">
+                      {{ siteSubtitle(site) }}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  class="badge"
+                  :class="siteStatusBadgeClass(site)"
+                >
+                  {{ siteStatusLabel(site) }}
                 </span>
-              </button>
-              <button
-                class="btn btn-quiet btn-sm"
-                type="button"
-                @click="logoutSite(site.url)"
+              </div>
+
+              <div
+                v-if="
+                  getSiteState(site).state === 'offline' &&
+                  getSiteState(site).error
+                "
+                class="rail-check-note error"
               >
-                移除
-              </button>
+                {{ getSiteState(site).error }}
+              </div>
+
+              <form
+                v-if="editingAliasUrl === site.url"
+                class="rail-alias-form"
+                @submit.prevent="saveAlias(site.url)"
+              >
+                <input
+                  :ref="(el) => setAliasInputRef(site.url, el)"
+                  v-model="aliasDraft"
+                  class="field-input rail-alias-input"
+                  placeholder="输入别名（留空清除）"
+                  :disabled="savingAlias"
+                  @keydown.esc.stop.prevent="cancelAliasEdit"
+                />
+                <button
+                  class="btn btn-primary btn-xs"
+                  type="submit"
+                  :disabled="savingAlias"
+                >
+                  {{ savingAlias ? "保存中" : "保存" }}
+                </button>
+                <button
+                  class="btn btn-quiet btn-xs"
+                  type="button"
+                  :disabled="savingAlias"
+                  @click="cancelAliasEdit"
+                >
+                  取消
+                </button>
+              </form>
+
+              <div class="rail-site-actions">
+                <button
+                  v-if="getSiteState(site).state === 'offline'"
+                  class="btn btn-quiet btn-xs"
+                  type="button"
+                  @click="retrySiteConnection(site)"
+                >
+                  重试
+                </button>
+                <button
+                  class="btn btn-quiet btn-xs"
+                  type="button"
+                  @click="startAliasEdit(site)"
+                >
+                  {{ site.alias ? "别名" : "设置别名" }}
+                </button>
+                <button
+                  class="btn btn-xs"
+                  :class="site.authType === 'none' ? 'btn-primary' : 'btn-quiet'"
+                  type="button"
+                  @click="reAuthSite(site)"
+                >
+                  {{ site.authType === "none" ? "去登录" : "重新登录" }}
+                </button>
+                <button
+                  class="btn btn-quiet btn-xs"
+                  type="button"
+                  :disabled="removingUrl === site.url"
+                  @click="logoutSite(site.url)"
+                >
+                  {{ removingUrl === site.url ? "移除中..." : "移除" }}
+                </button>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- 3. 外观主题 -->
+        <!-- 2. 外观主题 -->
         <div class="rail-popover-section">
           <span style="font-size: 13px; font-weight: 500">外观主题</span>
           <div
@@ -239,6 +213,27 @@
           </div>
         </div>
 
+        <!-- 3. 写作助手配置 -->
+        <div class="rail-popover-section rail-popover-row">
+          <div style="min-width: 0; flex: 1">
+            <div style="font-size: 13px; font-weight: 500">写作助手</div>
+            <div class="muted truncate" style="font-size: 11px">
+              {{
+                agentSettings?.configured
+                  ? `${agentSettings.source === "pi" ? "Pi · " : ""}${agentSettings.activeProviderLabel} · ${agentSettings.activeModelLabel}`
+                  : "未配置模型与 API Key"
+              }}
+            </div>
+          </div>
+          <button
+            class="btn btn-quiet btn-sm"
+            type="button"
+            @click="openAgentSettings"
+          >
+            {{ agentSettings?.configured ? "设置…" : "配置…" }}
+          </button>
+        </div>
+
         <!-- 4. CLI & Skill 自检安装（已自动同步且无冲突时隐藏） -->
         <div v-if="needsInstall" class="rail-popover-section rail-popover-row">
           <div>
@@ -262,23 +257,40 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+  type ComponentPublicInstance,
+} from "vue";
 import {
   normalizeSiteAlias,
   siteDisplayName,
   siteHostLabel,
 } from "@mxr612/blog-cli/site-utils";
 import type {
+  AgentSettingsView,
   InstallStatusView,
   StudioConfigView,
   StudioSiteEntry,
   ThemePreference,
 } from "../types/studio";
 
+type SiteConnectionStatus = {
+  state: "checking" | "connected" | "offline" | "needs-auth";
+  postCount: number | null;
+  error: string;
+};
+
 const props = defineProps<{
   config: StudioConfigView;
   theme: ThemePreference;
   pinned: boolean;
+  agentSettings?: AgentSettingsView | null;
 }>();
 
 const emit = defineEmits<{
@@ -286,39 +298,44 @@ const emit = defineEmits<{
   updated: [config: StudioConfigView];
   "set-theme": [theme: ThemePreference];
   "add-site": [initial?: { url?: string; alias?: string; username?: string }];
+  "open-agent-settings": [];
   toast: [message: string, kind?: "info" | "error"];
 }>();
 
 const wrapRef = ref<HTMLElement | null>(null);
 const hovered = ref(false);
-const loggingOut = ref(false);
+const removingUrl = ref<string | null>(null);
 const installing = ref(false);
 const installStatus = ref<InstallStatusView | null>(null);
 
-const editingAlias = ref(false);
-const aliasDraft = ref(props.config.siteAlias ?? "");
+const editingAliasUrl = ref<string | null>(null);
+const aliasDraft = ref("");
 const savingAlias = ref(false);
-const aliasInputRef = ref<HTMLInputElement | null>(null);
+const aliasInputRefs = new Map<string, HTMLInputElement>();
 
-const connectionState = ref<"checking" | "connected" | "offline">("checking");
-const connectedPostCount = ref<number | null>(null);
-const connectionError = ref("");
+const siteStatuses = reactive<Record<string, SiteConnectionStatus>>({});
 let closeTimer: ReturnType<typeof setTimeout> | null = null;
 let verifySeq = 0;
 
-watch(
-  () => [props.config.baseUrl, props.config.authType, props.config.authSource],
-  ([nextUrl], [prevUrl]) => {
-    if (nextUrl !== prevUrl) {
-      connectionState.value = "checking";
-      connectedPostCount.value = null;
-      connectionError.value = "";
-      editingAlias.value = false;
-      aliasDraft.value = props.config.siteAlias ?? "";
-    }
-    void verifyConnection();
-  },
+function setAliasInputRef(
+  siteUrl: string,
+  el: Element | ComponentPublicInstance | null,
+) {
+  if (el instanceof HTMLInputElement) {
+    aliasInputRefs.set(siteUrl, el);
+  } else {
+    aliasInputRefs.delete(siteUrl);
+  }
+}
+
+const sitesAuthSignature = computed(() =>
+  props.config.sites.map((s) => `${s.url}\0${s.authType}`).join("|"),
 );
+
+watch(sitesAuthSignature, () => {
+  editingAliasUrl.value = null;
+  void verifyAllConnections();
+});
 
 const isOpen = computed(() => props.pinned || hovered.value);
 
@@ -340,34 +357,112 @@ const installHint = computed(() => {
   return `检测到 CLI/Skill 需同步 (v${status.version})`;
 });
 
-const otherSites = computed(() =>
-  props.config.sites.filter((site) => site.url !== props.config.baseUrl),
+function getSiteState(site: StudioSiteEntry): SiteConnectionStatus {
+  if (site.authType === "none") {
+    return { state: "needs-auth", postCount: null, error: "" };
+  }
+  return (
+    siteStatuses[site.url] ?? {
+      state: "checking",
+      postCount: null,
+      error: "",
+    }
+  );
+}
+
+const authenticatedSites = computed(() =>
+  props.config.sites.filter((s) => s.authType !== "none"),
 );
 
-const statusDotClass = computed(() => {
-  if (connectionState.value === "connected") return "ok";
-  if (connectionState.value === "offline") return "error";
-  return "idle";
+const connectedCount = computed(
+  () =>
+    authenticatedSites.value.filter(
+      (s) => getSiteState(s).state === "connected",
+    ).length,
+);
+
+const anyChecking = computed(() =>
+  authenticatedSites.value.some((s) => getSiteState(s).state === "checking"),
+);
+
+const triggerDotClass = computed(() => {
+  if (props.config.sites.length === 0) return "idle";
+  if (connectedCount.value > 0) return "ok";
+  if (anyChecking.value) return "idle";
+  return "error";
 });
 
-const statusBadge = computed(() => {
-  if (connectionState.value === "checking") return "自动验证中";
-  if (connectionState.value === "connected") {
-    return `${props.config.authType} · ${props.config.authSource}`;
+const triggerLabel = computed(() => {
+  if (props.config.sites.length === 0) return "添加站点";
+  const only = props.config.sites[0];
+  if (props.config.sites.length === 1 && only) {
+    return siteDisplayName(only.url, only.alias);
   }
-  return "离线模式";
+  if (anyChecking.value && connectedCount.value === 0) {
+    return `${props.config.sites.length} 站点`;
+  }
+  return `${connectedCount.value}/${props.config.sites.length} 站点`;
 });
+
+const triggerCountBadge = computed(() => `${props.config.sites.length}`);
 
 const triggerTitle = computed(() => {
-  const label =
-    connectionState.value === "connected"
-      ? `已连接 (${props.config.authType})`
-      : connectionState.value === "checking"
-        ? "正在验证连接"
-        : "离线模式";
-  const aliasPart = props.config.siteAlias ? ` (${props.config.siteAlias})` : "";
-  return `${props.config.baseUrl}${aliasPart} · ${label}`;
+  if (props.config.sites.length === 0) {
+    return "尚未添加站点 — 点击添加并连接站点";
+  }
+  return props.config.sites
+    .map((site) => {
+      const state = getSiteState(site);
+      const label =
+        state.state === "connected"
+          ? "已连接"
+          : state.state === "checking"
+            ? "验证中"
+            : state.state === "needs-auth"
+              ? "需登录"
+              : "离线";
+      return `${siteDisplayName(site.url, site.alias)} (${label})`;
+    })
+    .join("\n");
 });
+
+function siteDotClass(site: StudioSiteEntry): string {
+  const state = getSiteState(site).state;
+  if (state === "connected") return "ok";
+  if (state === "offline") return "error";
+  return "idle";
+}
+
+function siteStatusBadgeClass(site: StudioSiteEntry): string {
+  const state = getSiteState(site).state;
+  if (state === "connected") return "badge-published";
+  if (state === "needs-auth") return "badge-modified";
+  return "";
+}
+
+function siteStatusLabel(site: StudioSiteEntry): string {
+  const state = getSiteState(site).state;
+  if (state === "connected") return "已连接";
+  if (state === "checking") return "验证中";
+  if (state === "needs-auth") return "需登录";
+  return "离线";
+}
+
+function siteSubtitle(site: StudioSiteEntry): string {
+  const state = getSiteState(site);
+  const parts: string[] = [];
+  if (site.alias) parts.push(siteHostLabel(site.url));
+  else parts.push(site.url.replace(/^https?:\/\//i, ""));
+  if (site.username) parts.push(site.username);
+  if (
+    state.state === "connected" &&
+    state.postCount !== null &&
+    site.features.posts
+  ) {
+    parts.push(`${state.postCount} 篇`);
+  }
+  return parts.join(" · ");
+}
 
 function clearCloseTimer() {
   if (closeTimer) {
@@ -403,21 +498,22 @@ function togglePinned() {
   }
 }
 
-async function startAliasEdit() {
-  aliasDraft.value = props.config.siteAlias ?? "";
-  editingAlias.value = true;
+async function startAliasEdit(site: StudioSiteEntry) {
+  aliasDraft.value = site.alias ?? "";
+  editingAliasUrl.value = site.url;
   emit("update:pinned", true);
   await nextTick();
-  aliasInputRef.value?.focus();
-  aliasInputRef.value?.select();
+  const input = aliasInputRefs.get(site.url);
+  input?.focus();
+  input?.select();
 }
 
 function cancelAliasEdit() {
-  editingAlias.value = false;
-  aliasDraft.value = props.config.siteAlias ?? "";
+  editingAliasUrl.value = null;
+  aliasDraft.value = "";
 }
 
-async function saveAlias() {
+async function saveAlias(siteUrl: string) {
   if (savingAlias.value) return;
   let normalized: string | undefined;
   try {
@@ -429,10 +525,10 @@ async function saveAlias() {
   savingAlias.value = true;
   try {
     const next = await window.studio.renameSite({
-      url: props.config.baseUrl,
+      url: siteUrl,
       alias: normalized ?? null,
     });
-    editingAlias.value = false;
+    editingAliasUrl.value = null;
     emit("updated", next);
     emit(
       "toast",
@@ -454,16 +550,17 @@ function openAddSite(initial?: {
   emit("add-site", initial);
 }
 
-function onSelectOtherSite(site: StudioSiteEntry) {
-  if (site.authType === "none") {
-    openAddSite({
-      url: site.url,
-      alias: site.alias ?? undefined,
-      username: site.username ?? undefined,
-    });
-    return;
-  }
-  void switchSite(site.url);
+function reAuthSite(site: StudioSiteEntry) {
+  openAddSite({
+    url: site.url,
+    alias: site.alias ?? undefined,
+    username: site.username ?? undefined,
+  });
+}
+
+function openAgentSettings() {
+  closePopover();
+  emit("open-agent-settings");
 }
 
 async function checkInstallStatus() {
@@ -474,49 +571,105 @@ async function checkInstallStatus() {
   }
 }
 
-async function verifyConnection() {
-  const seq = ++verifySeq;
-  if (connectionState.value !== "connected") {
-    connectionState.value = "checking";
-  }
+async function checkSingleSiteConnection(siteUrl: string, seq: number) {
   try {
-    const res = await window.studio.testConnection(props.config.baseUrl);
+    const res = await window.studio.testConnection(siteUrl);
     if (seq !== verifySeq) return;
-    connectionState.value = "connected";
-    connectedPostCount.value = res.postCount;
-    connectionError.value = "";
+    if (res.ok) {
+      siteStatuses[siteUrl] = {
+        state: "connected",
+        postCount: res.postCount,
+        error: "",
+      };
+      return;
+    }
+    if (res.authRequired) {
+      siteStatuses[siteUrl] = {
+        state: "needs-auth",
+        postCount: null,
+        error: "",
+      };
+      return;
+    }
+    siteStatuses[siteUrl] = {
+      state: "offline",
+      postCount: null,
+      error: res.error || "无法连接到站点",
+    };
   } catch (err) {
     if (seq !== verifySeq) return;
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("AUTH_REQUIRED")) return;
-    connectionState.value = "offline";
-    connectedPostCount.value = null;
-    connectionError.value = msg;
+    if (msg.includes("AUTH_REQUIRED")) {
+      siteStatuses[siteUrl] = {
+        state: "needs-auth",
+        postCount: null,
+        error: "",
+      };
+      return;
+    }
+    siteStatuses[siteUrl] = {
+      state: "offline",
+      postCount: null,
+      error: msg,
+    };
   }
 }
 
-async function switchSite(url: string) {
-  closePopover();
-  try {
-    const next = await window.studio.switchSite(url);
-    emit("updated", next);
-    emit("toast", `已切换到 ${siteDisplayName(next.baseUrl, next.siteAlias)}`);
-  } catch (err) {
-    emit("toast", err instanceof Error ? err.message : String(err), "error");
+async function retrySiteConnection(site: StudioSiteEntry) {
+  const seq = verifySeq;
+  siteStatuses[site.url] = {
+    state: "checking",
+    postCount: null,
+    error: "",
+  };
+  await checkSingleSiteConnection(site.url, seq);
+}
+
+async function verifyAllConnections() {
+  const seq = ++verifySeq;
+  const activeUrls = new Set(props.config.sites.map((s) => s.url));
+  for (const key of Object.keys(siteStatuses)) {
+    if (!activeUrls.has(key)) {
+      delete siteStatuses[key];
+    }
   }
+  for (const site of props.config.sites) {
+    if (site.authType === "none") {
+      siteStatuses[site.url] = {
+        state: "needs-auth",
+        postCount: null,
+        error: "",
+      };
+    } else {
+      const prev = siteStatuses[site.url];
+      if (!prev || prev.state !== "connected") {
+        siteStatuses[site.url] = {
+          state: "checking",
+          postCount: prev?.postCount ?? null,
+          error: "",
+        };
+      }
+    }
+  }
+
+  await Promise.allSettled(
+    props.config.sites
+      .filter((s) => s.authType !== "none")
+      .map((site) => checkSingleSiteConnection(site.url, seq)),
+  );
 }
 
 async function logoutSite(url: string) {
-  if (loggingOut.value) return;
-  loggingOut.value = true;
+  if (removingUrl.value) return;
+  removingUrl.value = url;
   try {
     const next = await window.studio.logout(url);
     emit("updated", next);
-    emit("toast", `已退出 ${siteHostLabel(url)}`);
+    emit("toast", `已移除站点 ${siteHostLabel(url)}`);
   } catch (err) {
     emit("toast", err instanceof Error ? err.message : String(err), "error");
   } finally {
-    loggingOut.value = false;
+    removingUrl.value = null;
   }
 }
 
@@ -562,19 +715,24 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (event.key === "Escape" && isOpen.value && !editingAlias.value) {
+  if (event.key !== "Escape") return;
+  if (editingAliasUrl.value) {
+    cancelAliasEdit();
+    return;
+  }
+  if (isOpen.value) {
     closePopover();
   }
 }
 
 function onRefreshCheck() {
   void checkInstallStatus();
-  void verifyConnection();
+  void verifyAllConnections();
 }
 
 onMounted(() => {
   void checkInstallStatus();
-  void verifyConnection();
+  void verifyAllConnections();
   document.addEventListener("pointerdown", onPointerDown);
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("focus", onRefreshCheck);

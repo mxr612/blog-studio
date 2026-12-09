@@ -1,30 +1,33 @@
 <template>
-  <aside
-    class="references-panel"
+  <div
+    class="modal-card references-modal-card"
     :class="{ 'is-drag-over': dragOver }"
-    aria-label="参考文献"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="references-modal-title"
     @dragover.prevent="dragOver = true"
     @dragleave="onDragLeave"
     @drop.prevent="onFileDrop"
   >
-    <div class="references-panel-head">
-      <span class="outline-title" style="margin: 0">参考文献</span>
-      <span class="references-panel-head-right">
-        <span class="muted" style="font-size: 11px">{{
+    <div class="modal-header">
+      <h3 id="references-modal-title" class="modal-title">
+        参考文献<span class="modal-title-count">({{
           citedTotal > 0 && entries.length > citedTotal
             ? `已引 ${citedTotal} / ${entries.length} 条`
             : `${entries.length} 条`
-        }}</span>
-        <button
-          class="btn btn-quiet btn-xs"
-          type="button"
-          aria-label="关闭"
-          @click="emit('close')"
-        >
-          ✕
-        </button>
-      </span>
+        }})</span>
+      </h3>
+      <button
+        class="btn btn-quiet btn-sm modal-close"
+        type="button"
+        aria-label="关闭"
+        @click="emit('close')"
+      >
+        ✕
+      </button>
     </div>
+
+    <div class="references-modal-body">
 
     <div class="references-controls">
       <label class="references-field">
@@ -324,7 +327,8 @@
         </button>
       </div>
     </div>
-  </aside>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">

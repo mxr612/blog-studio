@@ -55,8 +55,188 @@ export interface ZoteroCollectionBinding {
   lastSyncedAt?: string;
 }
 
+export interface PostSiteBinding {
+  siteUrl: string;
+  siteAlias: string | null;
+  siteName: string;
+  postId: string;
+  slug: string;
+  status: PostStatus;
+  publishedAt: string | null;
+  updatedAt: string;
+  publicPath: string;
+  hasDraft: boolean;
+  draftUpdatedAt: string | null;
+  syncState: SyncState;
+  offline?: boolean;
+}
+
+export interface StudioSiteStatus {
+  url: string;
+  alias: string | null;
+  name: string;
+  authenticated: boolean;
+  authInvalid?: boolean;
+  remoteOk: boolean;
+  remoteError: string | null;
+  postsEnabled: boolean;
+}
+
+export interface ExistingPostBindingInput {
+  siteUrl: string;
+  postId: string;
+  slug?: string;
+  status?: PostStatus;
+  publishedAt?: string | null;
+  publicPath?: string;
+  updatedAt?: string;
+}
+
+export interface BindPostSitePayload {
+  docId?: string | null;
+  localFilePath?: string | null;
+  siteUrl: string;
+  title: string;
+  summary?: string;
+  body: string;
+  tags: string[];
+  publishedAt?: string | null;
+  bibliography?: string | null;
+  citationStyle?: CitationStyle | null;
+  existingBindings?: ExistingPostBindingInput[];
+  originSiteUrl?: string | null;
+}
+
+export interface BindPostSiteResult {
+  ok: boolean;
+  alreadyBound?: boolean;
+  offline?: boolean;
+  authInvalid?: boolean;
+  error?: string;
+  docId: string | null;
+  localFilePath: string;
+  targetSites: string[];
+  siteBindings: PostSiteBinding[];
+  binding?: PostSiteBinding;
+  uploadedImageCount?: number;
+  rewrittenBody?: string;
+}
+
+export interface UnbindPostSitePayload {
+  docId?: string | null;
+  localFilePath?: string | null;
+  siteUrl: string;
+  postId?: string | null;
+  existingBindings?: ExistingPostBindingInput[];
+}
+
+export interface UnbindPostSiteResult {
+  ok: boolean;
+  authInvalid?: boolean;
+  error?: string;
+  docId: string | null;
+  localFilePath: string | null;
+  previousLocalFilePath?: string | null;
+  targetSites: string[];
+  siteBindings: PostSiteBinding[];
+  status?: PostStatus;
+  publishedAt?: string | null;
+}
+
+export type PublishTimeMode = "keep" | "now" | "custom";
+
+export interface PublishMultiPayload {
+  docId?: string | null;
+  localFilePath?: string | null;
+  title: string;
+  summary?: string;
+  body: string;
+  status: PostStatus;
+  tags: string[];
+  timeMode: PublishTimeMode;
+  publishedAt: string | null;
+  bibliography?: string | null;
+  citationStyle?: CitationStyle | null;
+  siteUrls: string[];
+  existingBindings?: Array<{
+    siteUrl: string;
+    postId: string;
+    publishedAt?: string | null;
+  }>;
+  originSiteUrl?: string | null;
+}
+
+export interface PublishMultiSiteResult {
+  siteUrl: string;
+  ok: boolean;
+  error?: string;
+  authInvalid?: boolean;
+  post?: StudioPostItem;
+  binding?: PostSiteBinding;
+  uploadedImageCount?: number;
+}
+
+export interface PublishMultiResult {
+  ok: boolean;
+  docId: string;
+  localFilePath: string;
+  targetSites: string[];
+  siteBindings: PostSiteBinding[];
+  results: PublishMultiSiteResult[];
+  post?: StudioPostItem;
+  uploadedImageCount: number;
+  localWriteSkipped?: boolean;
+}
+
+export interface SaveDraftMultiPayload {
+  docId?: string | null;
+  localFilePath?: string | null;
+  title: string;
+  summary?: string;
+  body: string;
+  tags: string[];
+  publishedAt: string | null;
+  hasPublishedAt?: boolean;
+  bibliography?: string | null;
+  citationStyle?: CitationStyle | null;
+  targetSites?: string[];
+  bindings: Array<{
+    siteUrl: string;
+    postId: string;
+    status: PostStatus;
+  }>;
+  existingBindings?: ExistingPostBindingInput[];
+  originSiteUrl?: string | null;
+}
+
+export interface SaveDraftMultiSiteResult {
+  siteUrl: string;
+  ok: boolean;
+  error?: string;
+  authInvalid?: boolean;
+  binding?: PostSiteBinding;
+  uploadedImageCount?: number;
+  rewrittenBody?: string;
+}
+
+export interface SaveDraftMultiResult {
+  ok: boolean;
+  docId?: string | null;
+  localFilePath: string;
+  targetSites?: string[];
+  siteBindings: PostSiteBinding[];
+  results: SaveDraftMultiSiteResult[];
+  uploadedImageCount: number;
+  localWriteSkipped?: boolean;
+  post?: StudioPostItem;
+}
+
 export interface StudioPostItem {
   id?: string;
+  docId?: string | null;
+  siteUrl: string | null;
+  targetSites: string[];
+  siteBindings: PostSiteBinding[];
   slug: string;
   title: string;
   summary: string;
@@ -161,7 +341,11 @@ export interface InstallStatusView {
 }
 
 export interface CommentItem {
+  key: string;
   id: string;
+  siteUrl: string;
+  siteAlias: string | null;
+  siteName: string;
   author: string | null;
   email?: string | null;
   url: string | null;
@@ -183,6 +367,10 @@ export interface LinkItem {
 
 export interface ActiveDraftMirror {
   id?: string;
+  docId?: string | null;
+  siteUrl?: string | null;
+  targetSites?: string[];
+  siteBindings?: PostSiteBinding[];
   slug?: string;
   title: string;
   summary: string;
@@ -205,6 +393,7 @@ export type EditHistoryReason =
   | "edit"
   | "before-external"
   | "before-bridge"
+  | "before-agent"
   | "before-restore"
   | "before-discard"
   | "before-remote"
@@ -225,6 +414,290 @@ export interface EditHistoryEntry extends EditHistoryInput {
   since: string;
 }
 
+export type AgentSettingsSource = "app" | "pi";
+
+export type AgentProviderId =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "deepseek"
+  | "openai-compatible";
+
+export type AgentCacheRetention = "short" | "long" | "none";
+export type AgentThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
+export type AgentEditPermission = "propose" | "ask" | "auto";
+
+export interface AgentProviderPreset {
+  id: AgentProviderId;
+  label: string;
+  defaultModel: string;
+  defaultBaseUrl: string;
+  models: string[];
+}
+
+export interface LocalPiModelView {
+  id: string;
+  name: string;
+  reasoning: boolean;
+}
+
+export interface LocalPiProviderView {
+  id: string;
+  label: string;
+  api: string;
+  baseUrl: string;
+  hasAuth: boolean;
+  authSource: "auth.json" | "models.json" | "env" | "none";
+  models: LocalPiModelView[];
+}
+
+export interface LocalPiConfigView {
+  detected: boolean;
+  dirPath: string;
+  defaultProvider: string;
+  defaultModel: string;
+  providers: LocalPiProviderView[];
+}
+
+export interface AgentSettingsView {
+  source: AgentSettingsSource;
+  provider: AgentProviderId;
+  model: string;
+  baseUrl: string;
+  piProvider: string;
+  piModel: string;
+  cacheRetention: AgentCacheRetention;
+  thinkingLevel: AgentThinkingLevel;
+  editPermission: AgentEditPermission;
+  configured: boolean;
+  hasApiKey: boolean;
+  apiKeyMask: string;
+  activeProviderLabel: string;
+  activeModelLabel: string;
+  presets: AgentProviderPreset[];
+  localPi: LocalPiConfigView | null;
+}
+
+export interface AgentSettingsInput {
+  source?: AgentSettingsSource;
+  provider?: AgentProviderId;
+  model?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  baseUrl?: string;
+  piProvider?: string;
+  piModel?: string;
+  cacheRetention?: AgentCacheRetention;
+  thinkingLevel?: AgentThinkingLevel;
+  editPermission?: AgentEditPermission;
+}
+
+export interface SelectionAnchor {
+  exact: string;
+  prefix: string;
+  suffix: string;
+  headingPath: string[];
+  approxCharOffset: number;
+}
+
+export interface AgentEditProposal {
+  id: string;
+  commentId: string;
+  toolCallId: string | null;
+  baseDocRevision: number;
+  targetText: string;
+  replacement: string;
+  contextBefore: string | null;
+  contextAfter: string | null;
+  rationale: string;
+  status: "pending" | "accepted" | "rejected" | "outdated";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentVisibleToolActivity {
+  toolCallId: string;
+  name: string;
+  label: string;
+  argSummary?: string;
+  status?: "running" | "done" | "error";
+  resultSummary?: string;
+  resultPreview?: string;
+  durationMs?: number;
+  proposalId: string | null;
+}
+
+export type AgentTurnBlock =
+  | {
+      type: "thinking";
+      id: string;
+      text: string;
+    }
+  | {
+      type: "text";
+      id: string;
+      text: string;
+    }
+  | {
+      type: "tool";
+      id: string;
+      toolCallId: string;
+      name: string;
+      label: string;
+      argSummary: string;
+      status: "running" | "done" | "error";
+      resultSummary?: string;
+      resultPreview?: string;
+      durationMs?: number;
+      proposalId?: string | null;
+    }
+  | {
+      type: "proposal";
+      id: string;
+      proposalId: string;
+    };
+
+export interface AgentDisplayMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  tools?: AgentVisibleToolActivity[];
+  blocks?: AgentTurnBlock[];
+  stopReason?: string;
+  timestamp: number;
+}
+
+export interface AgentThreadUsageStats {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export interface AgentCommentThreadSummary {
+  id: string;
+  docKey: string;
+  scopeType: "selection" | "document";
+  status: "open" | "resolved";
+  title: string;
+  anchor: SelectionAnchor | null;
+  anchorStatus: "attached" | "detached";
+  editPermission: AgentEditPermission;
+  pendingProposalCount: number;
+  isStreaming: boolean;
+  usageStats: AgentThreadUsageStats;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentCommentThreadDetail extends AgentCommentThreadSummary {
+  messages: AgentDisplayMessage[];
+  proposals: AgentEditProposal[];
+}
+
+export interface AgentDocumentSnapshotInput {
+  title: string;
+  tags: string[];
+  body: string;
+  docRevision: number;
+  bibliography?: string;
+  postId?: string | null;
+  localFilePath?: string | null;
+  siteUrl?: string | null;
+}
+
+export type AgentStreamEvent =
+  | {
+      type: "comment_created";
+      docKey: string;
+      commentId: string;
+      clientRequestId: string | null;
+      thread: AgentCommentThreadDetail;
+    }
+  | { type: "turn_start"; docKey: string; commentId: string; userText: string }
+  | {
+      type: "steer_queued";
+      docKey: string;
+      commentId: string;
+      steerId: string;
+      text: string;
+      timestamp: number;
+    }
+  | {
+      type: "steer_injected";
+      docKey: string;
+      commentId: string;
+      steerId: string;
+      text: string;
+      timestamp: number;
+    }
+  | { type: "thinking_delta"; docKey: string; commentId: string; delta: string }
+  | { type: "text_delta"; docKey: string; commentId: string; delta: string }
+  | {
+      type: "tool_start";
+      docKey: string;
+      commentId: string;
+      toolCallId: string;
+      toolName: string;
+      label: string;
+      argSummary?: string;
+    }
+  | {
+      type: "tool_end";
+      docKey: string;
+      commentId: string;
+      toolCallId: string;
+      toolName: string;
+      isError: boolean;
+      durationMs?: number;
+      resultSummary?: string;
+      resultPreview?: string;
+    }
+  | {
+      type: "proposal_created";
+      docKey: string;
+      commentId: string;
+      proposal: AgentEditProposal;
+    }
+  | {
+      type: "edit_approval_request";
+      docKey: string;
+      commentId: string;
+      requestId: string;
+      toolCallId: string;
+      targetText: string;
+      replacement: string;
+      rationale: string;
+    }
+  | {
+      type: "edit_approval_resolved";
+      docKey: string;
+      commentId: string;
+      requestId: string;
+      approved: boolean;
+    }
+  | {
+      type: "document_edited";
+      docKey: string;
+      commentId: string;
+      toolCallId: string;
+      prevBody: string;
+      nextBody: string;
+      startOffset: number;
+      endOffset: number;
+      rationale: string;
+    }
+  | {
+      type: "turn_end";
+      docKey: string;
+      commentId: string;
+      thread: AgentCommentThreadDetail | null;
+      aborted?: boolean;
+    }
+  | { type: "turn_error"; docKey: string; commentId: string; error: string }
+  | { type: "comments_changed"; docKey: string };
+
 export interface StudioApi {
   getPreferences: () => Promise<StudioPreferencesView>;
   setTheme: (theme: ThemePreference) => Promise<StudioPreferencesView>;
@@ -236,13 +709,23 @@ export interface StudioApi {
     password: string;
     alias?: string | null;
     setDefault?: boolean;
-  }) => Promise<{ ok: boolean; postCount: number | null; config: StudioConfigView }>;
+  }) => Promise<{
+    ok: boolean;
+    siteUrl: string;
+    postCount: number | null;
+    config: StudioConfigView;
+  }>;
   loginWithToken: (payload: {
     url: string;
     token: string;
     alias?: string | null;
     setDefault?: boolean;
-  }) => Promise<{ ok: boolean; postCount: number | null; config: StudioConfigView }>;
+  }) => Promise<{
+    ok: boolean;
+    siteUrl: string;
+    postCount: number | null;
+    config: StudioConfigView;
+  }>;
   logout: (url?: string) => Promise<StudioConfigView>;
   switchSite: (url: string) => Promise<StudioConfigView>;
   renameSite: (payload: {
@@ -255,6 +738,9 @@ export interface StudioApi {
     authType: string;
     postCount: number | null;
     features: SiteFeatures;
+    offline?: boolean;
+    authRequired?: boolean;
+    error?: string;
   }>;
   getBridgeStatus: () => Promise<{
     running: boolean;
@@ -280,17 +766,56 @@ export interface StudioApi {
     installedFiles: string[];
   }>;
 
-  listPosts: () => Promise<{
+  listPosts: (options?: { localOnly?: boolean }) => Promise<{
     items: StudioPostItem[];
+    localOnly?: boolean;
     remoteOk: boolean;
     authenticated: boolean;
     authInvalid?: boolean;
     remoteError: string | null;
+    siteStatuses: StudioSiteStatus[];
     workspaceDir: string;
     baseUrl: string;
   }>;
-  getPost: (id: string) => Promise<StudioPostItem>;
+  getPost: (
+    payload: string | { siteUrl?: string | null; id: string },
+  ) => Promise<StudioPostItem | null>;
+  publishMulti: (payload: PublishMultiPayload) => Promise<PublishMultiResult>;
+  setPostTargets: (payload: {
+    docId?: string | null;
+    localFilePath?: string | null;
+    targetSites: string[];
+    existingBindings?: ExistingPostBindingInput[];
+  }) => Promise<{
+    docId: string;
+    localFilePath: string | null;
+    targetSites: string[];
+  }>;
+  bindPostSite: (payload: BindPostSitePayload) => Promise<BindPostSiteResult>;
+  unbindPostSite: (payload: UnbindPostSitePayload) => Promise<UnbindPostSiteResult>;
+  saveDraftMulti: (
+    payload: SaveDraftMultiPayload,
+  ) => Promise<SaveDraftMultiResult>;
+  discardDraftMulti: (payload: {
+    docId?: string | null;
+    localFilePath?: string | null;
+    bindings: Array<{ siteUrl: string; postId: string }>;
+  }) => Promise<{
+    ok: boolean;
+    post?: StudioPostItem;
+    localFilePath?: string | null;
+    errors?: Array<{ siteUrl: string; error: string }>;
+  }>;
+  archiveMulti: (payload: {
+    docId?: string | null;
+    localFilePath?: string | null;
+    bindings: Array<{ siteUrl: string; postId: string }>;
+  }) => Promise<{
+    ok: boolean;
+    errors?: Array<{ siteUrl: string; error: string }>;
+  }>;
   saveRemotePost: (payload: {
+    siteUrl?: string | null;
     id?: string;
     title: string;
     summary?: string;
@@ -312,6 +837,7 @@ export interface StudioApi {
     localWriteSkipped?: boolean;
   }>;
   savePostDraft: (payload: {
+    siteUrl?: string | null;
     id: string;
     title: string;
     body: string;
@@ -330,14 +856,21 @@ export interface StudioApi {
     localWriteSkipped?: boolean;
   }>;
   discardPostDraft: (payload: {
+    siteUrl?: string | null;
     id: string;
     localFilePath?: string | null;
   }) => Promise<{ post: StudioPostItem; localFilePath: string }>;
   archivePost: (
-    payload: string | { id: string; localFilePath?: string | null },
+    payload:
+      | string
+      | { siteUrl?: string | null; id: string; localFilePath?: string | null },
   ) => Promise<{ ok: boolean; id: string; status: string }>;
-  translatePost: (id: string) => Promise<StudioPostItem>;
-  summarizePost: (id: string) => Promise<StudioPostItem>;
+  translatePost: (
+    payload: string | { siteUrl?: string | null; id: string },
+  ) => Promise<StudioPostItem>;
+  summarizePost: (
+    payload: string | { siteUrl?: string | null; id: string },
+  ) => Promise<StudioPostItem>;
   readLocalFile: (filePath: string) => Promise<{
     filePath: string;
     id?: string;
@@ -354,6 +887,9 @@ export interface StudioApi {
   }>;
   saveLocalFile: (payload: {
     filePath?: string | null;
+    docId?: string | null;
+    targetSites?: string[];
+    existingBindings?: ExistingPostBindingInput[];
     post: {
       id?: string;
       slug?: string;
@@ -369,16 +905,22 @@ export interface StudioApi {
       translationStatus?: string;
       updatedAt?: string;
     };
-  }) => Promise<{ filePath: string; id?: string | null }>;
+  }) => Promise<{ filePath: string; id?: string | null; docId?: string | null }>;
   deleteLocalFile: (filePath: string) => Promise<{ ok: boolean }>;
   uploadImageBytes: (payload: {
     bytes: Uint8Array;
     filename: string;
-  }) => Promise<{ url: string; offline?: boolean }>;
+    siteUrl?: string | null;
+    localFilePath?: string | null;
+  }) => Promise<{ url: string; offline?: boolean; stagedLocal?: boolean }>;
   setActiveDraft: (draft: ActiveDraftMirror | null) => Promise<{ ok: boolean }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
 
-  listComments: (query?: { page?: number; status?: string }) => Promise<{
+  listComments: (query?: {
+    page?: number;
+    status?: string;
+    siteUrl?: string | null;
+  }) => Promise<{
     items: CommentItem[];
     mode: "pending" | "all";
     pendingCount?: number;
@@ -386,10 +928,16 @@ export interface StudioApi {
     pageSize: number;
     total: number;
     totalPages: number;
+    siteErrors?: Array<{
+      siteUrl: string;
+      siteName: string;
+      error: string;
+      authInvalid?: boolean;
+    }>;
   }>;
   moderateComment: (
     id: string,
-    payload: { status: string; reply?: string },
+    payload: { status: string; reply?: string; siteUrl?: string },
   ) => Promise<{
     ok: boolean;
     status: string;
@@ -398,21 +946,38 @@ export interface StudioApi {
     addedRules?: { kind: string; value: string }[];
   }>;
 
-  listLinks: () => Promise<LinkItem[]>;
+  listLinks: (siteUrl?: string | null) => Promise<{
+    ok: boolean;
+    items: LinkItem[];
+    offline?: boolean;
+    authRequired?: boolean;
+    error?: string;
+  }>;
   saveLink: (payload: {
+    siteUrl?: string | null;
     id?: string;
     payload: Record<string, unknown>;
   }) => Promise<LinkItem>;
-  deleteLink: (id: string) => Promise<{ ok: boolean }>;
+  deleteLink: (
+    payload: string | { siteUrl?: string | null; id: string },
+  ) => Promise<{ ok: boolean }>;
 
-  listEditHistory: (payload: { docKey: string }) => Promise<EditHistoryEntry[]>;
+  listEditHistory: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+  }) => Promise<EditHistoryEntry[]>;
   recordEditHistory: (payload: {
     docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
     entry: EditHistoryInput;
   }) => Promise<EditHistoryEntry[]>;
   migrateEditHistory: (payload: {
     fromKey: string;
     toKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
   }) => Promise<EditHistoryEntry[]>;
 
   listZoteroCollections: (payload?: {
@@ -443,38 +1008,148 @@ export interface StudioApi {
   getZoteroBinding: (payload: {
     postId?: string | null;
     localFilePath?: string | null;
+    siteUrl?: string | null;
   }) => Promise<ZoteroCollectionBinding | null>;
   setZoteroBinding: (payload: {
     postId?: string | null;
     localFilePath?: string | null;
+    siteUrl?: string | null;
     binding: ZoteroCollectionBinding;
   }) => Promise<ZoteroCollectionBinding>;
   clearZoteroBinding: (payload: {
     postId?: string | null;
     localFilePath?: string | null;
+    siteUrl?: string | null;
   }) => Promise<{ ok: boolean }>;
   migrateZoteroBinding: (payload: {
     fromLocalFilePath?: string | null;
     toPostId?: string | null;
+    siteUrl?: string | null;
   }) => Promise<ZoteroCollectionBinding | null>;
 
   getBibPool: (payload: {
     postId?: string | null;
     localFilePath?: string | null;
+    siteUrl?: string | null;
   }) => Promise<string>;
   setBibPool: (payload: {
     postId?: string | null;
     localFilePath?: string | null;
+    siteUrl?: string | null;
     bibtex: string;
   }) => Promise<void>;
   clearBibPool: (payload: {
     postId?: string | null;
     localFilePath?: string | null;
+    siteUrl?: string | null;
   }) => Promise<{ ok: boolean }>;
   migrateBibPool: (payload: {
     fromLocalFilePath?: string | null;
     toPostId?: string | null;
+    siteUrl?: string | null;
   }) => Promise<boolean>;
+
+  getAgentSettings: () => Promise<AgentSettingsView>;
+  saveAgentSettings: (payload: AgentSettingsInput) => Promise<AgentSettingsView>;
+  testAgentSettings: (
+    payload?: AgentSettingsInput,
+  ) => Promise<{ ok: boolean; model?: string; provider?: string; error?: string }>;
+  listAgentComments: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+    currentMarkdown?: string;
+  }) => Promise<AgentCommentThreadSummary[]>;
+  getAgentComment: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+    commentId: string;
+    currentMarkdown?: string;
+  }) => Promise<AgentCommentThreadDetail | null>;
+  createAgentComment: (payload: {
+    docKey: string;
+    scopeType: "selection" | "document";
+    anchor?: SelectionAnchor | null;
+    editPermission?: AgentEditPermission;
+    prompt: string;
+    clientRequestId?: string;
+    document: AgentDocumentSnapshotInput;
+  }) => Promise<AgentCommentThreadDetail>;
+  replyAgentComment: (payload: {
+    docKey: string;
+    commentId: string;
+    prompt: string;
+    document: AgentDocumentSnapshotInput;
+  }) => Promise<AgentCommentThreadDetail>;
+  steerAgentComment: (payload: {
+    docKey: string;
+    commentId: string;
+    prompt: string;
+    document: AgentDocumentSnapshotInput;
+  }) => Promise<
+    | { ok: true; status: "queued"; steerId: string }
+    | { ok: false; status: "not_running" }
+  >;
+  abortAgentTurn: (payload: { commentId: string }) => Promise<{ ok: boolean }>;
+  resolveAgentComment: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+    commentId: string;
+    resolved?: boolean;
+    document?: AgentDocumentSnapshotInput;
+  }) => Promise<AgentCommentThreadSummary | null>;
+  updateAgentCommentPermission: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+    commentId: string;
+    editPermission: AgentEditPermission;
+  }) => Promise<AgentCommentThreadSummary | null>;
+  deleteAgentComment: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+    commentId: string;
+  }) => Promise<{ ok: boolean }>;
+  updateAgentProposalStatus: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+    commentId: string;
+    proposalId: string;
+    status: "pending" | "accepted" | "rejected" | "outdated";
+    appliedEdit?: {
+      prevBody: string;
+      nextBody: string;
+      startOffset: number;
+      endOffset: number;
+      replacement?: string;
+    };
+  }) => Promise<AgentEditProposal | null>;
+  updateAgentCommentAnchors: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+    updates: Array<{
+      commentId: string;
+      anchor: SelectionAnchor;
+      anchorStatus?: "attached" | "detached";
+    }>;
+  }) => Promise<{ ok: boolean; updatedCount: number }>;
+  respondAgentEditApproval: (payload: {
+    requestId: string;
+    approved: boolean;
+    alwaysAllow?: boolean;
+    reason?: string;
+  }) => Promise<{ ok: boolean }>;
+  migrateAgentDoc: (payload: {
+    fromKey: string;
+    toKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+  }) => Promise<{ ok: boolean }>;
 
   onConfigChanged: (cb: (config: StudioConfigView) => void) => () => void;
   onThemeUpdated: (cb: (prefs: StudioPreferencesView) => void) => () => void;
@@ -486,6 +1161,7 @@ export interface StudioApi {
   ) => () => void;
   onBridgeRefresh: (cb: (payload: { at: string }) => void) => () => void;
   onMenuCommand: (cb: (command: string) => void) => () => void;
+  onAgentEvent: (cb: (event: AgentStreamEvent) => void) => () => void;
   onFlushBeforeClose: (cb: () => Promise<void> | void) => () => void;
 }
 

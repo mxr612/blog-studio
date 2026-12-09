@@ -1,0 +1,2540 @@
+<template>
+  <aside class="agent-margin" aria-label="写作助手未解决对话">
+    <div v-if="!settingsConfigured" class="agent-unconfigured-banner">
+      <p class="agent-unconfigured-text">
+        尚未配置写作助手模型或 API Key。
+      </p>
+      <button
+        class="btn btn-primary btn-xs"
+        type="button"
+        @click="emit('open-settings')"
+      >
+        前往配置…
+      </button>
+    </div>
+
+    <!-- Anchored Margin Canvas (Only Open / Unresolved Conversations, Always Expanded) -->
+    <div
+      class="agent-margin-canvas"
+      :style="{ minHeight: `${Math.max(120, layoutResult.totalHeight)}px` }"
+    >
+      <!-- New Comment Composer Card (Anchored to Selection or Document Top) -->
+      <div
+        v-if="composerVisible"
+        :ref="(el) => setSlotRef('__composer__', el)"
+        class="agent-margin-slot is-focused"
+        :style="{
+          transform: `translateY(${layoutResult.tops['__composer__'] ?? 0}px)`,
+        }"
+      >
+        <form class="agent-composer-card" @submit.prevent="submitNewComment">
+          <div v-if="composerMode === 'document'" class="agent-composer-top">
+            <span class="badge">全文评论</span>
+          </div>
+
+          <textarea
+            ref="newCommentInputRef"
+            v-model="newCommentPrompt"
+            class="agent-textarea"
+            rows="3"
+            :placeholder="
+              composerMode === 'selection'
+                ? '输入针对该段选区的修改意见、润色要求或提问（Enter 发送，Shift+Enter 换行）...'
+                : '输入针对全篇文章的审校、结构或风格问题（Enter 发送，Shift+Enter 换行）...'
+            "
+            :disabled="creatingComment"
+            @keydown="onNewCommentKeydown"
+          />
+          <div v-if="composerError" class="agent-error-text">
+            {{ composerError }}
+          </div>
+          <div class="agent-composer-footer">
+            <div
+              class="segmented agent-perm-segmented"
+              role="group"
+              aria-label="编辑授权级别"
+              title="编辑授权级别"
+            >
+              <button
+                type="button"
+                title="只生成修改建议卡片，不直接改动正文"
+                :class="{ active: composerEditPermission === 'propose' }"
+                @click="setComposerPermission('propose')"
+              >
+                仅建议
+              </button>
+              <button
+                type="button"
+                title="助手直接编辑正文前会请求确认"
+                :class="{ active: composerEditPermission === 'ask' }"
+                @click="setComposerPermission('ask')"
+              >
+                询问
+              </button>
+              <button
+                type="button"
+                title="允许助手直接编辑正文并自动留存历史"
+                :class="{ active: composerEditPermission === 'auto' }"
+                @click="setComposerPermission('auto')"
+              >
+                自动
+              </button>
+            </div>
+            <div class="agent-reply-actions">
+              <button
+                class="btn btn-quiet btn-xs"
+                type="button"
+                @click="cancelComposer"
+              >
+                取消
+              </button>
+              <button
+                class="btn btn-primary btn-xs"
+                type="submit"
+                :disabled="creatingComment || !newCommentPrompt.trim()"
+              >
+                {{ creatingComment ? "发送中..." : "发送" }}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <!-- Always-Expanded Unresolved Thread Cards -->
+      <div
+        v-for="thread in openThreads"
+        :key="thread.id"
+        :ref="(el) => setSlotRef(thread.id, el)"
+        class="agent-margin-slot"
+        :class="{
+          'is-focused': !composerVisible && selectedCommentId === thread.id,
+        }"
+        :style="{
+          transform: `translateY(${layoutResult.tops[thread.id] ?? 0}px)`,
+        }"
+        @pointerdown="emit('select-comment', thread.id)"
+      >
+        <div
+          class="agent-card-expanded"
+          :class="{
+            'is-focused': !composerVisible && selectedCommentId === thread.id,
+          }"
+        >
+          <div class="agent-detail-bar">
+            <div class="agent-detail-anchor-meta" style="min-width: 0; flex: 1">
+              <button
+                v-if="
+                  thread.scopeType === 'selection' &&
+                  thread.anchorStatus === 'attached'
+                "
+                type="button"
+                class="badge"
+                style="cursor: pointer"
+                title="点击定位到正文选区"
+                @click.stop="emit('scroll-to-anchor', thread.id)"
+              >
+                选区
+              </button>
+              <span v-else class="badge">
+                {{ thread.scopeType === "selection" ? "选区" : "全文" }}
+              </span>
+              <span
+                v-if="
+                  thread.scopeType === 'selection' &&
+                  thread.anchorStatus === 'detached'
+                "
+                class="badge badge-modified"
+              >
+                原文已变动
+              </span>
+            </div>
+            <div class="agent-detail-actions">
+              <button
+                class="btn btn-quiet btn-xs"
+                type="button"
+                title="删除评论"
+                @click.stop="removeThread(thread.id)"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="
+              thread.scopeType === 'selection' &&
+              thread.anchorStatus === 'detached' &&
+              thread.anchor
+            "
+            class="agent-detail-anchor"
+            title="原文选区已改动"
+          >
+            <div class="agent-anchor-quote">
+              {{ truncateText(thread.anchor.exact, 140) }}
+            </div>
+          </div>
+          <div v-else-if="thread.scopeType === 'document'" class="agent-detail-anchor">
+            <div class="agent-thread-title" style="font-size: 12px">
+              {{ thread.title || "全文讨论" }}
+            </div>
+          </div>
+
+          <div class="agent-messages-wrap">
+            <div
+              :ref="(el) => setMessagesScrollRef(thread.id, el)"
+              class="agent-messages-list"
+              @scroll="onMessagesScroll(thread.id)"
+            >
+              <div
+                v-if="!getDetail(thread.id) && !isThreadStreaming(thread.id)"
+                class="muted"
+                style="font-size: 12px; padding: 4px 2px"
+              >
+                正在加载对话…
+              </div>
+
+              <template v-for="detail in [getDetail(thread.id)]" :key="thread.id">
+                <template v-if="detail">
+                  <div
+                    v-for="msg in detail.messages"
+                    :key="msg.id"
+                    class="agent-msg"
+                    :class="`is-${msg.role}`"
+                  >
+                    <div class="agent-msg-head">
+                      <span class="agent-msg-role">
+                        {{ msg.role === "user" ? "我" : "助手" }}
+                      </span>
+                      <button
+                        v-if="msg.role === 'assistant' && msg.text"
+                        type="button"
+                        class="agent-msg-copy-btn"
+                        @click="copyReplyText(msg.id, msg.text)"
+                      >
+                        {{ copiedMessageId === msg.id ? "已复制" : "复制" }}
+                      </button>
+                    </div>
+
+                    <!-- User message -->
+                    <div v-if="msg.role === 'user'" class="agent-msg-body">
+                      {{ msg.text }}
+                    </div>
+
+                    <!-- Persisted Assistant Message: Collapsed Process Group -> Reply Text -> Bottom Proposals -->
+                    <template v-else-if="msg.blocks && msg.blocks.length > 0">
+                      <template
+                        v-for="parts in [partitionTurnBlocks(msg.blocks)]"
+                        :key="msg.id"
+                      >
+                        <div
+                          v-if="parts.processBlocks.length > 0"
+                          class="agent-process-group"
+                        >
+                          <button
+                            type="button"
+                            class="agent-process-toggle"
+                            @click="toggleExpand(expandedProcessIds, msg.id)"
+                          >
+                            <span class="agent-tool-status-icon">✓</span>
+                            <span>{{
+                              formatProcessSummary(parts.processBlocks)
+                            }}</span>
+                            <span class="agent-chevron">
+                              {{ expandedProcessIds[msg.id] ? "▾" : "▸" }}
+                            </span>
+                          </button>
+
+                          <div
+                            v-if="expandedProcessIds[msg.id]"
+                            class="agent-process-group-body"
+                          >
+                            <template
+                              v-for="pBlock in parts.processBlocks"
+                              :key="pBlock.id"
+                            >
+                              <div
+                                v-if="pBlock.type === 'thinking'"
+                                class="agent-thinking-card"
+                              >
+                                <button
+                                  type="button"
+                                  class="agent-thinking-toggle"
+                                  @click="
+                                    toggleExpand(expandedThinkingIds, pBlock.id)
+                                  "
+                                >
+                                  <span class="agent-thinking-dot" />
+                                  <span>深度思考</span>
+                                  <span class="agent-chevron">
+                                    {{
+                                      expandedThinkingIds[pBlock.id] ? "▾" : "▸"
+                                    }}
+                                  </span>
+                                </button>
+                                <div
+                                  v-if="expandedThinkingIds[pBlock.id]"
+                                  class="agent-thinking-body"
+                                >
+                                  {{ pBlock.text }}
+                                </div>
+                              </div>
+
+                              <div
+                                v-else-if="pBlock.type === 'tool'"
+                                class="agent-tool-row"
+                                :class="`is-${pBlock.status}`"
+                              >
+                                <button
+                                  type="button"
+                                  class="agent-tool-row-head"
+                                  :disabled="!pBlock.resultPreview"
+                                  @click="
+                                    pBlock.resultPreview &&
+                                    toggleExpand(expandedToolIds, pBlock.id)
+                                  "
+                                >
+                                  <span
+                                    class="agent-tool-status-icon"
+                                    aria-hidden="true"
+                                  >
+                                    {{ pBlock.status === "error" ? "!" : "✓" }}
+                                  </span>
+                                  <span class="agent-tool-name">{{
+                                    pBlock.label
+                                  }}</span>
+                                  <span
+                                    v-if="pBlock.argSummary"
+                                    class="agent-tool-arg truncate"
+                                  >
+                                    {{ pBlock.argSummary }}
+                                  </span>
+                                  <span class="agent-tool-meta">
+                                    <span v-if="pBlock.resultSummary">{{
+                                      pBlock.resultSummary
+                                    }}</span>
+                                    <span v-if="pBlock.durationMs !== undefined">
+                                      · {{ formatDuration(pBlock.durationMs) }}
+                                    </span>
+                                    <span
+                                      v-if="pBlock.resultPreview"
+                                      class="agent-chevron"
+                                    >
+                                      {{ expandedToolIds[pBlock.id] ? "▾" : "▸" }}
+                                    </span>
+                                  </span>
+                                </button>
+                                <pre
+                                  v-if="
+                                    expandedToolIds[pBlock.id] &&
+                                    pBlock.resultPreview
+                                  "
+                                  class="agent-tool-preview"
+                                >{{ pBlock.resultPreview }}</pre>
+                              </div>
+                            </template>
+                          </div>
+                        </div>
+
+                        <!-- eslint-disable vue/no-v-html -->
+                        <div
+                          v-for="tBlock in parts.textBlocks"
+                          :key="tBlock.id"
+                          class="agent-md"
+                          @click="onMarkdownClick"
+                          v-html="renderSettledMarkdown(tBlock.text)"
+                        />
+                        <!-- eslint-enable vue/no-v-html -->
+
+                        <template
+                          v-for="prBlock in parts.proposalBlocks"
+                          :key="prBlock.id"
+                        >
+                          <template
+                            v-for="prop in [
+                              findProposalById(detail, prBlock.proposalId),
+                            ]"
+                            :key="prBlock.proposalId"
+                          >
+                            <div
+                              v-if="prop"
+                              class="agent-diff-card"
+                              :class="[
+                                `is-${prop.status}`,
+                                {
+                                  'is-settled':
+                                    isProposalSettled(prop.status) &&
+                                    !expandedProposalIds[prop.id],
+                                },
+                              ]"
+                            >
+                              <template
+                                v-if="
+                                  isProposalSettled(prop.status) &&
+                                  !expandedProposalIds[prop.id]
+                                "
+                              >
+                                <button
+                                  type="button"
+                                  class="agent-diff-settled-row"
+                                  @click="
+                                    toggleExpand(expandedProposalIds, prop.id)
+                                  "
+                                >
+                                  <span class="agent-diff-title">{{
+                                    prop.targetText ? "修改建议" : "写入正文"
+                                  }}</span>
+                                  <span
+                                    class="badge"
+                                    :class="proposalBadgeClass(prop.status)"
+                                  >
+                                    {{ proposalStatusLabel(prop.status) }}
+                                  </span>
+                                  <span
+                                    class="muted truncate"
+                                    style="flex: 1; text-align: left"
+                                  >
+                                    {{ prop.rationale }}
+                                  </span>
+                                  <span class="agent-chevron">▸</span>
+                                </button>
+                              </template>
+                              <template v-else>
+                                <div class="agent-diff-head">
+                                  <span class="agent-diff-title">{{
+                                    prop.targetText ? "修改建议" : "写入正文"
+                                  }}</span>
+                                  <div class="field-row" style="gap: 4px">
+                                    <span
+                                      class="badge"
+                                      :class="proposalBadgeClass(prop.status)"
+                                    >
+                                      {{ proposalStatusLabel(prop.status) }}
+                                    </span>
+                                    <button
+                                      v-if="isProposalSettled(prop.status)"
+                                      type="button"
+                                      class="btn btn-quiet btn-xs"
+                                      @click="
+                                        toggleExpand(expandedProposalIds, prop.id)
+                                      "
+                                    >
+                                      收起
+                                    </button>
+                                  </div>
+                                </div>
+                                <div
+                                  v-if="prop.rationale"
+                                  class="agent-diff-rationale"
+                                >
+                                  {{ prop.rationale }}
+                                </div>
+                                <div
+                                  v-if="prop.targetText"
+                                  class="agent-diff-block is-del"
+                                >
+                                  <span class="agent-diff-sign">-</span>
+                                  <pre>{{ prop.targetText }}</pre>
+                                </div>
+                                <div class="agent-diff-block is-add">
+                                  <span class="agent-diff-sign">+</span>
+                                  <pre>{{
+                                    prop.replacement || "（删除该段）"
+                                  }}</pre>
+                                </div>
+                                <div
+                                  v-if="prop.status === 'pending'"
+                                  class="agent-diff-actions"
+                                >
+                                  <button
+                                    type="button"
+                                    class="btn btn-primary btn-xs"
+                                    @click="
+                                      emit('apply-proposal', {
+                                        commentId: thread.id,
+                                        proposal: prop,
+                                        resolveAfter: true,
+                                      })
+                                    "
+                                  >
+                                    {{
+                                      prop.targetText ? "接受并解决" : "写入并解决"
+                                    }}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    @click="
+                                      emit('apply-proposal', {
+                                        commentId: thread.id,
+                                        proposal: prop,
+                                        resolveAfter: false,
+                                      })
+                                    "
+                                  >
+                                    {{
+                                      prop.targetText ? "接受修改" : "写入正文"
+                                    }}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="btn btn-quiet btn-xs"
+                                    @click="rejectProposal(thread.id, prop.id)"
+                                  >
+                                    忽略
+                                  </button>
+                                </div>
+                              </template>
+                            </div>
+                          </template>
+                        </template>
+                      </template>
+                    </template>
+
+                    <!-- Fallback for legacy messages without blocks -->
+                    <template v-else>
+                      <div
+                        v-if="msg.tools && msg.tools.length > 0"
+                        class="agent-process-group"
+                      >
+                        <button
+                          type="button"
+                          class="agent-process-toggle"
+                          @click="toggleExpand(expandedProcessIds, msg.id)"
+                        >
+                          <span class="agent-tool-status-icon">✓</span>
+                          <span>调用了 {{ msg.tools.length }} 个工具</span>
+                          <span class="agent-chevron">
+                            {{ expandedProcessIds[msg.id] ? "▾" : "▸" }}
+                          </span>
+                        </button>
+                        <div
+                          v-if="expandedProcessIds[msg.id]"
+                          class="agent-process-group-body"
+                        >
+                          <div
+                            v-for="tool in msg.tools"
+                            :key="tool.toolCallId"
+                            class="agent-tool-row is-done"
+                          >
+                            <div class="agent-tool-row-head">
+                              <span class="agent-tool-status-icon">✓</span>
+                              <span class="agent-tool-name">{{ tool.label }}</span>
+                              <span
+                                v-if="tool.argSummary"
+                                class="agent-tool-arg truncate"
+                              >
+                                {{ tool.argSummary }}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- eslint-disable vue/no-v-html -->
+                      <div
+                        v-if="msg.text"
+                        class="agent-md"
+                        @click="onMarkdownClick"
+                        v-html="renderSettledMarkdown(msg.text)"
+                      />
+                      <!-- eslint-enable vue/no-v-html -->
+                    </template>
+                  </div>
+
+                  <!-- Unlinked fallback proposals (legacy) -->
+                  <div
+                    v-for="proposal in getUnlinkedProposals(detail)"
+                    :key="proposal.id"
+                    class="agent-diff-card"
+                    :class="`is-${proposal.status}`"
+                  >
+                    <div class="agent-diff-head">
+                      <span class="agent-diff-title">{{
+                        proposal.targetText ? "修改建议" : "写入正文"
+                      }}</span>
+                      <span
+                        class="badge"
+                        :class="proposalBadgeClass(proposal.status)"
+                      >
+                        {{ proposalStatusLabel(proposal.status) }}
+                      </span>
+                    </div>
+                    <div v-if="proposal.rationale" class="agent-diff-rationale">
+                      {{ proposal.rationale }}
+                    </div>
+                    <div
+                      v-if="proposal.targetText"
+                      class="agent-diff-block is-del"
+                    >
+                      <span class="agent-diff-sign">-</span>
+                      <pre>{{ proposal.targetText }}</pre>
+                    </div>
+                    <div class="agent-diff-block is-add">
+                      <span class="agent-diff-sign">+</span>
+                      <pre>{{ proposal.replacement || "（删除该段）" }}</pre>
+                    </div>
+                    <div
+                      v-if="proposal.status === 'pending'"
+                      class="agent-diff-actions"
+                    >
+                      <button
+                        type="button"
+                        class="btn btn-primary btn-xs"
+                        @click="
+                          emit('apply-proposal', {
+                            commentId: thread.id,
+                            proposal,
+                            resolveAfter: true,
+                          })
+                        "
+                      >
+                        {{ proposal.targetText ? "接受并解决" : "写入并解决" }}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        @click="
+                          emit('apply-proposal', {
+                            commentId: thread.id,
+                            proposal,
+                            resolveAfter: false,
+                          })
+                        "
+                      >
+                        {{ proposal.targetText ? "接受修改" : "写入正文" }}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-quiet btn-xs"
+                        @click="rejectProposal(thread.id, proposal.id)"
+                      >
+                        忽略
+                      </button>
+                    </div>
+                  </div>
+                </template>
+              </template>
+
+              <!-- Sealed Pre-Steer Live Segments -->
+              <template v-if="isThreadStreaming(thread.id)">
+                <div
+                  v-for="item in getLiveHistory(thread.id)"
+                  :key="item.id"
+                  class="agent-msg"
+                  :class="`is-${item.role}`"
+                >
+                  <div class="agent-msg-head">
+                    <span class="agent-msg-role">
+                      {{ item.role === "user" ? "我" : "助手" }}
+                    </span>
+                  </div>
+                  <div v-if="item.role === 'user'" class="agent-msg-body">
+                    {{ item.text }}
+                  </div>
+                  <template v-else>
+                    <template
+                      v-for="parts in [partitionLiveBlocks(item.blocks)]"
+                      :key="item.id"
+                    >
+                      <div
+                        v-if="parts.processBlocks.length > 0"
+                        class="agent-process-group"
+                      >
+                        <button
+                          type="button"
+                          class="agent-process-toggle"
+                          @click="toggleExpand(expandedProcessIds, item.id)"
+                        >
+                          <span class="agent-tool-status-icon">✓</span>
+                          <span>{{
+                            formatProcessSummary(parts.processBlocks)
+                          }}</span>
+                          <span class="agent-chevron">
+                            {{ expandedProcessIds[item.id] ? "▾" : "▸" }}
+                          </span>
+                        </button>
+                        <div
+                          v-if="expandedProcessIds[item.id]"
+                          class="agent-process-group-body"
+                        >
+                          <template
+                            v-for="pBlock in parts.processBlocks"
+                            :key="pBlock.id"
+                          >
+                            <div
+                              v-if="pBlock.type === 'thinking'"
+                              class="agent-thinking-card"
+                            >
+                              <button
+                                type="button"
+                                class="agent-thinking-toggle"
+                                @click="
+                                  toggleExpand(expandedThinkingIds, pBlock.id)
+                                "
+                              >
+                                <span class="agent-thinking-dot" />
+                                <span>深度思考</span>
+                                <span class="agent-chevron">
+                                  {{ expandedThinkingIds[pBlock.id] ? "▾" : "▸" }}
+                                </span>
+                              </button>
+                              <div
+                                v-if="expandedThinkingIds[pBlock.id]"
+                                class="agent-thinking-body"
+                              >
+                                {{ pBlock.targetText }}
+                              </div>
+                            </div>
+
+                            <div
+                              v-else-if="pBlock.type === 'tool'"
+                              class="agent-tool-row"
+                              :class="`is-${pBlock.status === 'error' ? 'error' : 'done'}`"
+                            >
+                              <button
+                                type="button"
+                                class="agent-tool-row-head"
+                                :disabled="!pBlock.resultPreview"
+                                @click="
+                                  pBlock.resultPreview &&
+                                  toggleExpand(expandedToolIds, pBlock.id)
+                                "
+                              >
+                                <span
+                                  class="agent-tool-status-icon"
+                                  aria-hidden="true"
+                                >
+                                  {{ pBlock.status === "error" ? "!" : "✓" }}
+                                </span>
+                                <span class="agent-tool-name">{{
+                                  pBlock.label
+                                }}</span>
+                                <span
+                                  v-if="pBlock.argSummary"
+                                  class="agent-tool-arg truncate"
+                                >
+                                  {{ pBlock.argSummary }}
+                                </span>
+                                <span class="agent-tool-meta">
+                                  <span v-if="pBlock.resultSummary">{{
+                                    pBlock.resultSummary
+                                  }}</span>
+                                  <span v-if="pBlock.durationMs !== undefined">
+                                    · {{ formatDuration(pBlock.durationMs) }}
+                                  </span>
+                                  <span
+                                    v-if="pBlock.resultPreview"
+                                    class="agent-chevron"
+                                  >
+                                    {{ expandedToolIds[pBlock.id] ? "▾" : "▸" }}
+                                  </span>
+                                </span>
+                              </button>
+                              <pre
+                                v-if="
+                                  expandedToolIds[pBlock.id] &&
+                                  pBlock.resultPreview
+                                "
+                                class="agent-tool-preview"
+                              >{{ pBlock.resultPreview }}</pre>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+
+                      <!-- eslint-disable vue/no-v-html -->
+                      <div
+                        v-for="tBlock in parts.textBlocks"
+                        :key="tBlock.id"
+                        class="agent-md"
+                        @click="onMarkdownClick"
+                        v-html="renderSettledMarkdown(tBlock.targetText)"
+                      />
+                      <!-- eslint-enable vue/no-v-html -->
+                    </template>
+                  </template>
+                </div>
+              </template>
+
+              <!-- Live Streaming Assistant Bubble -->
+              <div
+                v-if="isThreadStreaming(thread.id)"
+                class="agent-msg is-assistant is-streaming"
+              >
+                <div class="agent-msg-head">
+                  <span class="agent-msg-role">
+                    助手
+                    <span class="agent-streaming-pill">
+                      <span class="agent-pulse-dot" />
+                      生成中
+                    </span>
+                  </span>
+                </div>
+
+                <div
+                  v-if="getLiveBlocks(thread.id).length === 0"
+                  class="agent-thinking-placeholder"
+                >
+                  <span class="agent-pulse-dot" />
+                  <span>{{
+                    getLiveHistory(thread.id).length > 0
+                      ? "正在根据插话继续生成…"
+                      : "正在分析大纲与上下文…"
+                  }}</span>
+                </div>
+
+                <template
+                  v-for="(block, bIdx) in getLiveBlocks(thread.id)"
+                  :key="block.id"
+                >
+                  <div
+                    v-if="block.type === 'thinking'"
+                    class="agent-thinking-card is-live"
+                  >
+                    <button
+                      type="button"
+                      class="agent-thinking-toggle"
+                      @click="toggleLiveThinking(block)"
+                    >
+                      <span
+                        class="agent-thinking-dot"
+                        :class="{ 'is-active': !liveHasTextStarted(thread.id) }"
+                      />
+                      <span>{{
+                        liveHasTextStarted(thread.id) ? "深度思考" : "深度思考中…"
+                      }}</span>
+                      <span class="agent-chevron">
+                        {{ block.collapsed ? "▸" : "▾" }}
+                      </span>
+                    </button>
+                    <div v-if="!block.collapsed" class="agent-thinking-body">
+                      {{ block.targetText.slice(0, block.displayedLen) }}
+                      <span
+                        v-if="isBlockTyping(block)"
+                        class="agent-typing-caret"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+
+                  <div
+                    v-else-if="block.type === 'tool'"
+                    class="agent-tool-row"
+                    :class="`is-${block.status}`"
+                  >
+                    <button
+                      type="button"
+                      class="agent-tool-row-head"
+                      :disabled="!block.resultPreview"
+                      @click="
+                        block.resultPreview &&
+                        toggleExpand(expandedToolIds, block.id)
+                      "
+                    >
+                      <span
+                        v-if="block.status === 'running'"
+                        class="agent-tool-spinner"
+                        aria-hidden="true"
+                      />
+                      <span
+                        v-else
+                        class="agent-tool-status-icon"
+                        aria-hidden="true"
+                      >
+                        {{ block.status === "error" ? "!" : "✓" }}
+                      </span>
+                      <span class="agent-tool-name">{{ block.label }}</span>
+                      <span
+                        v-if="block.argSummary"
+                        class="agent-tool-arg truncate"
+                      >
+                        {{ block.argSummary }}
+                      </span>
+                      <span class="agent-tool-meta">
+                        <span v-if="block.status === 'running'">执行中…</span>
+                        <template v-else>
+                          <span v-if="block.resultSummary">{{
+                            block.resultSummary
+                          }}</span>
+                          <span v-if="block.durationMs !== undefined">
+                            · {{ formatDuration(block.durationMs) }}
+                          </span>
+                          <span v-if="block.resultPreview" class="agent-chevron">
+                            {{ expandedToolIds[block.id] ? "▾" : "▸" }}
+                          </span>
+                        </template>
+                      </span>
+                    </button>
+                    <pre
+                      v-if="expandedToolIds[block.id] && block.resultPreview"
+                      class="agent-tool-preview"
+                    >{{ block.resultPreview }}</pre>
+                  </div>
+
+                  <!-- eslint-disable vue/no-v-html -->
+                  <div
+                    v-else-if="block.type === 'text'"
+                    class="agent-md"
+                    @click="onMarkdownClick"
+                    v-html="
+                      renderAgentMarkdown(
+                        block.targetText.slice(0, block.displayedLen),
+                        {
+                          streaming: true,
+                          caret: shouldShowTextCaret(thread.id, bIdx),
+                        },
+                      )
+                    "
+                  />
+                  <!-- eslint-enable vue/no-v-html -->
+                </template>
+
+                <!-- Pending Direct Edit Approvals -->
+                <div
+                  v-for="req in getPendingApprovals(thread.id)"
+                  :key="req.requestId"
+                  class="agent-approval-card"
+                >
+                  <div class="agent-diff-head">
+                    <span class="agent-diff-title">请求直接编辑正文</span>
+                    <span class="badge badge-modified">待确认</span>
+                  </div>
+                  <div v-if="req.rationale" class="agent-diff-rationale">
+                    {{ req.rationale }}
+                  </div>
+                  <div v-if="req.targetText" class="agent-diff-block is-del">
+                    <span class="agent-diff-sign">-</span>
+                    <pre>{{ req.targetText }}</pre>
+                  </div>
+                  <div class="agent-diff-block is-add">
+                    <span class="agent-diff-sign">+</span>
+                    <pre>{{ req.replacement || "（删除该段）" }}</pre>
+                  </div>
+                  <div class="agent-diff-actions">
+                    <button
+                      type="button"
+                      class="btn btn-primary btn-xs"
+                      @click="respondApproval(req.requestId, true, false)"
+                    >
+                      允许本次
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      @click="respondApproval(req.requestId, true, true)"
+                    >
+                      本轮自动允许
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-quiet btn-xs"
+                      @click="respondApproval(req.requestId, false, false)"
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Queued Interjections waiting for current call to finish -->
+              <template v-if="isThreadStreaming(thread.id)">
+                <div
+                  v-for="steer in getQueuedSteers(thread.id)"
+                  :key="steer.steerId"
+                  class="agent-msg is-user is-queued-steer"
+                >
+                  <div class="agent-msg-head">
+                    <span class="agent-msg-role">
+                      我
+                      <span class="agent-steer-pill">待插入 · 本轮调用结束后</span>
+                    </span>
+                  </div>
+                  <div class="agent-msg-body">{{ steer.text }}</div>
+                </div>
+              </template>
+            </div>
+
+            <button
+              v-if="isThreadStreaming(thread.id) && !isThreadNearBottom(thread.id)"
+              type="button"
+              class="agent-scroll-bottom-btn"
+              @click="jumpToBottom(thread.id)"
+            >
+              ↓ 最新回复
+            </button>
+          </div>
+
+          <form
+            class="agent-reply-box"
+            @submit.prevent="submitReply(thread.id)"
+          >
+            <div v-if="panelErrorsMap[thread.id]" class="agent-error-text">
+              {{ panelErrorsMap[thread.id] }}
+            </div>
+            <textarea
+              :value="replyPromptsMap[thread.id] ?? ''"
+              class="agent-textarea"
+              rows="2"
+              :placeholder="
+                isThreadStreaming(thread.id)
+                  ? '生成中可直接插话，将在本轮调用结束后插入（Enter 发送）...'
+                  : '继续回复或补充要求（Enter 发送，Shift+Enter 换行）...'
+              "
+              @input="onReplyInput(thread.id, $event)"
+              @keydown="onReplyKeydown(thread.id, $event)"
+            />
+            <div class="agent-reply-perm-row">
+              <span class="muted" style="font-size: 11px; white-space: nowrap">
+                编辑授权
+              </span>
+              <div
+                class="segmented agent-perm-segmented"
+                role="group"
+                aria-label="当前会话编辑授权级别"
+              >
+                <button
+                  type="button"
+                  title="只生成修改建议卡片，不直接改动正文"
+                  :class="{
+                    active: getThreadPermission(thread.id) === 'propose',
+                  }"
+                  @click="updateThreadPermission(thread.id, 'propose')"
+                >
+                  仅建议
+                </button>
+                <button
+                  type="button"
+                  title="助手直接编辑正文前会请求确认"
+                  :class="{ active: getThreadPermission(thread.id) === 'ask' }"
+                  @click="updateThreadPermission(thread.id, 'ask')"
+                >
+                  询问
+                </button>
+                <button
+                  type="button"
+                  title="允许助手直接编辑正文并自动留存历史"
+                  :class="{ active: getThreadPermission(thread.id) === 'auto' }"
+                  @click="updateThreadPermission(thread.id, 'auto')"
+                >
+                  自动
+                </button>
+              </div>
+              <span
+                class="muted truncate"
+                style="font-size: 11px; margin-left: auto"
+              >
+                <template v-if="isThreadStreaming(thread.id)">
+                  {{
+                    getQueuedSteers(thread.id).length > 0
+                      ? `已排队 ${getQueuedSteers(thread.id).length} 条`
+                      : "生成中"
+                  }}
+                </template>
+                <template v-else>
+                  {{ formatUsageHint(getDetail(thread.id) ?? thread) }}
+                </template>
+              </span>
+            </div>
+            <div class="agent-composer-footer">
+              <span class="muted" style="font-size: 11px">
+                {{
+                  isThreadStreaming(thread.id)
+                    ? "Enter 插话 · 本轮结束后插入"
+                    : "Enter 发送"
+                }}
+              </span>
+              <div class="agent-reply-actions">
+                <button
+                  type="button"
+                  class="btn btn-quiet btn-xs"
+                  :disabled="isThreadStreaming(thread.id)"
+                  @click="resolveThread(thread.id)"
+                >
+                  已解决
+                </button>
+                <button
+                  v-if="isThreadStreaming(thread.id)"
+                  type="button"
+                  class="btn btn-danger btn-xs"
+                  @click="stopCurrentTurn(thread.id)"
+                >
+                  停止生成
+                </button>
+                <button
+                  type="submit"
+                  class="btn btn-primary btn-xs"
+                  :disabled="!(replyPromptsMap[thread.id] ?? '').trim()"
+                >
+                  {{ isThreadStreaming(thread.id) ? "插话" : "发送" }}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </aside>
+</template>
+
+<script setup lang="ts">
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+  type ComponentPublicInstance,
+} from "vue";
+import type {
+  AgentCommentThreadDetail,
+  AgentCommentThreadSummary,
+  AgentDocumentSnapshotInput,
+  AgentEditPermission,
+  AgentEditProposal,
+  AgentStreamEvent,
+  AgentTurnBlock,
+  SelectionAnchor,
+} from "../types/studio";
+import { renderAgentMarkdown } from "../utils/agent-markdown";
+import {
+  computeAnchoredCommentLayout,
+  type AnchoredCommentLayoutItem,
+} from "../utils/comment-layout";
+import { stepTypewriterLength } from "../utils/typewriter";
+
+type LiveTurnBlock =
+  | {
+      type: "thinking";
+      id: string;
+      targetText: string;
+      displayedLen: number;
+      collapsed: boolean;
+    }
+  | {
+      type: "text";
+      id: string;
+      targetText: string;
+      displayedLen: number;
+    }
+  | {
+      type: "tool";
+      id: string;
+      toolCallId: string;
+      name: string;
+      label: string;
+      argSummary: string;
+      status: "running" | "done" | "error";
+      resultSummary?: string;
+      resultPreview?: string;
+      durationMs?: number;
+    };
+
+interface PendingApprovalItem {
+  requestId: string;
+  toolCallId: string;
+  targetText: string;
+  replacement: string;
+  rationale: string;
+}
+
+type LiveHistoryItem =
+  | {
+      id: string;
+      role: "assistant";
+      blocks: LiveTurnBlock[];
+    }
+  | {
+      id: string;
+      role: "user";
+      steerId: string;
+      text: string;
+      timestamp: number;
+    };
+
+interface QueuedSteerItem {
+  steerId: string;
+  text: string;
+  timestamp: number;
+}
+
+const props = defineProps<{
+  docKey: string;
+  docTitle: string;
+  docTags: string[];
+  docBody: string;
+  docRevision: number;
+  docBibliography?: string;
+  docPostId?: string | null;
+  docLocalFilePath?: string | null;
+  docSiteUrl?: string | null;
+  settingsConfigured: boolean;
+  defaultEditPermission: AgentEditPermission;
+  anchorOffsets: Record<string, number>;
+  pendingSelectionAnchor: SelectionAnchor | null;
+  pendingSelectionTop: number | null;
+  documentComposerOpen: boolean;
+  selectedCommentId: string | null;
+}>();
+
+const emit = defineEmits<{
+  "open-settings": [];
+  "select-comment": [commentId: string | null];
+  "clear-pending-selection": [];
+  "clear-document-composer": [];
+  "threads-updated": [threads: AgentCommentThreadSummary[]];
+  "apply-proposal": [
+    payload: {
+      commentId: string;
+      proposal: AgentEditProposal;
+      resolveAfter?: boolean;
+    },
+  ];
+  "scroll-to-anchor": [commentId: string];
+  "update-default-permission": [permission: AgentEditPermission];
+}>();
+
+const threads = ref<AgentCommentThreadSummary[]>([]);
+const detailsMap = ref<Record<string, AgentCommentThreadDetail>>({});
+const replyPromptsMap = ref<Record<string, string>>({});
+const panelErrorsMap = ref<Record<string, string>>({});
+const isNearBottomMap = ref<Record<string, boolean>>({});
+const scrollRefsById = new Map<string, HTMLElement>();
+
+const newCommentPrompt = ref("");
+const composerError = ref("");
+const composerEditPermission = ref<AgentEditPermission>(
+  props.defaultEditPermission,
+);
+const creatingComment = ref(false);
+const creatingCommentStreamActive = ref(false);
+const pendingClientRequestId = ref<string | null>(null);
+
+const expandedProcessIds = ref<Record<string, boolean>>({});
+const expandedThinkingIds = ref<Record<string, boolean>>({});
+const expandedToolIds = ref<Record<string, boolean>>({});
+const expandedProposalIds = ref<Record<string, boolean>>({});
+const copiedMessageId = ref<string | null>(null);
+
+const newCommentInputRef = ref<HTMLTextAreaElement | null>(null);
+
+// Scoped by `${docKey}::${commentId}` so fast document switching never leaks streams
+const liveBlocksMap = ref<Record<string, LiveTurnBlock[]>>({});
+const liveHistoryMap = ref<Record<string, LiveHistoryItem[]>>({});
+const queuedSteersMap = ref<Record<string, QueuedSteerItem[]>>({});
+const streamingFlagsMap = ref<Record<string, boolean>>({});
+const pendingApprovalsMap = ref<Record<string, PendingApprovalItem[]>>({});
+
+// Anchored margin layout state
+const DEFAULT_EXPANDED_HEIGHT = 280;
+const DEFAULT_COMPOSER_HEIGHT = 148;
+const measuredHeights = ref<Record<string, number>>({});
+const slotElementById = new Map<string, HTMLElement>();
+let slotResizeObserver: ResizeObserver | null = null;
+
+function ensureSlotResizeObserver(): ResizeObserver | null {
+  if (slotResizeObserver) return slotResizeObserver;
+  if (typeof ResizeObserver === "undefined") return null;
+  slotResizeObserver = new ResizeObserver((entries) => {
+    let changed = false;
+    const next = { ...measuredHeights.value };
+    for (const entry of entries) {
+      const target = entry.target as HTMLElement;
+      const id = target.dataset.slotId;
+      if (!id) continue;
+      const h = Math.ceil(target.offsetHeight || entry.contentRect.height);
+      if (h > 0 && next[id] !== h) {
+        next[id] = h;
+        changed = true;
+      }
+    }
+    if (changed) {
+      measuredHeights.value = next;
+    }
+  });
+  return slotResizeObserver;
+}
+
+function setSlotRef(
+  id: string,
+  raw: Element | ComponentPublicInstance | null,
+) {
+  const el = raw instanceof HTMLElement ? raw : null;
+  const prev = slotElementById.get(id);
+  if (prev === el) return;
+  const obs = ensureSlotResizeObserver();
+  if (prev) {
+    obs?.unobserve(prev);
+    slotElementById.delete(id);
+  }
+  if (el) {
+    el.dataset.slotId = id;
+    slotElementById.set(id, el);
+    obs?.observe(el);
+    const h = Math.ceil(el.offsetHeight);
+    if (h > 0 && measuredHeights.value[id] !== h) {
+      measuredHeights.value = { ...measuredHeights.value, [id]: h };
+    }
+  }
+}
+
+function setMessagesScrollRef(
+  commentId: string,
+  raw: Element | ComponentPublicInstance | null,
+) {
+  if (raw instanceof HTMLElement) {
+    scrollRefsById.set(commentId, raw);
+  } else {
+    scrollRefsById.delete(commentId);
+  }
+}
+
+let unsubAgent: (() => void) | null = null;
+let loadSeq = 0;
+let rafId: number | null = null;
+let liveSeq = 0;
+
+function streamKey(docKey: string, commentId: string) {
+  return `${docKey}::${commentId}`;
+}
+
+function commentIdFromStreamKey(docKey: string, key: string): string | null {
+  const prefix = `${docKey}::`;
+  return key.startsWith(prefix) ? key.slice(prefix.length) : null;
+}
+
+function nextLiveId(prefix: string) {
+  liveSeq += 1;
+  return `${prefix}_${liveSeq}`;
+}
+
+const SETTLED_MD_CACHE_MAX = 128;
+const settledMarkdownCache = new Map<string, string>();
+
+function renderSettledMarkdown(markdown: string): string {
+  const cached = settledMarkdownCache.get(markdown);
+  if (cached !== undefined) return cached;
+  const html = renderAgentMarkdown(markdown);
+  if (settledMarkdownCache.size >= SETTLED_MD_CACHE_MAX) {
+    const oldestKey = settledMarkdownCache.keys().next().value;
+    if (oldestKey !== undefined) settledMarkdownCache.delete(oldestKey);
+  }
+  settledMarkdownCache.set(markdown, html);
+  return html;
+}
+
+function clearStreamState(key: string) {
+  if (key in streamingFlagsMap.value) {
+    const { [key]: _removedFlag, ...restFlags } = streamingFlagsMap.value;
+    streamingFlagsMap.value = restFlags;
+  }
+  if (key in liveBlocksMap.value) {
+    const { [key]: _removedBlocks, ...restBlocks } = liveBlocksMap.value;
+    liveBlocksMap.value = restBlocks;
+  }
+  if (key in liveHistoryMap.value) {
+    const { [key]: _removedHistory, ...restHistory } = liveHistoryMap.value;
+    liveHistoryMap.value = restHistory;
+  }
+  if (key in queuedSteersMap.value) {
+    const { [key]: _removedSteers, ...restSteers } = queuedSteersMap.value;
+    queuedSteersMap.value = restSteers;
+  }
+  if (key in pendingApprovalsMap.value) {
+    const { [key]: _removedAppr, ...restAppr } = pendingApprovalsMap.value;
+    pendingApprovalsMap.value = restAppr;
+  }
+}
+
+const composerMode = computed<"selection" | "document" | null>(() => {
+  if (props.pendingSelectionAnchor) return "selection";
+  if (props.documentComposerOpen) return "document";
+  return null;
+});
+
+const composerVisible = computed(() =>
+  Boolean(composerMode.value && !creatingCommentStreamActive.value),
+);
+
+const openThreads = computed(() =>
+  threads.value.filter((t) => t.status === "open"),
+);
+
+const layoutItems = computed<AnchoredCommentLayoutItem[]>(() => {
+  const items: AnchoredCommentLayoutItem[] = [];
+  if (composerVisible.value) {
+    items.push({
+      id: "__composer__",
+      desiredTop:
+        composerMode.value === "document"
+          ? 0
+          : Math.max(0, props.pendingSelectionTop ?? 0),
+      height: measuredHeights.value["__composer__"] ?? DEFAULT_COMPOSER_HEIGHT,
+      priority: true,
+    });
+  }
+  for (const t of openThreads.value) {
+    const desiredTop =
+      t.scopeType === "document"
+        ? 0
+        : t.anchorStatus === "attached" &&
+            typeof props.anchorOffsets[t.id] === "number"
+          ? Math.max(0, props.anchorOffsets[t.id]!)
+          : 0;
+    items.push({
+      id: t.id,
+      desiredTop,
+      height: measuredHeights.value[t.id] ?? DEFAULT_EXPANDED_HEIGHT,
+      priority: !composerVisible.value && props.selectedCommentId === t.id,
+    });
+  }
+  return items;
+});
+
+const layoutResult = computed(() =>
+  computeAnchoredCommentLayout(layoutItems.value, { minTop: 4, gap: 12 }),
+);
+
+function getDetail(commentId: string): AgentCommentThreadDetail | null {
+  return detailsMap.value[commentId] ?? null;
+}
+
+function getThreadPermission(commentId: string): AgentEditPermission {
+  const detail = detailsMap.value[commentId];
+  if (detail?.editPermission) return detail.editPermission;
+  const summary = threads.value.find((t) => t.id === commentId);
+  if (summary?.editPermission) return summary.editPermission;
+  return props.defaultEditPermission;
+}
+
+function isThreadStreaming(commentId: string): boolean {
+  const k = streamKey(props.docKey, commentId);
+  const detail = detailsMap.value[commentId];
+  return Boolean(streamingFlagsMap.value[k] || detail?.isStreaming);
+}
+
+function getLiveBlocks(commentId: string): LiveTurnBlock[] {
+  return liveBlocksMap.value[streamKey(props.docKey, commentId)] ?? [];
+}
+
+function getLiveHistory(commentId: string): LiveHistoryItem[] {
+  return liveHistoryMap.value[streamKey(props.docKey, commentId)] ?? [];
+}
+
+function getQueuedSteers(commentId: string): QueuedSteerItem[] {
+  return queuedSteersMap.value[streamKey(props.docKey, commentId)] ?? [];
+}
+
+function getPendingApprovals(commentId: string): PendingApprovalItem[] {
+  return pendingApprovalsMap.value[streamKey(props.docKey, commentId)] ?? [];
+}
+
+function liveHasTextStarted(commentId: string): boolean {
+  return getLiveBlocks(commentId).some(
+    (b) => b.type === "text" && b.targetText.length > 0,
+  );
+}
+
+function findProposalById(
+  detail: AgentCommentThreadDetail,
+  proposalId: string,
+): AgentEditProposal | null {
+  return detail.proposals.find((p) => p.id === proposalId) ?? null;
+}
+
+function getUnlinkedProposals(
+  detail: AgentCommentThreadDetail,
+): AgentEditProposal[] {
+  const linked = new Set<string>();
+  for (const msg of detail.messages) {
+    for (const block of msg.blocks ?? []) {
+      if (block.type === "proposal") linked.add(block.proposalId);
+    }
+  }
+  return detail.proposals.filter((p) => !linked.has(p.id));
+}
+
+type ProcessBlock = Extract<AgentTurnBlock, { type: "thinking" | "tool" }>;
+type TextBlock = Extract<AgentTurnBlock, { type: "text" }>;
+type ProposalBlock = Extract<AgentTurnBlock, { type: "proposal" }>;
+type LiveProcessBlock = Extract<LiveTurnBlock, { type: "thinking" | "tool" }>;
+type LiveTextBlock = Extract<LiveTurnBlock, { type: "text" }>;
+
+function partitionTurnBlocks(blocks: AgentTurnBlock[]) {
+  const processBlocks: ProcessBlock[] = [];
+  const textBlocks: TextBlock[] = [];
+  const proposalBlocks: ProposalBlock[] = [];
+  for (const b of blocks) {
+    if (b.type === "thinking" || b.type === "tool") {
+      processBlocks.push(b);
+    } else if (b.type === "text") {
+      textBlocks.push(b);
+    } else if (b.type === "proposal") {
+      proposalBlocks.push(b);
+    }
+  }
+  return { processBlocks, textBlocks, proposalBlocks };
+}
+
+function partitionLiveBlocks(blocks: LiveTurnBlock[]) {
+  const processBlocks: LiveProcessBlock[] = [];
+  const textBlocks: LiveTextBlock[] = [];
+  for (const b of blocks) {
+    if (b.type === "thinking" || b.type === "tool") {
+      processBlocks.push(b);
+    } else if (b.type === "text") {
+      textBlocks.push(b);
+    }
+  }
+  return { processBlocks, textBlocks };
+}
+
+function formatProcessSummary(
+  processBlocks: Array<{ type: "thinking" | "tool" }>,
+): string {
+  const hasThinking = processBlocks.some((b) => b.type === "thinking");
+  const toolCount = processBlocks.filter((b) => b.type === "tool").length;
+  if (hasThinking && toolCount > 0) {
+    return `已思考 · 调用了 ${toolCount} 个工具`;
+  }
+  if (toolCount > 0) {
+    return `调用了 ${toolCount} 个工具`;
+  }
+  if (hasThinking) {
+    return "深度思考过程";
+  }
+  return `过程记录（${processBlocks.length} 步）`;
+}
+
+function toggleExpand(mapRef: Record<string, boolean>, id: string) {
+  mapRef[id] = !mapRef[id];
+}
+
+function toggleLiveThinking(block: LiveTurnBlock) {
+  if (block.type === "thinking") {
+    block.collapsed = !block.collapsed;
+  }
+}
+
+function isProposalSettled(status: AgentEditProposal["status"]) {
+  return status === "accepted" || status === "rejected";
+}
+
+function isBlockTyping(block: LiveTurnBlock): boolean {
+  if (block.type !== "thinking" && block.type !== "text") return false;
+  return block.displayedLen < block.targetText.length;
+}
+
+function shouldShowTextCaret(commentId: string, blockIdx: number): boolean {
+  if (!isThreadStreaming(commentId)) return false;
+  const blocks = getLiveBlocks(commentId);
+  const current = blocks[blockIdx];
+  if (!current || current.type !== "text") return false;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    if (blocks[i]?.type === "text") {
+      return i === blockIdx;
+    }
+  }
+  return false;
+}
+
+function stepTypewriterFrame() {
+  rafId = null;
+  let hasMoreWork = false;
+  const progressedCommentIds: string[] = [];
+
+  for (const [key, blocks] of Object.entries(liveBlocksMap.value)) {
+    let progressedThisStream = false;
+    for (const block of blocks) {
+      if (block.type !== "thinking" && block.type !== "text") continue;
+      if (block.type === "thinking" && block.collapsed) {
+        if (block.displayedLen < block.targetText.length) {
+          block.displayedLen = block.targetText.length;
+        }
+        continue;
+      }
+      if (block.displayedLen < block.targetText.length) {
+        if (progressedThisStream) {
+          hasMoreWork = true;
+          break;
+        }
+        block.displayedLen = stepTypewriterLength(
+          block.displayedLen,
+          block.targetText.length,
+        );
+        progressedThisStream = true;
+        const cid = commentIdFromStreamKey(props.docKey, key);
+        if (cid) progressedCommentIds.push(cid);
+        if (block.displayedLen < block.targetText.length) {
+          hasMoreWork = true;
+          break;
+        }
+      }
+    }
+  }
+
+  for (const cid of progressedCommentIds) {
+    if (isThreadNearBottom(cid)) {
+      const el = scrollRefsById.get(cid);
+      if (el) el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  if (hasMoreWork) {
+    rafId = requestAnimationFrame(stepTypewriterFrame);
+  }
+}
+
+function ensureTypewriterRaf() {
+  if (rafId === null) {
+    rafId = requestAnimationFrame(stepTypewriterFrame);
+  }
+}
+
+function isThreadNearBottom(commentId: string): boolean {
+  return isNearBottomMap.value[commentId] ?? true;
+}
+
+function onMessagesScroll(commentId: string) {
+  const el = scrollRefsById.get(commentId);
+  if (!el) return;
+  const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+  isNearBottomMap.value[commentId] = distanceFromBottom <= 44;
+}
+
+function jumpToBottom(commentId: string) {
+  isNearBottomMap.value[commentId] = true;
+  const el = scrollRefsById.get(commentId);
+  if (el) {
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }
+}
+
+async function scrollMessagesToBottom(commentId: string, force = false) {
+  await nextTick();
+  if (!force && !isThreadNearBottom(commentId)) return;
+  const el = scrollRefsById.get(commentId);
+  if (el) {
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+async function copyText(text: string) {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+  }
+}
+
+async function copyReplyText(msgId: string, text: string) {
+  try {
+    await copyText(text);
+    copiedMessageId.value = msgId;
+    setTimeout(() => {
+      if (copiedMessageId.value === msgId) copiedMessageId.value = null;
+    }, 1400);
+  } catch {
+    // Ignore clipboard write failures
+  }
+}
+
+async function onMarkdownClick(event: MouseEvent) {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const copyBtn = target.closest(".agent-code-copy");
+  if (!(copyBtn instanceof HTMLButtonElement)) return;
+  const code = copyBtn.getAttribute("data-copy-code") ?? "";
+  try {
+    await copyText(code);
+    copyBtn.textContent = "已复制";
+    setTimeout(() => {
+      copyBtn.textContent = "复制";
+    }, 1400);
+  } catch {
+    // Ignore clipboard errors
+  }
+}
+
+function buildDocumentSnapshot(): AgentDocumentSnapshotInput {
+  return {
+    title: String(props.docTitle ?? ""),
+    tags: [...(props.docTags ?? [])],
+    body: String(props.docBody ?? ""),
+    docRevision: Number(props.docRevision ?? 0),
+    bibliography: String(props.docBibliography ?? ""),
+    postId: props.docPostId ?? null,
+    localFilePath: props.docLocalFilePath ?? null,
+    siteUrl: props.docSiteUrl ?? null,
+  };
+}
+
+function truncateText(text: string, maxLen: number) {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
+}
+
+function formatDuration(ms: number) {
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function formatUsageHint(summary: AgentCommentThreadSummary) {
+  const turns = summary.usageStats?.turns ?? 0;
+  const cached = summary.usageStats?.cacheReadTokens ?? 0;
+  if (cached > 0) {
+    return `${turns} 轮 · 缓存 ${cached.toLocaleString()} tokens`;
+  }
+  return turns > 0 ? `${turns} 轮` : "";
+}
+
+function proposalStatusLabel(status: AgentEditProposal["status"]) {
+  if (status === "accepted") return "已应用";
+  if (status === "rejected") return "已忽略";
+  if (status === "outdated") return "正文已变动";
+  return "待审阅";
+}
+
+function proposalBadgeClass(status: AgentEditProposal["status"]) {
+  if (status === "accepted") return "badge-published";
+  if (status === "outdated") return "badge-modified";
+  return "";
+}
+
+async function syncOpenDetails() {
+  const key = props.docKey;
+  if (!key) {
+    detailsMap.value = {};
+    return;
+  }
+  const openList = openThreads.value;
+  const openIds = new Set(openList.map((t) => t.id));
+  const pruned: Record<string, AgentCommentThreadDetail> = {};
+  for (const [id, detail] of Object.entries(detailsMap.value)) {
+    if (openIds.has(id)) {
+      pruned[id] = detail;
+    }
+  }
+  if (Object.keys(pruned).length !== Object.keys(detailsMap.value).length) {
+    detailsMap.value = pruned;
+  }
+
+  const toFetch = openList.filter((t) => {
+    if (isThreadStreaming(t.id)) return false;
+    const cached = pruned[t.id];
+    if (!cached) return true;
+    return (
+      cached.updatedAt !== t.updatedAt ||
+      cached.pendingProposalCount !== t.pendingProposalCount ||
+      cached.editPermission !== t.editPermission ||
+      cached.anchorStatus !== t.anchorStatus ||
+      (cached.anchor?.exact ?? "") !== (t.anchor?.exact ?? "")
+    );
+  });
+  if (toFetch.length === 0) return;
+
+  await Promise.all(
+    toFetch.map(async (t) => {
+      try {
+        const detail = await window.studio.getAgentComment({
+          docKey: key,
+          localFilePath: props.docLocalFilePath ?? null,
+          siteUrl: props.docSiteUrl ?? null,
+          commentId: t.id,
+          currentMarkdown: props.docBody,
+        });
+        if (key !== props.docKey || !detail || detail.status !== "open") return;
+        detailsMap.value = { ...detailsMap.value, [t.id]: detail };
+      } catch {
+        // Ignore transient detail fetch failures
+      }
+    }),
+  );
+}
+
+async function loadThreadDetail(commentId: string) {
+  const key = props.docKey;
+  if (!key || !commentId) return;
+  try {
+    const detail = await window.studio.getAgentComment({
+      docKey: key,
+      localFilePath: props.docLocalFilePath ?? null,
+      siteUrl: props.docSiteUrl ?? null,
+      commentId,
+      currentMarkdown: props.docBody,
+    });
+    if (key !== props.docKey) return;
+    if (detail && detail.status === "open") {
+      detailsMap.value = { ...detailsMap.value, [commentId]: detail };
+      isNearBottomMap.value[commentId] = true;
+      await scrollMessagesToBottom(commentId, true);
+    } else if (commentId in detailsMap.value) {
+      const { [commentId]: _removed, ...rest } = detailsMap.value;
+      detailsMap.value = rest;
+    }
+  } catch {
+    // Ignore transient load error
+  }
+}
+
+async function loadThreads() {
+  const key = props.docKey;
+  if (!key) {
+    threads.value = [];
+    detailsMap.value = {};
+    emit("threads-updated", []);
+    return;
+  }
+  const seq = ++loadSeq;
+  try {
+    const list = await window.studio.listAgentComments({
+      docKey: key,
+      localFilePath: props.docLocalFilePath ?? null,
+      siteUrl: props.docSiteUrl ?? null,
+      currentMarkdown: props.docBody,
+    });
+    if (seq !== loadSeq || key !== props.docKey) return;
+    threads.value = list;
+    emit("threads-updated", list);
+    await syncOpenDetails();
+  } catch {
+    // Ignore transient list errors when unauthenticated
+  }
+}
+
+function setComposerPermission(permission: AgentEditPermission) {
+  composerEditPermission.value = permission;
+  emit("update-default-permission", permission);
+}
+
+async function updateThreadPermission(
+  commentId: string,
+  permission: AgentEditPermission,
+) {
+  const docKeyAtCall = props.docKey;
+  if (!docKeyAtCall) return;
+
+  threads.value = threads.value.map((t) =>
+    t.id === commentId ? { ...t, editPermission: permission } : t,
+  );
+  const existingDetail = detailsMap.value[commentId];
+  if (existingDetail) {
+    detailsMap.value = {
+      ...detailsMap.value,
+      [commentId]: { ...existingDetail, editPermission: permission },
+    };
+  }
+  emit("update-default-permission", permission);
+
+  try {
+    const updated = await window.studio.updateAgentCommentPermission({
+      docKey: docKeyAtCall,
+      localFilePath: props.docLocalFilePath ?? null,
+      siteUrl: props.docSiteUrl ?? null,
+      commentId,
+      editPermission: permission,
+    });
+    if (docKeyAtCall !== props.docKey) return;
+    if (updated) {
+      threads.value = threads.value.map((t) =>
+        t.id === commentId ? { ...t, ...updated } : t,
+      );
+      const latestDetail = detailsMap.value[commentId];
+      if (latestDetail) {
+        detailsMap.value = {
+          ...detailsMap.value,
+          [commentId]: { ...latestDetail, editPermission: updated.editPermission },
+        };
+      }
+      emit("threads-updated", threads.value);
+    }
+  } catch (err) {
+    panelErrorsMap.value = {
+      ...panelErrorsMap.value,
+      [commentId]: err instanceof Error ? err.message : String(err),
+    };
+    await loadThreads();
+  }
+}
+
+function cancelComposer() {
+  newCommentPrompt.value = "";
+  composerError.value = "";
+  emit("clear-document-composer");
+  emit("clear-pending-selection");
+}
+
+function clonePlainAnchor(anchor: SelectionAnchor | null) {
+  if (!anchor) return null;
+  return {
+    exact: String(anchor.exact ?? ""),
+    prefix: String(anchor.prefix ?? ""),
+    suffix: String(anchor.suffix ?? ""),
+    headingPath: [...(anchor.headingPath ?? [])],
+    approxCharOffset: Number(anchor.approxCharOffset ?? 0),
+  };
+}
+
+function isPlainEnterSubmit(event: KeyboardEvent): boolean {
+  return (
+    event.key === "Enter" &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.isComposing &&
+    event.keyCode !== 229
+  );
+}
+
+async function submitNewComment() {
+  const prompt = newCommentPrompt.value.trim();
+  const mode = composerMode.value;
+  if (!prompt || !mode || creatingComment.value) return;
+
+  if (!props.settingsConfigured) {
+    emit("open-settings");
+    return;
+  }
+
+  creatingComment.value = true;
+  composerError.value = "";
+  const docKeyAtSubmit = props.docKey;
+  const anchorCopy =
+    mode === "selection" ? clonePlainAnchor(props.pendingSelectionAnchor) : null;
+  const selectedPerm = composerEditPermission.value;
+  const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  pendingClientRequestId.value = reqId;
+  let createdCommentId: string | null = null;
+
+  try {
+    const detail = await window.studio.createAgentComment({
+      docKey: docKeyAtSubmit,
+      scopeType: mode,
+      anchor: anchorCopy,
+      editPermission: selectedPerm,
+      prompt,
+      clientRequestId: reqId,
+      document: buildDocumentSnapshot(),
+    });
+    createdCommentId = detail.id;
+    if (docKeyAtSubmit !== props.docKey) return;
+    newCommentPrompt.value = "";
+    creatingCommentStreamActive.value = false;
+    emit("clear-document-composer");
+    emit("clear-pending-selection");
+    detailsMap.value = { ...detailsMap.value, [detail.id]: detail };
+    emit("select-comment", detail.id);
+    await loadThreads();
+    await scrollMessagesToBottom(detail.id, true);
+  } catch (err) {
+    creatingCommentStreamActive.value = false;
+    if (createdCommentId && createdCommentId in detailsMap.value) {
+      const { [createdCommentId]: _removed, ...rest } = detailsMap.value;
+      detailsMap.value = rest;
+    }
+    composerError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    if (pendingClientRequestId.value === reqId) {
+      pendingClientRequestId.value = null;
+    }
+    creatingComment.value = false;
+  }
+}
+
+async function executeNormalReply(
+  docKeyAtSubmit: string,
+  commentId: string,
+  prompt: string,
+) {
+  const existing = detailsMap.value[commentId];
+  if (existing) {
+    detailsMap.value = {
+      ...detailsMap.value,
+      [commentId]: {
+        ...existing,
+        messages: [
+          ...existing.messages,
+          {
+            id: `pending_u_${Date.now()}`,
+            role: "user",
+            text: prompt,
+            timestamp: Date.now(),
+          },
+        ],
+      },
+    };
+  }
+  await scrollMessagesToBottom(commentId, true);
+
+  try {
+    const updated = await window.studio.replyAgentComment({
+      docKey: docKeyAtSubmit,
+      commentId,
+      prompt,
+      document: buildDocumentSnapshot(),
+    });
+    if (docKeyAtSubmit !== props.docKey) return;
+    detailsMap.value = { ...detailsMap.value, [commentId]: updated };
+    await loadThreads();
+    await scrollMessagesToBottom(commentId);
+  } catch (err) {
+    panelErrorsMap.value = {
+      ...panelErrorsMap.value,
+      [commentId]: err instanceof Error ? err.message : String(err),
+    };
+    if (!(replyPromptsMap.value[commentId] ?? "")) {
+      replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: prompt };
+    }
+    if (docKeyAtSubmit === props.docKey) {
+      await loadThreadDetail(commentId);
+    }
+  }
+}
+
+async function submitReply(commentId: string) {
+  const prompt = (replyPromptsMap.value[commentId] ?? "").trim();
+  if (!prompt) return;
+
+  if (!props.settingsConfigured) {
+    emit("open-settings");
+    return;
+  }
+
+  if (commentId in panelErrorsMap.value) {
+    const { [commentId]: _cleared, ...restErrs } = panelErrorsMap.value;
+    panelErrorsMap.value = restErrs;
+  }
+  const docKeyAtSubmit = props.docKey;
+  const wasStreaming = isThreadStreaming(commentId);
+  replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: "" };
+  isNearBottomMap.value[commentId] = true;
+
+  if (wasStreaming) {
+    try {
+      const res = await window.studio.steerAgentComment({
+        docKey: docKeyAtSubmit,
+        commentId,
+        prompt,
+        document: buildDocumentSnapshot(),
+      });
+      if (docKeyAtSubmit !== props.docKey) return;
+      if (res.ok) {
+        await scrollMessagesToBottom(commentId, true);
+        return;
+      }
+      await executeNormalReply(docKeyAtSubmit, commentId, prompt);
+    } catch (err) {
+      panelErrorsMap.value = {
+        ...panelErrorsMap.value,
+        [commentId]: err instanceof Error ? err.message : String(err),
+      };
+      if (!(replyPromptsMap.value[commentId] ?? "")) {
+        replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: prompt };
+      }
+    }
+    return;
+  }
+
+  await executeNormalReply(docKeyAtSubmit, commentId, prompt);
+}
+
+async function stopCurrentTurn(commentId: string) {
+  await window.studio.abortAgentTurn({ commentId }).catch(() => {});
+}
+
+async function respondApproval(
+  requestId: string,
+  approved: boolean,
+  alwaysAllow: boolean,
+) {
+  if (typeof window.studio?.respondAgentEditApproval !== "function") return;
+  await window.studio
+    .respondAgentEditApproval({ requestId, approved, alwaysAllow })
+    .catch(() => {});
+}
+
+async function resolveThread(commentId: string) {
+  try {
+    await window.studio.resolveAgentComment({
+      docKey: props.docKey,
+      localFilePath: props.docLocalFilePath ?? null,
+      siteUrl: props.docSiteUrl ?? null,
+      commentId,
+      resolved: true,
+      document: buildDocumentSnapshot(),
+    });
+    if (commentId in detailsMap.value) {
+      const { [commentId]: _removed, ...rest } = detailsMap.value;
+      detailsMap.value = rest;
+    }
+    if (props.selectedCommentId === commentId) {
+      emit("select-comment", null);
+    }
+    await loadThreads();
+  } catch (err) {
+    panelErrorsMap.value = {
+      ...panelErrorsMap.value,
+      [commentId]: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function removeThread(commentId: string) {
+  try {
+    await window.studio.deleteAgentComment({
+      docKey: props.docKey,
+      localFilePath: props.docLocalFilePath ?? null,
+      siteUrl: props.docSiteUrl ?? null,
+      commentId,
+    });
+    if (commentId in detailsMap.value) {
+      const { [commentId]: _removed, ...rest } = detailsMap.value;
+      detailsMap.value = rest;
+    }
+    if (props.selectedCommentId === commentId) {
+      emit("select-comment", null);
+    }
+    await loadThreads();
+  } catch (err) {
+    panelErrorsMap.value = {
+      ...panelErrorsMap.value,
+      [commentId]: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function rejectProposal(commentId: string, proposalId: string) {
+  try {
+    await window.studio.updateAgentProposalStatus({
+      docKey: props.docKey,
+      localFilePath: props.docLocalFilePath ?? null,
+      siteUrl: props.docSiteUrl ?? null,
+      commentId,
+      proposalId,
+      status: "rejected",
+    });
+    await loadThreadDetail(commentId);
+    await loadThreads();
+  } catch (err) {
+    panelErrorsMap.value = {
+      ...panelErrorsMap.value,
+      [commentId]: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function onNewCommentKeydown(event: KeyboardEvent) {
+  if (isPlainEnterSubmit(event)) {
+    event.preventDefault();
+    void submitNewComment();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    cancelComposer();
+  }
+}
+
+function onReplyInput(commentId: string, event: Event) {
+  const target = event.target;
+  const val = target instanceof HTMLTextAreaElement ? target.value : "";
+  replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: val };
+}
+
+function onReplyKeydown(commentId: string, event: KeyboardEvent) {
+  if (isPlainEnterSubmit(event)) {
+    event.preventDefault();
+    void submitReply(commentId);
+  }
+}
+
+function ensureLiveBlocks(key: string): LiveTurnBlock[] {
+  if (!liveBlocksMap.value[key]) {
+    liveBlocksMap.value = { ...liveBlocksMap.value, [key]: [] };
+  }
+  return liveBlocksMap.value[key]!;
+}
+
+function handleAgentEvent(event: AgentStreamEvent) {
+  if (event.docKey !== props.docKey) return;
+
+  if (event.type === "comments_changed") {
+    void loadThreads();
+    return;
+  }
+
+  if (event.type === "comment_created") {
+    if (
+      event.clientRequestId &&
+      event.clientRequestId === pendingClientRequestId.value
+    ) {
+      pendingClientRequestId.value = null;
+      creatingCommentStreamActive.value = true;
+      emit("clear-document-composer");
+      emit("clear-pending-selection");
+      if (!threads.value.some((t) => t.id === event.commentId)) {
+        const t = event.thread;
+        threads.value = [
+          {
+            id: t.id,
+            docKey: t.docKey,
+            scopeType: t.scopeType,
+            status: t.status,
+            title: t.title,
+            anchor: t.anchor,
+            anchorStatus: t.anchorStatus,
+            editPermission: t.editPermission,
+            pendingProposalCount: t.pendingProposalCount,
+            isStreaming: true,
+            usageStats: t.usageStats,
+            createdAt: t.createdAt,
+            updatedAt: t.updatedAt,
+          },
+          ...threads.value,
+        ];
+        emit("threads-updated", threads.value);
+      }
+      detailsMap.value = {
+        ...detailsMap.value,
+        [event.commentId]: event.thread,
+      };
+      emit("select-comment", event.commentId);
+      const key = streamKey(event.docKey, event.commentId);
+      streamingFlagsMap.value = { ...streamingFlagsMap.value, [key]: true };
+      liveBlocksMap.value = { ...liveBlocksMap.value, [key]: [] };
+      liveHistoryMap.value = { ...liveHistoryMap.value, [key]: [] };
+      isNearBottomMap.value[event.commentId] = true;
+      void scrollMessagesToBottom(event.commentId, true);
+    }
+    return;
+  }
+
+  if (event.type === "document_edited") {
+    return;
+  }
+
+  const key = streamKey(event.docKey, event.commentId);
+
+  if (event.type === "turn_start") {
+    streamingFlagsMap.value = { ...streamingFlagsMap.value, [key]: true };
+    liveBlocksMap.value = { ...liveBlocksMap.value, [key]: [] };
+    liveHistoryMap.value = { ...liveHistoryMap.value, [key]: [] };
+    void scrollMessagesToBottom(event.commentId);
+    return;
+  }
+
+  if (event.type === "steer_queued") {
+    const existing = queuedSteersMap.value[key] ?? [];
+    if (!existing.some((item) => item.steerId === event.steerId)) {
+      queuedSteersMap.value = {
+        ...queuedSteersMap.value,
+        [key]: [
+          ...existing,
+          {
+            steerId: event.steerId,
+            text: event.text,
+            timestamp: event.timestamp,
+          },
+        ],
+      };
+      void scrollMessagesToBottom(event.commentId, true);
+    }
+    return;
+  }
+
+  if (event.type === "steer_injected") {
+    const existingQueued = queuedSteersMap.value[key] ?? [];
+    const remaining = existingQueued.filter(
+      (item) => item.steerId !== event.steerId,
+    );
+    if (remaining.length > 0) {
+      queuedSteersMap.value = { ...queuedSteersMap.value, [key]: remaining };
+    } else if (key in queuedSteersMap.value) {
+      const { [key]: _removedSteer, ...restSteers } = queuedSteersMap.value;
+      queuedSteersMap.value = restSteers;
+    }
+
+    const prevBlocks = liveBlocksMap.value[key] ?? [];
+    const nextHistory = [...(liveHistoryMap.value[key] ?? [])];
+    if (prevBlocks.length > 0) {
+      for (const b of prevBlocks) {
+        if (b.type === "thinking" || b.type === "text") {
+          b.displayedLen = b.targetText.length;
+        }
+      }
+      nextHistory.push({
+        id: nextLiveId("live_a"),
+        role: "assistant",
+        blocks: prevBlocks,
+      });
+      liveBlocksMap.value = { ...liveBlocksMap.value, [key]: [] };
+    }
+    nextHistory.push({
+      id: nextLiveId("live_u"),
+      role: "user",
+      steerId: event.steerId,
+      text: event.text,
+      timestamp: event.timestamp,
+    });
+    liveHistoryMap.value = { ...liveHistoryMap.value, [key]: nextHistory };
+    void scrollMessagesToBottom(event.commentId);
+    return;
+  }
+
+  if (event.type === "thinking_delta") {
+    const blocks = ensureLiveBlocks(key);
+    const last = blocks[blocks.length - 1];
+    if (last && last.type === "thinking") {
+      last.targetText += event.delta;
+    } else {
+      blocks.push({
+        type: "thinking",
+        id: nextLiveId("live_th"),
+        targetText: event.delta,
+        displayedLen: 0,
+        collapsed: true,
+      });
+    }
+    ensureTypewriterRaf();
+    return;
+  }
+
+  if (event.type === "text_delta") {
+    const blocks = ensureLiveBlocks(key);
+    const last = blocks[blocks.length - 1];
+    if (last && last.type === "text") {
+      last.targetText += event.delta;
+    } else {
+      blocks.push({
+        type: "text",
+        id: nextLiveId("live_tx"),
+        targetText: event.delta,
+        displayedLen: 0,
+      });
+    }
+    ensureTypewriterRaf();
+    return;
+  }
+
+  if (event.type === "tool_start") {
+    const blocks = ensureLiveBlocks(key);
+    blocks.push({
+      type: "tool",
+      id: nextLiveId("live_tl"),
+      toolCallId: event.toolCallId,
+      name: event.toolName,
+      label: event.label,
+      argSummary: event.argSummary ?? "",
+      status: "running",
+    });
+    void scrollMessagesToBottom(event.commentId);
+    return;
+  }
+
+  if (event.type === "tool_end") {
+    const blocks = ensureLiveBlocks(key);
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const b = blocks[i];
+      if (b && b.type === "tool" && b.toolCallId === event.toolCallId) {
+        b.status = event.isError ? "error" : "done";
+        b.durationMs = event.durationMs;
+        b.resultSummary = event.resultSummary;
+        b.resultPreview = event.resultPreview;
+        break;
+      }
+    }
+    return;
+  }
+
+  if (event.type === "proposal_created") {
+    return;
+  }
+
+  if (event.type === "edit_approval_request") {
+    const existing = pendingApprovalsMap.value[key] ?? [];
+    if (!existing.some((item) => item.requestId === event.requestId)) {
+      pendingApprovalsMap.value = {
+        ...pendingApprovalsMap.value,
+        [key]: [
+          ...existing,
+          {
+            requestId: event.requestId,
+            toolCallId: event.toolCallId,
+            targetText: event.targetText,
+            replacement: event.replacement,
+            rationale: event.rationale,
+          },
+        ],
+      };
+      void scrollMessagesToBottom(event.commentId, true);
+    }
+    return;
+  }
+
+  if (event.type === "edit_approval_resolved") {
+    const existing = pendingApprovalsMap.value[key] ?? [];
+    const next = existing.filter((item) => item.requestId !== event.requestId);
+    if (next.length > 0) {
+      pendingApprovalsMap.value = { ...pendingApprovalsMap.value, [key]: next };
+    } else if (key in pendingApprovalsMap.value) {
+      const { [key]: _removed, ...rest } = pendingApprovalsMap.value;
+      pendingApprovalsMap.value = rest;
+    }
+    return;
+  }
+
+  if (event.type === "turn_end") {
+    clearStreamState(key);
+    if (event.thread && event.thread.status === "open") {
+      detailsMap.value = {
+        ...detailsMap.value,
+        [event.commentId]: event.thread,
+      };
+      void scrollMessagesToBottom(event.commentId);
+    }
+    return;
+  }
+
+  if (event.type === "turn_error") {
+    clearStreamState(key);
+    panelErrorsMap.value = {
+      ...panelErrorsMap.value,
+      [event.commentId]: event.error,
+    };
+  }
+}
+
+function migrateStreamRecord<T>(
+  record: Record<string, T>,
+  fromPrefix: string,
+  toPrefix: string,
+): Record<string, T> {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (k.startsWith(fromPrefix)) {
+      next[`${toPrefix}${k.slice(fromPrefix.length)}`] = v;
+      changed = true;
+    } else {
+      next[k] = v;
+    }
+  }
+  return changed ? next : record;
+}
+
+watch(
+  () => props.docKey,
+  (nextDocKey, prevDocKey) => {
+    newCommentPrompt.value = "";
+    composerError.value = "";
+    replyPromptsMap.value = {};
+    panelErrorsMap.value = {};
+    pendingClientRequestId.value = null;
+
+    if (prevDocKey && prevDocKey !== nextDocKey) {
+      const fromPrefix = `${prevDocKey}::`;
+      const toPrefix = `${nextDocKey}::`;
+      streamingFlagsMap.value = migrateStreamRecord(
+        streamingFlagsMap.value,
+        fromPrefix,
+        toPrefix,
+      );
+      liveBlocksMap.value = migrateStreamRecord(
+        liveBlocksMap.value,
+        fromPrefix,
+        toPrefix,
+      );
+      liveHistoryMap.value = migrateStreamRecord(
+        liveHistoryMap.value,
+        fromPrefix,
+        toPrefix,
+      );
+      queuedSteersMap.value = migrateStreamRecord(
+        queuedSteersMap.value,
+        fromPrefix,
+        toPrefix,
+      );
+      pendingApprovalsMap.value = migrateStreamRecord(
+        pendingApprovalsMap.value,
+        fromPrefix,
+        toPrefix,
+      );
+    } else {
+      detailsMap.value = {};
+    }
+
+    void loadThreads();
+  },
+  { immediate: true },
+);
+
+watch(
+  () => props.defaultEditPermission,
+  (perm) => {
+    if (!composerVisible.value) {
+      composerEditPermission.value = perm;
+    }
+  },
+);
+
+watch(composerVisible, async (visible) => {
+  if (visible) {
+    composerEditPermission.value = props.defaultEditPermission;
+    composerError.value = "";
+    newCommentPrompt.value = "";
+    await nextTick();
+    newCommentInputRef.value?.focus();
+  }
+});
+
+onMounted(() => {
+  if (typeof window.studio?.onAgentEvent === "function") {
+    unsubAgent = window.studio.onAgentEvent(handleAgentEvent);
+  }
+});
+
+onBeforeUnmount(() => {
+  unsubAgent?.();
+  unsubAgent = null;
+  slotResizeObserver?.disconnect();
+  slotResizeObserver = null;
+  slotElementById.clear();
+  scrollRefsById.clear();
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+});
+
+function syncLocalAnchor(
+  commentId: string,
+  anchor: SelectionAnchor,
+  anchorStatus: "attached" | "detached",
+) {
+  const nextAnchor = clonePlainAnchor(anchor);
+  threads.value = threads.value.map((t) =>
+    t.id === commentId ? { ...t, anchor: nextAnchor, anchorStatus } : t,
+  );
+  const existing = detailsMap.value[commentId];
+  if (existing) {
+    detailsMap.value = {
+      ...detailsMap.value,
+      [commentId]: {
+        ...existing,
+        anchor: nextAnchor,
+        anchorStatus,
+      },
+    };
+  }
+}
+
+defineExpose({
+  refreshThreads: loadThreads,
+  refreshActiveDetail: (commentId?: string) => {
+    if (commentId) {
+      void loadThreadDetail(commentId);
+      return;
+    }
+    for (const t of openThreads.value) {
+      void loadThreadDetail(t.id);
+    }
+  },
+  syncLocalAnchor,
+});
+</script>

@@ -1,5 +1,6 @@
 import { existsSync, watch } from "node:fs";
 import {
+  copyFile,
   mkdir,
   readdir,
   readFile,
@@ -23,10 +24,7 @@ import {
 import { APP_ID, COPYRIGHT, PRODUCT_NAME } from "@mxr612/blog-cli/brand";
 import { createStudioBridge } from "@mxr612/blog-cli/bridge";
 import { createEditHistoryStore } from "@mxr612/blog-cli/edit-history";
-import {
-  normalizeBodyForCompare,
-  stagedDraftMatchesLive,
-} from "@mxr612/blog-cli/draft-compare";
+import { stagedDraftMatchesLive } from "@mxr612/blog-cli/draft-compare";
 import {
   ApiError,
   buildCreatePayload,
@@ -53,6 +51,7 @@ import {
   resolveAccountWorkspaceDir,
   resolveConnection,
   resolveSiteRef,
+  resolveWorkspaceDir,
   SITE_FEATURE_KEYS,
   siteDisplayName,
   updateSiteFeatures,
@@ -63,9 +62,11 @@ import {
 import {
   detectImageMime,
   extractPostFromMarkdown,
+  findLocalImages,
   formatPostMarkdown,
   isLivePostStatus,
   normalizeCitationStyle,
+  parseFrontmatter,
   postTitleSlug,
   publicPostPath,
   translationStatusOf,
@@ -101,11 +102,43 @@ import {
   cleanupUploadedLocalAssets,
   hasExistingLocalImages,
   isNetworkFailure,
+  isPathInsideDir,
   resolveStudioAssetPath,
   stageOfflineImage,
   uploadRelativeImagesWithTracking,
   validateImageBytes,
 } from "./local-assets.mjs";
+import {
+  createSharedDraftSlug,
+  createSharedPublishedSlug,
+  defaultPostLinksPath,
+  deleteRecord as deletePostLinkRecord,
+  findOrCreateRecord as findOrCreatePostLinkRecord,
+  findRecordByDocId as findPostLinkByDocId,
+  findRecordByLocalPath as findPostLinkByLocalPath,
+  findRecordBySitePost as findPostLinkBySitePost,
+  findRecordBySlug as findPostLinkBySlug,
+  groupUnlinkedRemotePostsBySlug,
+  isDraftSlug,
+  normalizeSharedSlug,
+  pickCanonicalSlug,
+  readPostLinks,
+  recordUploadedAsset as recordPostLinkUploadedAsset,
+  removeRecordBinding as removePostLinkBinding,
+  resolveLocalWorkspaceDir,
+  resolveTargetSharedSlug,
+  setRecordTargets as setPostLinkTargets,
+  upsertRecordBinding as upsertPostLinkBinding,
+  writePostLinks,
+} from "./post-links.mjs";
+import {
+  applyAssetMapToBody,
+  computeLocalSyncStateAgainstWorking,
+  postsContentDiffers,
+} from "./post-sync-compare.mjs";
+import { createWritingAgentCoordinator } from "./agent/coordinator.mjs";
+import { defaultPiAgentDir } from "./agent/pi-config.mjs";
+import { defaultAgentSettingsPath } from "./agent/settings.mjs";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -134,8 +167,8 @@ if (process.platform === "win32") {
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
-/** @type {import("node:fs").FSWatcher | null} */
-let workspaceWatcher = null;
+/** @type {Map<string, import("node:fs").FSWatcher>} */
+const workspaceWatchers = new Map();
 /** @type {import("node:fs").FSWatcher | null} */
 let configWatcher = null;
 /** @type {ReturnType<typeof setTimeout> | null} */
@@ -147,6 +180,8 @@ let currentWorkspaceDir = "";
 let activeDraft = null;
 /** @type {ReturnType<typeof createStudioBridge> | null} */
 let studioBridge = null;
+/** @type {ReturnType<typeof createWritingAgentCoordinator> | null} */
+let writingAgent = null;
 /** @type {Map<string, number>} */
 const recentSelfWrites = new Map();
 /** @type {Map<string, ReturnType<typeof setTimeout>>} */
@@ -156,12 +191,17 @@ let appQuitting = false;
 const loggedOutEnvUrls = new Set();
 /** @type {Map<string, Partial<Record<"posts" | "comments" | "links", boolean>> | null>} */
 const runtimeDetectedFeatures = new Map();
-/** @type {Map<string, string>} */
-const uploadedAssetUrlCache = new Map();
+/** @type {Map<string, Map<string, string>>} */
+const uploadedAssetUrlCacheBySite = new Map();
 /** @type {Set<string>} */
 const pendingCleanupAssetPaths = new Set();
 let sessionExpiredNotice = false;
 let draftSyncQueue = Promise.resolve();
+let postLinksQueue = Promise.resolve();
+/** @type {Map<string, number>} */
+const recentlyArchivedPostKeys = new Map();
+/** @type {Set<string>} */
+const unsupportedSlugSyncKeys = new Set();
 /** @type {Promise<unknown>} */
 let startupInstallSyncPromise = Promise.resolve();
 /** @type {"system" | "light" | "dark"} */
@@ -193,6 +233,158 @@ function runWithDraftSyncLock(fn) {
   return next;
 }
 
+function runWithPostLinksLock(fn) {
+  const next = postLinksQueue.then(fn, fn);
+  postLinksQueue = next.catch(() => {});
+  return next;
+}
+
+async function mutatePostLinks(
+  mutator,
+  linksPath = defaultPostLinksPath(process.env),
+) {
+  return runWithPostLinksLock(async () => {
+    const store = await readPostLinks(linksPath);
+    let dirty = false;
+    const result = await mutator(store, () => {
+      dirty = true;
+    });
+    if (dirty) {
+      await writePostLinks(linksPath, store);
+    }
+    return result;
+  });
+}
+
+function normalizeBaseUrlSafe(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  try {
+    return normalizeBaseUrl(rawUrl);
+  } catch {
+    return null;
+  }
+}
+
+function isNotFoundError(error) {
+  if (!error || typeof error !== "object") return false;
+  const record = /** @type {{ code?: unknown, status?: unknown }} */ (error);
+  return record.status === 404 || record.code === "NOT_FOUND";
+}
+
+function recordArchivedPostKey(siteUrl, postId) {
+  const normSite = normalizeBaseUrlSafe(siteUrl);
+  const pid = typeof postId === "string" ? postId.trim() : String(postId ?? "").trim();
+  if (!normSite || !pid) return;
+  const now = Date.now();
+  recentlyArchivedPostKeys.set(`${normSite}\0${pid}`, now);
+  for (const [k, ts] of recentlyArchivedPostKeys.entries()) {
+    if (now - ts > 60_000) recentlyArchivedPostKeys.delete(k);
+  }
+}
+
+function isRecentlyArchivedSince(siteUrl, postId, fetchedAtMs) {
+  if (!fetchedAtMs) return false;
+  const normSite = normalizeBaseUrlSafe(siteUrl);
+  const pid = typeof postId === "string" ? postId.trim() : String(postId ?? "").trim();
+  if (!normSite || !pid) return false;
+  const archivedAt = recentlyArchivedPostKeys.get(`${normSite}\0${pid}`);
+  return typeof archivedAt === "number" && archivedAt > fetchedAtMs;
+}
+
+async function findOwnerSiteForLocalPath(filePath, sitesInput) {
+  if (!filePath) return null;
+  const resolvedTarget = path.resolve(String(filePath));
+  const sites = Array.isArray(sitesInput) ? sitesInput : await listAllStudioSites();
+  for (const site of sites) {
+    try {
+      const conn = await resolveStudioConnection(site.url);
+      const wsDir = await resolveAccountWorkspaceDir({
+        baseUrl: conn.baseUrl,
+        username: conn.username,
+        env: process.env,
+      });
+      if (isPathInsideDir(wsDir, resolvedTarget)) {
+        return site.url;
+      }
+    } catch {
+      // Ignore individual site workspace lookup error
+    }
+  }
+  return null;
+}
+
+function seedExistingBindingsIntoRecord(linksStore, record, existingBindings) {
+  if (!record || !Array.isArray(existingBindings)) return false;
+  let changed = false;
+  for (const eb of existingBindings) {
+    const siteUrl = normalizeBaseUrlSafe(eb?.siteUrl);
+    const postId = typeof eb?.postId === "string" ? eb.postId.trim() : String(eb?.postId ?? "").trim();
+    if (!siteUrl || !postId) continue;
+    const prev = record.bindings?.[siteUrl];
+    if (!prev?.postId) {
+      upsertPostLinkBinding(linksStore, {
+        docId: record.docId,
+        localFilePath: record.localFilePath || undefined,
+        siteUrl,
+        binding: {
+          postId,
+          ...(typeof eb.slug === "string" && eb.slug.trim()
+            ? { slug: eb.slug.trim() }
+            : {}),
+          ...(eb.status === "draft" ||
+          eb.status === "published" ||
+          eb.status === "hidden" ||
+          eb.status === "archived"
+            ? { status: eb.status }
+            : {}),
+          ...(eb.publishedAt === null || typeof eb.publishedAt === "string"
+            ? { publishedAt: eb.publishedAt }
+            : {}),
+          ...(typeof eb.publicPath === "string"
+            ? { publicPath: eb.publicPath }
+            : {}),
+          ...(typeof eb.updatedAt === "string" && eb.updatedAt.trim()
+            ? { updatedAt: eb.updatedAt.trim() }
+            : {}),
+        },
+        addToTargets: true,
+      });
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+async function copyReferencedLocalAssets(body, fromDir, toDir) {
+  if (!body || !fromDir || !toDir) return;
+  const resolvedFrom = path.resolve(fromDir);
+  const resolvedTo = path.resolve(toDir);
+  if (resolvedFrom === resolvedTo) return;
+  const refs = findLocalImages(body);
+  if (refs.length === 0) return;
+  const seen = new Set();
+  for (const ref of refs) {
+    const cleanRel = ref.rawPath.trim().replace(/^(?:\.\/)+/, "");
+    if (!cleanRel.startsWith(".assets/")) continue;
+    if (seen.has(cleanRel)) continue;
+    seen.add(cleanRel);
+    const src = path.resolve(resolvedFrom, cleanRel);
+    const dst = path.resolve(resolvedTo, cleanRel);
+    if (!isPathInsideDir(resolvedFrom, src) || !isPathInsideDir(resolvedTo, dst)) {
+      continue;
+    }
+    try {
+      const info = await stat(src);
+      if (!info.isFile()) continue;
+      if (existsSync(dst)) continue;
+      await mkdir(path.dirname(dst), { recursive: true });
+      await copyFile(src, dst);
+    } catch {
+      // Ignore unreadable asset file
+    }
+  }
+}
+
 function isAuthConnection(conn) {
   return Boolean(conn && conn.authSource && conn.authSource !== "none");
 }
@@ -208,14 +400,32 @@ function isAuthFailure(error) {
   );
 }
 
+function formatSiteConnectionError(error) {
+  if (isAuthFailure(error)) return "站点登录已失效，请重新登录";
+  if (isNetworkFailure(error)) return "无法连接到站点（离线或服务未启动）";
+  return error instanceof Error ? error.message : String(error);
+}
+
 function assertPathInDir(workspaceDir, targetPath) {
   const resolvedDir = path.resolve(workspaceDir);
   const resolvedTarget = path.resolve(String(targetPath));
   const rel = path.relative(resolvedDir, resolvedTarget);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new Error("文件路径不属于当前已登录账号的工作区");
+    throw new Error("文件路径不属于当前工作区");
   }
   return resolvedTarget;
+}
+
+async function getWorkspaceRoot() {
+  return path.resolve(await resolveWorkspaceDir({ env: process.env }));
+}
+
+async function getLocalWorkspaceDir() {
+  return path.resolve(resolveLocalWorkspaceDir(process.env));
+}
+
+async function assertPathInWorkspaceRoot(targetPath) {
+  return assertPathInDir(await getWorkspaceRoot(), targetPath);
 }
 
 async function resolveStudioConnection(overrideUrl) {
@@ -250,6 +460,115 @@ function resolveStudioSiteFeatures(conn) {
   return resolveEffectiveSiteFeatures(resolveStudioDetectedFeatures(conn), null);
 }
 
+async function listAllStudioSites() {
+  const configPath = defaultConfigPath(process.env);
+  const stored = await readConfig(configPath);
+  const envConn = await resolveStudioConnection();
+  const baseSites = listSavedSites(stored).map((site) => {
+    const detected =
+      runtimeDetectedFeatures.has(site.url)
+        ? (runtimeDetectedFeatures.get(site.url) ?? site.detectedFeatures)
+        : site.detectedFeatures;
+    return {
+      ...site,
+      detectedFeatures: detected,
+      features: resolveEffectiveSiteFeatures(detected, site.featureOverrides),
+    };
+  });
+
+  if (envConn.authSource === "env" && !loggedOutEnvUrls.has(envConn.baseUrl)) {
+    const idx = baseSites.findIndex((s) => s.url === envConn.baseUrl);
+    const detected =
+      runtimeDetectedFeatures.get(envConn.baseUrl) ??
+      envConn.detectedSiteFeatures ??
+      null;
+    const features = resolveEffectiveSiteFeatures(
+      detected,
+      envConn.siteFeatureOverrides ?? null,
+    );
+    const envAuthType = envConn.token ? "bearer" : "credentials";
+    if (idx >= 0) {
+      const existing = baseSites[idx];
+      baseSites[idx] = {
+        ...existing,
+        authType: existing.authType === "none" ? envAuthType : existing.authType,
+        username: existing.username ?? envConn.username ?? null,
+        detectedFeatures: detected ?? existing.detectedFeatures,
+        features,
+      };
+    } else {
+      baseSites.push({
+        url: envConn.baseUrl,
+        alias: envConn.siteAlias ?? null,
+        authType: envAuthType,
+        username: envConn.username ?? null,
+        updatedAt: null,
+        isDefault: stored.defaultUrl === envConn.baseUrl || baseSites.length === 0,
+        features,
+        featureOverrides: envConn.siteFeatureOverrides ?? null,
+        detectedFeatures: detected,
+      });
+    }
+  }
+
+  return baseSites;
+}
+
+async function resolveDocScope({ localFilePath, siteUrl } = {}) {
+  const workspaceRoot = await getWorkspaceRoot();
+  const localDir = await getLocalWorkspaceDir();
+  const tryPath =
+    (typeof localFilePath === "string" && localFilePath.trim()
+      ? localFilePath.trim()
+      : null) ||
+    (typeof activeDraft?.localFilePath === "string" &&
+    activeDraft.localFilePath.trim()
+      ? activeDraft.localFilePath.trim()
+      : null);
+
+  if (tryPath) {
+    const resolved = path.resolve(tryPath);
+    if (isPathInsideDir(workspaceRoot, resolved)) {
+      const scopeDir = path.dirname(resolved);
+      return {
+        scopeDir,
+        accountKey: path.basename(scopeDir),
+        localFilePath: resolved,
+      };
+    }
+  }
+
+  const targetSiteUrl =
+    (typeof siteUrl === "string" && siteUrl.trim() ? siteUrl.trim() : null) ||
+    (typeof activeDraft?.siteUrl === "string" && activeDraft.siteUrl.trim()
+      ? activeDraft.siteUrl.trim()
+      : null);
+  if (targetSiteUrl) {
+    try {
+      const conn = await resolveStudioConnection(targetSiteUrl);
+      if (
+        isAuthConnection(conn) ||
+        Object.hasOwn(conn.stored.sites, conn.baseUrl)
+      ) {
+        const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
+        return {
+          scopeDir: path.join(workspaceRoot, accountKey),
+          accountKey,
+          localFilePath: null,
+        };
+      }
+    } catch {
+      // Fall back to local workspace
+    }
+  }
+
+  return {
+    scopeDir: localDir,
+    accountKey: "local",
+    localFilePath: null,
+  };
+}
+
 function notifyConfigChanged(view) {
   lastConfigSnapshot = JSON.stringify(view);
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -270,6 +589,16 @@ function isRecentSelfWrite(filePath) {
   return at !== undefined && Date.now() - at < 3000;
 }
 
+function createTimeoutFetch(timeoutMs = 10000) {
+  return (input, init = {}) => {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal
+      ? AbortSignal.any([init.signal, timeoutSignal])
+      : timeoutSignal;
+    return globalThis.fetch(input, { ...init, signal });
+  };
+}
+
 async function getConnectionAndClient(overrideUrl) {
   const conn = await resolveStudioConnection(overrideUrl);
   const client = createPostsClient({
@@ -278,6 +607,7 @@ async function getConnectionAndClient(overrideUrl) {
     cookie: conn.cookie,
     username: conn.username,
     password: conn.password,
+    fetchImpl: createTimeoutFetch(10000),
     onCookieUpdate: async (nextCookie) => {
       if (conn.authSource === "config") {
         const fresh = await readConfig(conn.configPath);
@@ -295,11 +625,8 @@ async function getConnectionAndClient(overrideUrl) {
   return { conn, client };
 }
 
-async function requireStudioAccount() {
-  const { conn, client } = await getConnectionAndClient();
-  if (!isAuthConnection(conn)) {
-    throw new Error("AUTH_REQUIRED");
-  }
+async function getSiteClientContext(siteUrl) {
+  const { conn, client } = await getConnectionAndClient(siteUrl);
   const workspaceDir = await resolveAccountWorkspaceDir({
     baseUrl: conn.baseUrl,
     username: conn.username,
@@ -308,88 +635,96 @@ async function requireStudioAccount() {
   return { conn, client, workspaceDir };
 }
 
-async function invalidateExpiredAuth(conn) {
-  stopWorkspaceWatcher();
-  activeDraft = null;
+async function invalidateExpiredAuthForSite(siteUrl) {
+  const normalizedUrl = normalizeBaseUrl(String(siteUrl));
   const configPath = defaultConfigPath(process.env);
   const current = await readConfig(configPath);
-  if (conn.authSource === "config") {
-    const existing = current.sites[conn.baseUrl];
-    if (existing) {
-      const nextCreds = { ...existing };
-      delete nextCreds.cookie;
-      delete nextCreds.token;
-      current.sites[conn.baseUrl] = nextCreds;
-    }
-  } else if (conn.authSource === "env") {
-    loggedOutEnvUrls.add(conn.baseUrl);
+  if (Object.hasOwn(current.sites, normalizedUrl)) {
+    const existing = current.sites[normalizedUrl];
+    const nextCreds = { ...existing };
+    delete nextCreds.cookie;
+    delete nextCreds.token;
+    current.sites[normalizedUrl] = nextCreds;
+    markSelfWrite(configPath);
+    await writeConfig(configPath, current);
   }
-  current.defaultUrl = conn.baseUrl;
-  markSelfWrite(configPath);
-  await writeConfig(configPath, current);
+  loggedOutEnvUrls.add(normalizedUrl);
   sessionExpiredNotice = true;
-  const { conn: nextConn, view } = await loadConfigViewAndConn();
+  const { conn: nextConn, view, sites } = await loadConfigViewAndConn();
   lastActiveBaseUrl = nextConn.baseUrl;
-  updateWindowTitle(nextConn);
+  await syncAllWorkspaceWatchers(sites);
+  updateWindowTitle(sites);
   notifyConfigChanged(view);
 }
 
-async function runAuthed(fn, overrideUrl) {
-  const { conn, client } = await getConnectionAndClient(overrideUrl);
+async function runAuthedForSite(siteUrl, fn) {
+  const { conn, client, workspaceDir } = await getSiteClientContext(
+    siteUrl || undefined,
+  );
   if (!isAuthConnection(conn)) {
-    stopWorkspaceWatcher();
-    activeDraft = null;
-    notifyConfigChanged(await loadConfigView());
     throw new Error("AUTH_REQUIRED");
   }
-  const workspaceDir = await resolveAccountWorkspaceDir({
-    baseUrl: conn.baseUrl,
-    username: conn.username,
-    env: process.env,
-  });
   try {
     return await fn({ conn, client, workspaceDir });
   } catch (error) {
     if (isAuthFailure(error)) {
-      await invalidateExpiredAuth(conn);
+      await invalidateExpiredAuthForSite(conn.baseUrl);
       throw new Error("AUTH_REQUIRED", { cause: error });
     }
     throw error;
   }
 }
 
-function stopWorkspaceWatcher() {
-  if (workspaceWatcher) {
-    workspaceWatcher.close();
-    workspaceWatcher = null;
+async function runAuthed(fn, overrideUrl) {
+  return runAuthedForSite(overrideUrl, fn);
+}
+
+function stopWorkspaceWatcherForDir(dir) {
+  const resolved = path.resolve(dir);
+  const watcher = workspaceWatchers.get(resolved);
+  if (watcher) {
+    watcher.close();
+    workspaceWatchers.delete(resolved);
+  }
+  for (const [targetPath, timer] of watchTimers.entries()) {
+    if (path.dirname(targetPath) === resolved) {
+      clearTimeout(timer);
+      watchTimers.delete(targetPath);
+    }
+  }
+}
+
+function stopAllWorkspaceWatchers() {
+  for (const dir of [...workspaceWatchers.keys()]) {
+    stopWorkspaceWatcherForDir(dir);
   }
   for (const timer of watchTimers.values()) {
     clearTimeout(timer);
   }
   watchTimers.clear();
-  uploadedAssetUrlCache.clear();
+  uploadedAssetUrlCacheBySite.clear();
   pendingCleanupAssetPaths.clear();
   currentWorkspaceDir = "";
 }
 
-async function startWorkspaceWatcher(dir) {
-  stopWorkspaceWatcher();
-  currentWorkspaceDir = dir;
-  await mkdir(dir, { recursive: true });
+async function startWorkspaceWatcherForDir(dir) {
+  const resolvedDir = path.resolve(dir);
+  if (workspaceWatchers.has(resolvedDir)) return;
+  await mkdir(resolvedDir, { recursive: true });
   try {
-    workspaceWatcher = watch(dir, (_eventType, filename) => {
+    const watcher = watch(resolvedDir, (_eventType, filename) => {
       if (!filename) return;
       const isBib = filename.endsWith(".bib");
       const isMd = filename.endsWith(".md");
       if (!isMd && !isBib) return;
-      const rawChangedPath = path.join(dir, filename);
+      const rawChangedPath = path.join(resolvedDir, filename);
       if (isRecentSelfWrite(rawChangedPath)) return;
 
       const targetFilename = isBib
         ? filename.replace(/\.bib$/i, ".md")
         : filename;
       const targetPath = isBib
-        ? path.join(dir, targetFilename)
+        ? path.join(resolvedDir, targetFilename)
         : rawChangedPath;
 
       const existingTimer = watchTimers.get(targetPath);
@@ -411,26 +746,50 @@ async function startWorkspaceWatcher(dir) {
       }, 250);
       watchTimers.set(targetPath, timer);
     });
+    workspaceWatchers.set(resolvedDir, watcher);
   } catch {
     // Watcher is optional on restricted filesystems
   }
 }
 
-async function syncWorkspaceWatcherForConnection(conn) {
-  if (!isAuthConnection(conn) || !resolveStudioSiteFeatures(conn).posts) {
-    stopWorkspaceWatcher();
-    activeDraft = null;
-    return "";
+async function syncAllWorkspaceWatchers(sitesInput) {
+  const sites = sitesInput ?? (await listAllStudioSites());
+  const localDir = await getLocalWorkspaceDir();
+  const desiredDirs = new Set([localDir]);
+  const workspaceRoot = await getWorkspaceRoot();
+
+  if (
+    typeof activeDraft?.localFilePath === "string" &&
+    activeDraft.localFilePath.trim()
+  ) {
+    const activeResolved = path.resolve(activeDraft.localFilePath.trim());
+    if (isPathInsideDir(workspaceRoot, activeResolved)) {
+      desiredDirs.add(path.dirname(activeResolved));
+    }
   }
-  const workspaceDir = await resolveAccountWorkspaceDir({
-    baseUrl: conn.baseUrl,
-    username: conn.username,
-    env: process.env,
-  });
-  if (workspaceDir !== currentWorkspaceDir) {
-    await startWorkspaceWatcher(workspaceDir);
+
+  for (const site of sites) {
+    if (site.authType === "none" || site.features?.posts === false) continue;
+    const siteDir = path.resolve(
+      await resolveAccountWorkspaceDir({
+        baseUrl: site.url,
+        username: site.username,
+        env: process.env,
+      }),
+    );
+    desiredDirs.add(siteDir);
   }
-  return workspaceDir;
+
+  for (const existingDir of [...workspaceWatchers.keys()]) {
+    if (!desiredDirs.has(existingDir)) {
+      stopWorkspaceWatcherForDir(existingDir);
+    }
+  }
+  for (const desiredDir of desiredDirs) {
+    await startWorkspaceWatcherForDir(desiredDir);
+  }
+  currentWorkspaceDir = localDir;
+  return localDir;
 }
 
 async function readLocalPostFile(filePath) {
@@ -439,6 +798,10 @@ async function readLocalPostFile(filePath) {
     stat(filePath),
   ]);
   const extracted = extractPostFromMarkdown(raw);
+  const outer = parseFrontmatter(raw);
+  const hasLegacyEmbeddedCitationFrontmatter =
+    outer.hasFrontmatter &&
+    extractCitationFrontmatter(outer.body).frontmatter !== null;
   let bibliography = extracted.bibliography ?? "";
   let mtimeMs = info.mtimeMs;
   const bibPath = sidecarBibPathForMarkdown(filePath);
@@ -452,7 +815,12 @@ async function readLocalPostFile(filePath) {
   } catch {
     // Sidecar .bib optional; legacy inline bibliography remains supported.
   }
-  return { ...extracted, bibliography, mtimeMs };
+  return {
+    ...extracted,
+    bibliography,
+    mtimeMs,
+    hasLegacyEmbeddedCitationFrontmatter,
+  };
 }
 
 async function scanLocalPosts(dir) {
@@ -607,31 +975,347 @@ async function flushPendingAssetCleanup(workspaceDir) {
   }
 }
 
-async function uploadRelativeImages(body, baseDir, client, workspaceDir) {
-  const result = await uploadRelativeImagesWithTracking(body, baseDir, client, {
-    workspaceDir,
-    uploadedUrlCache: uploadedAssetUrlCache,
-    skipMissing: true,
-  });
-  for (const assetPath of result.uploadedAssetPaths) {
-    pendingCleanupAssetPaths.add(assetPath);
+function getSiteAssetCache(siteUrl) {
+  const key = siteUrl || "__default__";
+  let cache = uploadedAssetUrlCacheBySite.get(key);
+  if (!cache) {
+    cache = new Map();
+    uploadedAssetUrlCacheBySite.set(key, cache);
   }
-  return result;
+  return cache;
 }
 
-function postsContentDiffers(local, remote) {
-  return (
-    String(local.title ?? "").trim() !== String(remote.title ?? "").trim() ||
-    String(local.summary ?? "").trim() !== String(remote.summary ?? "").trim() ||
-    (local.status ?? "draft") !== (remote.status ?? "draft") ||
-    normalizeBodyForCompare(local.body) !==
-      normalizeBodyForCompare(remote.body) ||
-    normalizeBodyForCompare(local.bibliography ?? "") !==
-      normalizeBodyForCompare(remote.bibliography ?? "") ||
-    normalizeCitationStyle(local.citationStyle) !==
-      normalizeCitationStyle(remote.citationStyle) ||
-    JSON.stringify(local.tags ?? []) !== JSON.stringify(remote.tags ?? [])
+function findRootUploadImages(markdownBody) {
+  if (typeof markdownBody !== "string" || !markdownBody.includes("/uploads/")) {
+    return [];
+  }
+  const text = markdownBody.replace(/\r\n/g, "\n");
+  /** @type {Array<{ start: number, end: number, destStart: number, destEnd: number, rawPath: string }>} */
+  const refs = [];
+  let i = 0;
+  let atLineStart = true;
+  /** @type {{ char: string, count: number } | null} */
+  let fence = null;
+  let inlineBackticks = 0;
+
+  while (i < text.length) {
+    if (atLineStart) {
+      const fenceMatch = /^ {0,3}(`{3,}|~{3,})([^\n]*)/.exec(text.slice(i));
+      if (fenceMatch) {
+        const marker = fenceMatch[1] ?? "";
+        const char = marker[0] ?? "`";
+        const count = marker.length;
+        const tail = (fenceMatch[2] ?? "").trim();
+        if (!fence) {
+          if (!(char === "`" && tail.includes("`"))) {
+            fence = { char, count };
+          }
+        } else if (fence.char === char && count >= fence.count && tail === "") {
+          fence = null;
+        }
+        const nl = text.indexOf("\n", i);
+        if (nl < 0) break;
+        i = nl + 1;
+        atLineStart = true;
+        continue;
+      }
+    }
+    const ch = text[i] ?? "";
+    if (fence) {
+      atLineStart = ch === "\n";
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      let count = 0;
+      while (text[i + count] === "`") count += 1;
+      if (inlineBackticks === 0) inlineBackticks = count;
+      else if (inlineBackticks === count) inlineBackticks = 0;
+      i += count;
+      atLineStart = false;
+      continue;
+    }
+    if (inlineBackticks > 0) {
+      if (ch === "\n") {
+        if (text[i + 1] === "\n") inlineBackticks = 0;
+        atLineStart = true;
+      } else {
+        atLineStart = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+      atLineStart = false;
+      continue;
+    }
+    if (ch === "!" && text[i + 1] === "[") {
+      let altEnd = i + 2;
+      while (altEnd < text.length) {
+        if (text[altEnd] === "\\") {
+          altEnd += 2;
+          continue;
+        }
+        if (text[altEnd] === "\n" || text[altEnd] === "]") break;
+        altEnd += 1;
+      }
+      if (text[altEnd] === "]" && text[altEnd + 1] === "(") {
+        let pos = altEnd + 2;
+        while (pos < text.length && (text[pos] === " " || text[pos] === "\t")) {
+          pos += 1;
+        }
+        let destStart = pos;
+        let destEnd = pos;
+        let rawPath = "";
+        if (text[pos] === "<") {
+          const closeAngle = text.indexOf(">", pos + 1);
+          const nextNl = text.indexOf("\n", pos + 1);
+          if (closeAngle > pos && (nextNl < 0 || closeAngle < nextNl)) {
+            rawPath = text.slice(pos + 1, closeAngle).trim();
+            destStart = pos;
+            destEnd = closeAngle + 1;
+            pos = closeAngle + 1;
+          }
+        } else {
+          let depth = 0;
+          while (pos < text.length) {
+            const dc = text[pos];
+            if (dc === "\\" && pos + 1 < text.length) {
+              pos += 2;
+              continue;
+            }
+            if (dc === "(") depth += 1;
+            else if (dc === ")") {
+              if (depth === 0) break;
+              depth -= 1;
+            } else if (dc === " " || dc === "\t" || dc === "\n") {
+              break;
+            }
+            pos += 1;
+          }
+          destEnd = pos;
+          rawPath = text.slice(destStart, destEnd).replace(/\\([ ()\\])/g, "$1");
+        }
+        if (rawPath.startsWith("/uploads/") && !rawPath.startsWith("//")) {
+          let tailPos = pos;
+          while (
+            tailPos < text.length &&
+            (text[tailPos] === " " || text[tailPos] === "\t")
+          ) {
+            tailPos += 1;
+          }
+          let closeParen = -1;
+          if (text[tailPos] === ")") {
+            closeParen = tailPos;
+          } else if (text[tailPos] === '"' || text[tailPos] === "'") {
+            const tQuote = text[tailPos];
+            let tEnd = tailPos + 1;
+            while (tEnd < text.length) {
+              if (text[tEnd] === "\\" && tQuote === '"') {
+                tEnd += 2;
+                continue;
+              }
+              if (text[tEnd] === "\n" || text[tEnd] === tQuote) break;
+              tEnd += 1;
+            }
+            if (text[tEnd] === tQuote) {
+              let afterTitle = tEnd + 1;
+              while (
+                afterTitle < text.length &&
+                (text[afterTitle] === " " || text[afterTitle] === "\t")
+              ) {
+                afterTitle += 1;
+              }
+              if (text[afterTitle] === ")") closeParen = afterTitle;
+            }
+          }
+          if (closeParen >= 0) {
+            refs.push({
+              start: i,
+              end: closeParen + 1,
+              destStart,
+              destEnd,
+              rawPath,
+            });
+            i = closeParen + 1;
+            atLineStart = false;
+            continue;
+          }
+        }
+      }
+    }
+    atLineStart = ch === "\n";
+    i += 1;
+  }
+  return refs;
+}
+
+function rewriteRootUploadRefs(markdownBody, urlByRawPath) {
+  const normalized = markdownBody.replace(/\r\n/g, "\n");
+  const refs = findRootUploadImages(normalized);
+  if (refs.length === 0) return { body: normalized, rewrittenCount: 0 };
+  let output = normalized;
+  let rewrittenCount = 0;
+  for (let idx = refs.length - 1; idx >= 0; idx -= 1) {
+    const ref = refs[idx];
+    const nextUrl = ref ? urlByRawPath.get(ref.rawPath) : null;
+    if (!ref || !nextUrl) continue;
+    output =
+      output.slice(0, ref.destStart) + nextUrl + output.slice(ref.destEnd);
+    rewrittenCount += 1;
+  }
+  return { body: output, rewrittenCount };
+}
+
+async function uploadRelativeImages(
+  body,
+  baseDir,
+  client,
+  workspaceDir,
+  siteUrl = client?.baseUrl ?? "",
+  linkRecord = null,
+  linksStore = null,
+) {
+  const siteCache = getSiteAssetCache(siteUrl);
+  const cachedFromLink = linkRecord?.uploadedAssets?.[siteUrl];
+  if (cachedFromLink) {
+    for (const [rawKey, remoteUrl] of Object.entries(cachedFromLink)) {
+      if (!rawKey.startsWith("/")) {
+        const abs = path.resolve(baseDir, rawKey);
+        if (!siteCache.has(abs)) siteCache.set(abs, remoteUrl);
+      }
+    }
+  }
+  const result = await uploadRelativeImagesWithTracking(body, baseDir, client, {
+    workspaceDir,
+    uploadedUrlCache: siteCache,
+    skipMissing: true,
+  });
+  /** @type {Array<{ rawKey: string, remoteUrl: string }>} */
+  const uploadedAssetEntries = [];
+  for (const assetPath of result.uploadedAssetPaths) {
+    pendingCleanupAssetPaths.add(assetPath);
+    const remoteUrl = siteCache.get(assetPath);
+    if (siteUrl && remoteUrl) {
+      const relKey = `./${path.relative(baseDir, assetPath).replace(/\\/g, "/")}`;
+      uploadedAssetEntries.push({ rawKey: relKey, remoteUrl });
+      if (linksStore && linkRecord) {
+        recordPostLinkUploadedAsset(linksStore, {
+          docId: linkRecord.docId,
+          siteUrl,
+          rawKey: relKey,
+          remoteUrl,
+        });
+      }
+    }
+  }
+  return { ...result, uploadedAssetEntries };
+}
+
+async function prepareBodyForSite({
+  body,
+  baseDir,
+  workspaceDir,
+  siteUrl,
+  client,
+  originSiteUrl,
+  linkRecord,
+  linksStore,
+}) {
+  const uploadedLocal = await uploadRelativeImages(
+    body,
+    baseDir,
+    client,
+    workspaceDir,
+    siteUrl,
+    linkRecord,
+    linksStore,
   );
+
+  let nextBody = uploadedLocal.body;
+  let rewrittenCount = uploadedLocal.rewrittenCount;
+  const uploadedAssetEntries = [...uploadedLocal.uploadedAssetEntries];
+
+  if (originSiteUrl && originSiteUrl !== siteUrl) {
+    const rootRefs = findRootUploadImages(nextBody);
+    if (rootRefs.length > 0) {
+      const originBase = originSiteUrl.replace(/\/+$/, "");
+      const urlByRawPath = new Map();
+      const seen = new Set();
+      for (const ref of rootRefs) {
+        if (seen.has(ref.rawPath)) continue;
+        seen.add(ref.rawPath);
+        const cached = linkRecord?.uploadedAssets?.[siteUrl]?.[ref.rawPath];
+        if (cached) {
+          urlByRawPath.set(ref.rawPath, cached);
+          continue;
+        }
+        try {
+          const res = await fetch(`${originBase}${ref.rawPath}`, {
+            signal: AbortSignal.timeout(10000),
+          });
+          if (res.ok) {
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (
+              buf.length > 0 &&
+              buf.length <= 5 * 1024 * 1024 &&
+              detectImageMime(buf)
+            ) {
+              const filename =
+                path.basename(ref.rawPath.split("?")[0] || "") || "image.png";
+              const uploaded = await client.uploadImage(filename, {
+                buffer: buf,
+                filename,
+              });
+              urlByRawPath.set(ref.rawPath, uploaded.url);
+              uploadedAssetEntries.push({
+                rawKey: ref.rawPath,
+                remoteUrl: uploaded.url,
+              });
+              if (linksStore && linkRecord) {
+                recordPostLinkUploadedAsset(linksStore, {
+                  docId: linkRecord.docId,
+                  siteUrl,
+                  rawKey: ref.rawPath,
+                  remoteUrl: uploaded.url,
+                });
+              }
+              continue;
+            }
+          }
+        } catch {
+          // Fall back to origin absolute URL below
+        }
+        const fallbackUrl = `${originBase}${ref.rawPath}`;
+        urlByRawPath.set(ref.rawPath, fallbackUrl);
+        uploadedAssetEntries.push({
+          rawKey: ref.rawPath,
+          remoteUrl: fallbackUrl,
+        });
+        if (linksStore && linkRecord) {
+          recordPostLinkUploadedAsset(linksStore, {
+            docId: linkRecord.docId,
+            siteUrl,
+            rawKey: ref.rawPath,
+            remoteUrl: fallbackUrl,
+          });
+        }
+      }
+      if (urlByRawPath.size > 0) {
+        const rewritten = rewriteRootUploadRefs(nextBody, urlByRawPath);
+        nextBody = rewritten.body;
+        rewrittenCount += rewritten.rewrittenCount;
+      }
+    }
+  }
+
+  return {
+    body: nextBody,
+    rewrittenCount,
+    uploadedAssetPaths: uploadedLocal.uploadedAssetPaths,
+    uploadedAssetEntries,
+  };
 }
 
 /**
@@ -721,10 +1405,17 @@ function effectiveWorkingPost(remote) {
   };
 }
 
-async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
+async function autoSyncLocalDrafts(
+  workspaceDir,
+  client,
+  remotePosts,
+  skipLocalPaths = new Set(),
+) {
   const locals = await scanLocalPosts(workspaceDir);
   if (locals.length === 0) return;
 
+  const siteUrl = client?.baseUrl ?? "";
+  const siteCache = getSiteAssetCache(siteUrl);
   const remoteIndexById = new Map();
   for (let i = 0; i < remotePosts.length; i += 1) {
     const id = remotePosts[i]?.id;
@@ -733,6 +1424,7 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
 
   for (const local of locals) {
     if (local.parseError) continue;
+    if (skipLocalPaths.has(path.resolve(local.filePath))) continue;
     const localStatus = local.status ?? "draft";
     if (localStatus !== "draft" && !isLivePostStatus(localStatus)) continue;
 
@@ -750,6 +1442,7 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
           path.dirname(local.filePath),
           client,
           workspaceDir,
+          siteUrl,
         );
         const payload = buildCreatePayload({
           title,
@@ -791,19 +1484,24 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
       if (!remote || remote.status !== status) continue;
 
       if (status === "draft") {
+        const unpackedRemote = unpackPostCitations(remote);
         const hasLocalImgs = await hasExistingLocalImages(
           body,
           path.dirname(local.filePath),
-          uploadedAssetUrlCache,
+          siteCache,
         );
-        if (!postsContentDiffers(fresh, remote) && !hasLocalImgs) continue;
+        if (!postsContentDiffers(fresh, unpackedRemote) && !hasLocalImgs) {
+          continue;
+        }
 
-        const remoteTime = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
+        const remoteTime = unpackedRemote.updatedAt
+          ? Date.parse(unpackedRemote.updatedAt)
+          : 0;
         const shouldPushLocal =
           hasLocalImgs ||
-          !remote.updatedAt ||
+          !unpackedRemote.updatedAt ||
           !fresh.updatedAt ||
-          fresh.updatedAt === remote.updatedAt ||
+          fresh.updatedAt === unpackedRemote.updatedAt ||
           local.mtimeMs > remoteTime;
         if (!shouldPushLocal) continue;
 
@@ -812,8 +1510,9 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
           path.dirname(local.filePath),
           client,
           workspaceDir,
+          siteUrl,
         );
-        const payload = buildUpdatePayload(remote, {
+        const payload = buildUpdatePayload(unpackedRemote, {
           title,
           summary: fresh.summary ?? "",
           body: uploadedBody,
@@ -839,7 +1538,7 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
       const hasLocalImgs = await hasExistingLocalImages(
         body,
         path.dirname(local.filePath),
-        uploadedAssetUrlCache,
+        siteCache,
       );
       if (
         !postsContentDiffers(
@@ -864,6 +1563,7 @@ async function autoSyncLocalDrafts(workspaceDir, client, remotePosts) {
         path.dirname(local.filePath),
         client,
         workspaceDir,
+        siteUrl,
       );
       const packedDraftBody = embedCitationFrontmatter(uploadedBody, {
         bibliography: fresh.bibliography ?? "",
@@ -911,9 +1611,17 @@ function enrichPost(post) {
   };
 }
 
-function serializeConfigView(conn) {
+function buildConfigView(conn, sitesList) {
   const detectedFeatures = resolveStudioDetectedFeatures(conn);
-  const features = resolveEffectiveSiteFeatures(detectedFeatures, null);
+  const authedSites = sitesList.filter((s) => s.authType !== "none");
+  const features =
+    authedSites.length > 0
+      ? {
+          posts: authedSites.some((s) => s.features.posts),
+          comments: authedSites.some((s) => s.features.comments),
+          links: authedSites.some((s) => s.features.links),
+        }
+      : resolveEffectiveSiteFeatures(detectedFeatures, null);
   return {
     baseUrl: conn.baseUrl,
     siteAlias: conn.siteAlias ?? null,
@@ -930,14 +1638,14 @@ function serializeConfigView(conn) {
     configPath: conn.configPath,
     features,
     detectedFeatures,
-    sites: listSavedSites(conn.stored).map((site) => ({
+    sites: sitesList.map((site) => ({
       url: site.url,
       alias: site.alias,
       authType: site.authType,
       username: site.username,
       updatedAt: site.updatedAt,
       isDefault: site.isDefault,
-      features: resolveEffectiveSiteFeatures(site.detectedFeatures, null),
+      features: site.features,
       detectedFeatures: site.detectedFeatures,
     })),
     bridge: studioBridge
@@ -949,14 +1657,18 @@ function serializeConfigView(conn) {
   };
 }
 
-function updateWindowTitle(conn) {
+function updateWindowTitle(sitesList = []) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (isAuthConnection(conn)) {
+  const authed = sitesList.filter((s) => s.authType !== "none");
+  if (authed.length === 0) {
+    mainWindow.setTitle(APP_DISPLAY_NAME);
+  } else if (authed.length === 1) {
+    const only = authed[0];
     mainWindow.setTitle(
-      `${APP_DISPLAY_NAME} — ${siteDisplayName(conn.baseUrl, conn.siteAlias)}`,
+      `${APP_DISPLAY_NAME} — ${siteDisplayName(only.url, only.alias)}`,
     );
   } else {
-    mainWindow.setTitle(APP_DISPLAY_NAME);
+    mainWindow.setTitle(`${APP_DISPLAY_NAME} — ${authed.length} 个站点`);
   }
 }
 
@@ -988,8 +1700,11 @@ function requestRendererFlush(timeoutMs = 3000) {
 }
 
 async function loadConfigViewAndConn() {
-  const conn = await resolveStudioConnection();
-  return { conn, view: serializeConfigView(conn) };
+  const [conn, sites] = await Promise.all([
+    resolveStudioConnection(),
+    listAllStudioSites(),
+  ]);
+  return { conn, sites, view: buildConfigView(conn, sites) };
 }
 
 async function loadConfigView() {
@@ -999,10 +1714,6 @@ async function loadConfigView() {
 
 async function performSiteSwitch(rawUrl) {
   const targetUrl = normalizeBaseUrl(String(rawUrl));
-  if (lastActiveBaseUrl && targetUrl !== lastActiveBaseUrl) {
-    await requestRendererFlush();
-    activeDraft = null;
-  }
   const configPath = defaultConfigPath(process.env);
   const current = await readConfig(configPath);
   current.defaultUrl = targetUrl;
@@ -1010,26 +1721,23 @@ async function performSiteSwitch(rawUrl) {
   sessionExpiredNotice = false;
   markSelfWrite(configPath);
   await writeConfig(configPath, current);
-  const { conn, view } = await loadConfigViewAndConn();
+  const { conn, sites, view } = await loadConfigViewAndConn();
   lastActiveBaseUrl = conn.baseUrl;
-  await syncWorkspaceWatcherForConnection(conn);
-  updateWindowTitle(conn);
+  await syncAllWorkspaceWatchers(sites);
+  updateWindowTitle(sites);
   notifyConfigChanged(view);
   return { conn, view };
 }
 
 async function broadcastConfigChanged() {
   try {
-    const { conn, view } = await loadConfigViewAndConn();
-    if (isAuthConnection(conn)) {
+    const { conn, sites, view } = await loadConfigViewAndConn();
+    if (sites.some((s) => s.authType !== "none")) {
       sessionExpiredNotice = false;
     }
-    if (lastActiveBaseUrl && conn.baseUrl !== lastActiveBaseUrl) {
-      activeDraft = null;
-    }
     lastActiveBaseUrl = conn.baseUrl;
-    updateWindowTitle(conn);
-    await syncWorkspaceWatcherForConnection(conn);
+    updateWindowTitle(sites);
+    await syncAllWorkspaceWatchers(sites);
     const snapshot = JSON.stringify(view);
     if (snapshot === lastConfigSnapshot) return view;
     lastConfigSnapshot = snapshot;
@@ -1110,7 +1818,7 @@ function registerAppMenu() {
           click: () => sendCmd("save-local"),
         },
         {
-          label: "Push to Site",
+          label: "Publish...",
           accelerator: "CmdOrCtrl+Shift+S",
           click: () => sendCmd("push-remote"),
         },
@@ -1201,11 +1909,6 @@ function registerIpcHandlers() {
     setDefault,
     verified,
   }) {
-    if (setDefault && lastActiveBaseUrl && baseUrl !== lastActiveBaseUrl) {
-      await requestRendererFlush();
-      activeDraft = null;
-    }
-
     const current = await readConfig(configPath);
     const upserted = upsertSiteConfig(
       current,
@@ -1233,13 +1936,14 @@ function registerIpcHandlers() {
     markSelfWrite(configPath);
     await writeConfig(configPath, nextConfig);
 
-    const { conn, view } = await loadConfigViewAndConn();
+    const { conn, sites, view } = await loadConfigViewAndConn();
     lastActiveBaseUrl = conn.baseUrl;
-    await syncWorkspaceWatcherForConnection(conn);
-    updateWindowTitle(conn);
+    await syncAllWorkspaceWatchers(sites);
+    updateWindowTitle(sites);
     notifyConfigChanged(view);
     return {
       ok: true,
+      siteUrl: baseUrl,
       postCount: verified.postCount,
       config: view,
     };
@@ -1320,36 +2024,33 @@ function registerIpcHandlers() {
       ? normalizeBaseUrl(String(rawUrl))
       : current.defaultUrl || (await resolveStudioConnection()).baseUrl;
     if (targetUrl) {
-      if (targetUrl === lastActiveBaseUrl) {
-        await requestRendererFlush();
-        activeDraft = null;
-      }
       const { client, conn } = await getConnectionAndClient(targetUrl);
       if (conn.cookie) await client.logout().catch(() => {});
       let nextConfig;
       if (Object.hasOwn(current.sites, targetUrl)) {
         const removed = removeSiteConfig(current, targetUrl);
         nextConfig = removed.config;
-        if (!nextConfig.defaultUrl) {
-          nextConfig = { ...nextConfig, defaultUrl: targetUrl };
-        }
       } else {
         const nextDefault =
           !current.defaultUrl || current.defaultUrl === targetUrl
-            ? (Object.keys(current.sites)[0] ?? targetUrl)
+            ? Object.keys(current.sites)[0]
             : current.defaultUrl;
-        nextConfig = { defaultUrl: nextDefault, sites: { ...current.sites } };
+        nextConfig = {
+          ...(nextDefault ? { defaultUrl: nextDefault } : {}),
+          sites: { ...current.sites },
+        };
       }
       loggedOutEnvUrls.add(targetUrl);
       runtimeDetectedFeatures.delete(targetUrl);
+      uploadedAssetUrlCacheBySite.delete(targetUrl);
       sessionExpiredNotice = false;
       markSelfWrite(configPath);
       await writeConfig(configPath, nextConfig);
     }
-    const { conn, view } = await loadConfigViewAndConn();
+    const { conn, sites, view } = await loadConfigViewAndConn();
     lastActiveBaseUrl = conn.baseUrl;
-    await syncWorkspaceWatcherForConnection(conn);
-    updateWindowTitle(conn);
+    await syncAllWorkspaceWatchers(sites);
+    updateWindowTitle(sites);
     notifyConfigChanged(view);
     return view;
   });
@@ -1366,52 +2067,73 @@ function registerIpcHandlers() {
     const renamed = renameSiteAlias(current, ref, input?.alias ?? null);
     markSelfWrite(configPath);
     await writeConfig(configPath, renamed.config);
-    const { conn, view } = await loadConfigViewAndConn();
-    updateWindowTitle(conn);
+    const { sites, view } = await loadConfigViewAndConn();
+    updateWindowTitle(sites);
     notifyConfigChanged(view);
     return view;
   });
 
   ipcMain.handle("config:testConnection", async (_event, rawUrl) => {
-    return runAuthed(async ({ conn, client }) => {
-      const verified = await verifyAdminConnection(client);
-      const prevDetected = resolveStudioDetectedFeatures(conn);
-      const nextDetected = verified.detectedFeatures ?? null;
-      runtimeDetectedFeatures.set(conn.baseUrl, nextDetected);
-      if (!siteFeaturesEqual(prevDetected, nextDetected)) {
-        if (
-          conn.baseUrl === lastActiveBaseUrl &&
-          !resolveEffectiveSiteFeatures(nextDetected, null).posts
-        ) {
-          await requestRendererFlush();
-          activeDraft = null;
-        }
-        if (Object.hasOwn(conn.stored.sites, conn.baseUrl)) {
-          const configPath = defaultConfigPath(process.env);
-          const fresh = await readConfig(configPath);
-          if (Object.hasOwn(fresh.sites, conn.baseUrl)) {
-            const updated = updateSiteFeatures(
-              fresh,
-              conn.baseUrl,
-              nextDetected,
-              { mode: "detected" },
-            );
-            markSelfWrite(configPath);
-            await writeConfig(configPath, updated.config);
-          }
-        }
-        const { conn: nextConn, view } = await loadConfigViewAndConn();
-        await syncWorkspaceWatcherForConnection(nextConn);
-        notifyConfigChanged(view);
+    let targetUrl = "";
+    if (typeof rawUrl === "string" && rawUrl.trim()) {
+      try {
+        targetUrl = normalizeBaseUrl(rawUrl);
+      } catch {
+        targetUrl = rawUrl.trim();
       }
+    }
+    try {
+      return await runAuthedForSite(
+        rawUrl ? String(rawUrl) : undefined,
+        async ({ conn, client }) => {
+          const verified = await verifyAdminConnection(client);
+          const prevDetected = resolveStudioDetectedFeatures(conn);
+          const nextDetected = verified.detectedFeatures ?? null;
+          runtimeDetectedFeatures.set(conn.baseUrl, nextDetected);
+          if (!siteFeaturesEqual(prevDetected, nextDetected)) {
+            if (Object.hasOwn(conn.stored.sites, conn.baseUrl)) {
+              const configPath = defaultConfigPath(process.env);
+              const fresh = await readConfig(configPath);
+              if (Object.hasOwn(fresh.sites, conn.baseUrl)) {
+                const updated = updateSiteFeatures(
+                  fresh,
+                  conn.baseUrl,
+                  nextDetected,
+                  { mode: "detected" },
+                );
+                markSelfWrite(configPath);
+                await writeConfig(configPath, updated.config);
+              }
+            }
+            const { sites, view } = await loadConfigViewAndConn();
+            await syncAllWorkspaceWatchers(sites);
+            notifyConfigChanged(view);
+          }
+          return {
+            ok: true,
+            baseUrl: conn.baseUrl,
+            authType: client.authType(),
+            postCount: verified.postCount,
+            features: verified.features,
+          };
+        },
+      );
+    } catch (error) {
+      const authRequired =
+        isAuthFailure(error) ||
+        (error instanceof Error && error.message.includes("AUTH_REQUIRED"));
       return {
-        ok: true,
-        baseUrl: conn.baseUrl,
-        authType: client.authType(),
-        postCount: verified.postCount,
-        features: verified.features,
+        ok: false,
+        baseUrl: targetUrl,
+        authType: "none",
+        postCount: null,
+        features: resolveEffectiveSiteFeatures(null, null),
+        ...(authRequired ? { authRequired: true } : { offline: true }),
+        error: authRequired
+          ? "站点登录已失效，请重新登录"
+          : formatSiteConnectionError(error),
       };
-    }, rawUrl);
+    }
   });
 
   ipcMain.handle("install:status", async () => {
@@ -1452,107 +2174,673 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  // Posts + Local Workspace (strictly isolated per signed-in account)
+  // Posts + Local Workspace (local-first across unbound & multi-site accounts)
   const editHistory = createEditHistoryStore({
     rootDir: path.join(app.getPath("userData"), "edit-history"),
   });
-  async function historyScope() {
-    if (currentWorkspaceDir) return currentWorkspaceDir;
-    const { workspaceDir } = await requireStudioAccount();
-    return workspaceDir;
+  async function historyScope(payload) {
+    const scope = await resolveDocScope({
+      localFilePath:
+        payload?.localFilePath ??
+        payload?.document?.localFilePath ??
+        payload?.fromLocalFilePath ??
+        null,
+      siteUrl: payload?.siteUrl ?? payload?.document?.siteUrl ?? null,
+    });
+    return scope.scopeDir;
   }
   ipcMain.handle("history:list", async (_event, payload) => {
-    return editHistory.list(await historyScope(), String(payload?.docKey ?? ""));
+    return editHistory.list(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+    );
   });
   ipcMain.handle("history:record", async (_event, payload) => {
     return editHistory.record(
-      await historyScope(),
+      await historyScope(payload),
       String(payload?.docKey ?? ""),
       payload?.entry ?? {},
     );
   });
   ipcMain.handle("history:migrate", async (_event, payload) => {
     return editHistory.migrate(
-      await historyScope(),
+      await historyScope(payload),
       String(payload?.fromKey ?? ""),
       String(payload?.toKey ?? ""),
     );
   });
 
-  ipcMain.handle("posts:list", async () => {
-    const { conn, client } = await getConnectionAndClient();
-    if (!isAuthConnection(conn)) {
-      stopWorkspaceWatcher();
-      activeDraft = null;
-      return {
-        items: [],
-        remoteOk: false,
-        authenticated: false,
-        authInvalid: false,
-        remoteError: null,
-        workspaceDir: "",
-        baseUrl: conn.baseUrl,
-      };
-    }
+  function buildSiteBindingFromRemote(site, remote, syncState, offline = false) {
+    const enriched = enrichPost(remote);
+    const hasDraft = Boolean(
+      isLivePostStatus(enriched.status) &&
+        (enriched.draft || syncState === "modified"),
+    );
+    const draftUpdatedAt = isLivePostStatus(enriched.status)
+      ? (enriched.draft?.updatedAt ??
+        (hasDraft ? String(enriched.updatedAt ?? "") || null : null))
+      : null;
+    return {
+      siteUrl: site.url,
+      siteAlias: site.alias ?? null,
+      siteName: siteDisplayName(site.url, site.alias),
+      postId: String(enriched.id ?? ""),
+      slug: String(enriched.slug ?? ""),
+      status: enriched.status ?? "draft",
+      publishedAt: enriched.publishedAt ?? null,
+      updatedAt: String(enriched.updatedAt ?? new Date().toISOString()),
+      publicPath: enriched.publicPath ?? "",
+      hasDraft,
+      draftUpdatedAt,
+      syncState,
+      ...(offline ? { offline: true } : {}),
+    };
+  }
 
-    if (!resolveStudioSiteFeatures(conn).posts) {
-      stopWorkspaceWatcher();
-      activeDraft = null;
-      return {
-        items: [],
-        remoteOk: true,
-        authenticated: true,
-        authInvalid: false,
-        remoteError: null,
-        workspaceDir: "",
-        baseUrl: conn.baseUrl,
-      };
-    }
+  function pickPrimaryBinding(siteBindings) {
+    if (!Array.isArray(siteBindings) || siteBindings.length === 0) return null;
+    const priority = { published: 0, hidden: 1, draft: 2, archived: 3 };
+    return [...siteBindings].sort((a, b) => {
+      const pa = priority[a.status] ?? 9;
+      const pb = priority[b.status] ?? 9;
+      if (pa !== pb) return pa - pb;
+      const oa = a.offline ? 1 : 0;
+      const ob = b.offline ? 1 : 0;
+      return oa - ob;
+    })[0];
+  }
 
-    const workspaceDir = await syncWorkspaceWatcherForConnection(conn);
-    let remotePosts = [];
-    let remoteOk = true;
-    let remoteError = null;
-    try {
-      remotePosts = await client.listPosts();
-    } catch (error) {
-      if (isAuthFailure(error)) {
-        await invalidateExpiredAuth(conn);
-        return {
-          items: [],
-          remoteOk: false,
-          authenticated: false,
-          authInvalid: true,
-          remoteError: null,
-          workspaceDir: "",
-          baseUrl: conn.baseUrl,
-        };
+  function buildAggregatedItemFromRecord({
+    record,
+    localFile,
+    siteBindings,
+    primaryEnriched,
+    primaryWorking,
+    hasPendingLocalImages,
+  }) {
+    const primaryBinding = pickPrimaryBinding(siteBindings);
+    const anyHasDraft =
+      siteBindings.some((b) => b.hasDraft) ||
+      Boolean(
+        localFile &&
+          siteBindings.some(
+            (b) => isLivePostStatus(b.status) && b.syncState === "modified",
+          ),
+      );
+    const boundSet = new Set(siteBindings.map((b) => b.siteUrl));
+    const hasUnboundTargets = (record.targetSites ?? []).some(
+      (u) => !boundSet.has(u),
+    );
+    const anyModified =
+      siteBindings.some((b) => b.syncState === "modified") || hasUnboundTargets;
+    const syncState =
+      siteBindings.length === 0
+        ? "local-only"
+        : anyModified
+          ? "modified"
+          : siteBindings.every((b) => b.syncState === "remote-only")
+            ? "remote-only"
+            : "synced";
+
+    const useLocalContent = Boolean(
+      localFile && (siteBindings.length === 0 || syncState === "modified"),
+    );
+
+    const status = primaryBinding?.status ?? localFile?.status ?? "draft";
+    const publishedAt = primaryBinding
+      ? primaryBinding.publishedAt
+      : (localFile?.publishedAt ?? null);
+    const publicPath =
+      primaryBinding && !primaryBinding.offline && isLivePostStatus(status)
+        ? primaryBinding.publicPath
+        : primaryBinding?.publicPath ?? "";
+
+    const localUpdatedMs = localFile?.updatedAt
+      ? Date.parse(localFile.updatedAt)
+      : 0;
+    const localNewestMs = localFile
+      ? Math.max(
+          Number.isNaN(localUpdatedMs) ? 0 : localUpdatedMs,
+          localFile.mtimeMs || 0,
+        )
+      : 0;
+    const remoteUpdatedMs = primaryWorking?.updatedAt
+      ? Date.parse(primaryWorking.updatedAt)
+      : primaryBinding?.updatedAt
+        ? Date.parse(primaryBinding.updatedAt)
+        : 0;
+    const newestMs = Math.max(
+      Number.isNaN(remoteUpdatedMs) ? 0 : remoteUpdatedMs,
+      localNewestMs,
+    );
+    const updatedAt =
+      newestMs > 0
+        ? new Date(newestMs).toISOString()
+        : (primaryWorking?.updatedAt ??
+          primaryBinding?.updatedAt ??
+          new Date().toISOString());
+
+    const draftUpdatedAt = isLivePostStatus(status)
+      ? (primaryEnriched?.draft?.updatedAt ??
+        primaryBinding?.draftUpdatedAt ??
+        (anyHasDraft ? updatedAt : null))
+      : null;
+
+    const targetSites = [...record.targetSites];
+    for (const b of siteBindings) {
+      if (!targetSites.includes(b.siteUrl)) {
+        targetSites.push(b.siteUrl);
       }
-      remoteOk = false;
-      remoteError = error instanceof Error ? error.message : String(error);
     }
 
-    if (remoteOk) {
+    const title = useLocalContent
+      ? (localFile?.title ?? "")
+      : (primaryWorking?.title ?? localFile?.title ?? "");
+    const body = useLocalContent
+      ? (localFile?.body ?? "")
+      : (primaryWorking?.body ?? localFile?.body ?? "");
+    const tags = useLocalContent
+      ? (localFile?.tags ?? [])
+      : (primaryWorking?.tags ?? localFile?.tags ?? []);
+    const bibliography = useLocalContent
+      ? (localFile?.bibliography ?? "")
+      : (primaryWorking?.bibliography ?? localFile?.bibliography ?? "");
+    const citationStyle = normalizeCitationStyle(
+      useLocalContent
+        ? (localFile?.citationStyle ?? primaryWorking?.citationStyle)
+        : (primaryWorking?.citationStyle ?? localFile?.citationStyle),
+    );
+
+    const filePath = localFile?.filePath ?? (record.localFilePath || null);
+
+    return {
+      ...(primaryEnriched ?? {}),
+      id: primaryBinding?.postId || localFile?.id,
+      docId: record.docId,
+      siteUrl: primaryBinding?.siteUrl ?? null,
+      targetSites,
+      siteBindings,
+      slug:
+        primaryBinding?.slug ||
+        localFile?.slug ||
+        (filePath ? path.basename(filePath).replace(/\.md$/i, "") : ""),
+      title,
+      summary: primaryWorking?.summary ?? localFile?.summary ?? "",
+      body,
+      status,
+      tags,
+      bibliography,
+      citationStyle,
+      publishedAt,
+      updatedAt,
+      sourceLocale: primaryEnriched?.sourceLocale,
+      translationStatus: primaryEnriched?.translationStatus ?? "missing",
+      translations: primaryEnriched?.translations,
+      draft: primaryEnriched?.draft ?? null,
+      hasDraft: anyHasDraft,
+      draftUpdatedAt,
+      publicPath,
+      key: `doc:${record.docId}`,
+      localFilePath: filePath,
+      localFilename: filePath ? path.basename(filePath) : null,
+      syncState,
+      hasPendingLocalImages,
+      parseError: localFile?.parseError,
+    };
+  }
+
+  async function autoSyncLinkedRecords({ linksPath, siteResults }) {
+    const linksStore = await runWithPostLinksLock(() => readPostLinks(linksPath));
+    const localWorkspaceDir = await getLocalWorkspaceDir();
+    const linkedLocalPaths = new Set();
+    /** @type {Array<{ docId: string, localFilePath: string, siteUrl: string, binding: any, uploadedAssets: Array<{ rawKey: string, remoteUrl: string }> }>} */
+    const bindingMutations = [];
+
+    for (const record of Object.values(linksStore.records)) {
+      if (!record.localFilePath) continue;
+      const resolvedPath = path.resolve(record.localFilePath);
+      linkedLocalPaths.add(resolvedPath);
+
+      let local;
       try {
-        await runWithDraftSyncLock(() =>
-          autoSyncLocalDrafts(workspaceDir, client, remotePosts),
-        );
-      } catch (error) {
-        if (isAuthFailure(error)) {
-          await invalidateExpiredAuth(conn);
-          return {
-            items: [],
-            remoteOk: false,
-            authenticated: false,
-            authInvalid: true,
-            remoteError: null,
-            workspaceDir: "",
-            baseUrl: conn.baseUrl,
-          };
-        }
-        remoteOk = false;
-        remoteError = error instanceof Error ? error.message : String(error);
+        local = await readLocalPostFile(resolvedPath);
+      } catch {
+        continue;
       }
+      if (!local || local.parseError) continue;
+      const localStatus = local.status ?? "draft";
+      if (localStatus !== "draft" && !isLivePostStatus(localStatus)) continue;
+
+      const boundEntries = Object.entries(record.bindings ?? {});
+      const editGeneration = localEditGeneration(resolvedPath);
+      const originSiteUrl = boundEntries[0]?.[0] ?? null;
+      let canonicalSlug = resolveTargetSharedSlug({
+        record,
+        extraSlugs: [local.slug],
+        forLivePublish: false,
+        title: local.title,
+      });
+      if (canonicalSlug) {
+        record.slug = canonicalSlug;
+      }
+
+      // Sync any offline-queued target sites by creating remote drafts once reachable
+      for (const targetUrl of record.targetSites ?? []) {
+        if (record.bindings?.[targetUrl]) continue;
+        const siteCtx = siteResults.get(targetUrl);
+        if (!siteCtx || !siteCtx.remoteOk) continue;
+
+        try {
+          const prepared = await prepareBodyForSite({
+            body: local.body ?? "",
+            baseDir: path.dirname(resolvedPath),
+            workspaceDir: siteCtx.workspaceDir,
+            siteUrl: targetUrl,
+            client: siteCtx.client,
+            originSiteUrl,
+            linkRecord: record,
+            linksStore: null,
+          });
+          const payload = buildCreatePayload({
+            title: local.title?.trim() ?? "",
+            summary: local.summary ?? "",
+            body: prepared.body,
+            status: "draft",
+            tags: local.tags ?? [],
+            ...(canonicalSlug ? { slug: canonicalSlug } : {}),
+            publishedAt: null,
+            bibliography: local.bibliography ?? "",
+            citationStyle: local.citationStyle ?? "apa",
+          });
+          const created = await siteCtx.client.createPost(payload);
+          const enriched = enrichPost(created);
+          siteCtx.remotePosts.push(enriched);
+          const bindingEntry = {
+            postId: String(enriched.id),
+            slug: enriched.slug,
+            status: enriched.status,
+            publishedAt: enriched.publishedAt ?? null,
+            publicPath: enriched.publicPath ?? "",
+            updatedAt: enriched.updatedAt,
+            lastSyncedAt: new Date().toISOString(),
+          };
+          record.bindings[targetUrl] = bindingEntry;
+          canonicalSlug =
+            pickCanonicalSlug(record, [enriched.slug, canonicalSlug]) ||
+            canonicalSlug;
+          bindingMutations.push({
+            docId: record.docId,
+            localFilePath: resolvedPath,
+            siteUrl: targetUrl,
+            binding: bindingEntry,
+            uploadedAssets: prepared.uploadedAssetEntries,
+          });
+          if (
+            Object.keys(record.bindings).length === 1 &&
+            isPathInsideDir(localWorkspaceDir, resolvedPath)
+          ) {
+            await writeLocalPostFileIfUnchanged(
+              resolvedPath,
+              enriched,
+              editGeneration,
+            );
+          }
+        } catch (error) {
+          if (isAuthFailure(error)) {
+            siteCtx.authInvalid = true;
+            siteCtx.remoteOk = false;
+            await invalidateExpiredAuthForSite(targetUrl);
+          }
+        }
+      }
+
+      const totalBoundAfterPending = Object.keys(record.bindings ?? {}).length;
+      const isSingleSite = totalBoundAfterPending === 1;
+
+      for (const [siteUrl, binding] of boundEntries) {
+        const siteCtx = siteResults.get(siteUrl);
+        if (!siteCtx || !siteCtx.remoteOk) continue;
+        const remoteIdx = siteCtx.remotePosts.findIndex(
+          (p) => String(p.id) === String(binding.postId),
+        );
+        if (remoteIdx < 0) continue;
+        const remote = siteCtx.remotePosts[remoteIdx];
+        if (!remote) continue;
+        const remoteStatus = remote.status ?? "draft";
+        if (remoteStatus !== "draft" && !isLivePostStatus(remoteStatus)) {
+          continue;
+        }
+
+        try {
+          const siteAssetMap = record.uploadedAssets?.[siteUrl];
+          const mappedBody = applyAssetMapToBody(local.body ?? "", siteAssetMap);
+
+          if (remoteStatus === "draft") {
+            const unpackedRemote = unpackPostCitations(remote);
+            const hasLocalImgs = await hasExistingLocalImages(
+              mappedBody,
+              path.dirname(resolvedPath),
+              getSiteAssetCache(siteUrl),
+            );
+            const slugSyncKey = `${siteUrl}\0${binding.postId}\0${canonicalSlug}`;
+            const remoteNormSlug = normalizeSharedSlug(unpackedRemote.slug);
+            const needsSlugAlign = Boolean(
+              canonicalSlug &&
+                !isDraftSlug(canonicalSlug) &&
+                remoteNormSlug !== canonicalSlug &&
+                isDraftSlug(unpackedRemote.slug) &&
+                !unsupportedSlugSyncKeys.has(slugSyncKey),
+            );
+            if (
+              !postsContentDiffers(
+                {
+                  ...local,
+                  body: mappedBody,
+                  status: "draft",
+                  summary: unpackedRemote.summary ?? "",
+                },
+                unpackedRemote,
+              ) &&
+              !hasLocalImgs &&
+              !needsSlugAlign
+            ) {
+              continue;
+            }
+            const remoteTime = unpackedRemote.updatedAt
+              ? Date.parse(unpackedRemote.updatedAt)
+              : 0;
+            const shouldPush =
+              hasLocalImgs ||
+              needsSlugAlign ||
+              !unpackedRemote.updatedAt ||
+              !local.updatedAt ||
+              local.updatedAt === unpackedRemote.updatedAt ||
+              local.mtimeMs > remoteTime;
+            if (!shouldPush) continue;
+
+            const prepared = await prepareBodyForSite({
+              body: local.body ?? "",
+              baseDir: path.dirname(resolvedPath),
+              workspaceDir: siteCtx.workspaceDir,
+              siteUrl,
+              client: siteCtx.client,
+              originSiteUrl,
+              linkRecord: record,
+              linksStore: null,
+            });
+            const payload = buildUpdatePayload(unpackedRemote, {
+              title: local.title?.trim() ?? "",
+              summary: local.summary ?? "",
+              body: prepared.body,
+              status: "draft",
+              tags: local.tags ?? [],
+              ...(canonicalSlug && remoteNormSlug !== canonicalSlug
+                ? { slug: canonicalSlug }
+                : {}),
+              hasPublishedAt: local.hasPublishedAt,
+              publishedAt: local.publishedAt ?? null,
+              bibliography: local.bibliography ?? null,
+              citationStyle: local.citationStyle ?? "apa",
+            });
+            const updated = await siteCtx.client.updatePost(
+              binding.postId,
+              payload,
+            );
+            const enriched = enrichPost(updated);
+            if (
+              needsSlugAlign &&
+              normalizeSharedSlug(enriched.slug) !== canonicalSlug
+            ) {
+              unsupportedSlugSyncKeys.add(slugSyncKey);
+            }
+            siteCtx.remotePosts[remoteIdx] = enriched;
+            const bindingEntry = {
+              ...binding,
+              postId: String(binding.postId),
+              slug: enriched.slug,
+              status: enriched.status,
+              publishedAt: enriched.publishedAt ?? null,
+              publicPath: enriched.publicPath ?? "",
+              updatedAt: enriched.updatedAt,
+              lastSyncedAt: new Date().toISOString(),
+            };
+            record.bindings[siteUrl] = bindingEntry;
+            bindingMutations.push({
+              docId: record.docId,
+              localFilePath: resolvedPath,
+              siteUrl,
+              binding: bindingEntry,
+              uploadedAssets: prepared.uploadedAssetEntries,
+            });
+            if (isSingleSite) {
+              await writeLocalPostFileIfUnchanged(
+                resolvedPath,
+                enriched,
+                editGeneration,
+              );
+            }
+          } else {
+            const working = effectiveWorkingPost(remote);
+            const hasLocalImgs = await hasExistingLocalImages(
+              mappedBody,
+              path.dirname(resolvedPath),
+              getSiteAssetCache(siteUrl),
+            );
+            if (
+              !postsContentDiffers(
+                {
+                  ...local,
+                  body: mappedBody,
+                  status: working.status,
+                  summary: working.summary ?? "",
+                },
+                working,
+              ) &&
+              !hasLocalImgs
+            ) {
+              continue;
+            }
+            const workingTime = working.updatedAt
+              ? Date.parse(working.updatedAt)
+              : 0;
+            const shouldPush =
+              hasLocalImgs ||
+              !working.updatedAt ||
+              !local.updatedAt ||
+              local.updatedAt === working.updatedAt ||
+              local.mtimeMs > workingTime;
+            if (!shouldPush) continue;
+
+            const prepared = await prepareBodyForSite({
+              body: local.body ?? "",
+              baseDir: path.dirname(resolvedPath),
+              workspaceDir: siteCtx.workspaceDir,
+              siteUrl,
+              client: siteCtx.client,
+              originSiteUrl,
+              linkRecord: record,
+              linksStore: null,
+            });
+            const packedDraftBody = embedCitationFrontmatter(prepared.body, {
+              bibliography: local.bibliography ?? "",
+              citationStyle: normalizeCitationStyle(local.citationStyle),
+            });
+            const draftPayload = {
+              title: local.title?.trim() ?? "",
+              body: packedDraftBody,
+              tags: local.tags ?? [],
+              ...(local.hasPublishedAt
+                ? { publishedAt: local.publishedAt ?? null }
+                : {}),
+            };
+            let updated;
+            if (stagedDraftMatchesLive(draftPayload, unpackPostCitations(remote))) {
+              if (!remote.draft) continue;
+              updated = await siteCtx.client.discardPostDraft(binding.postId);
+            } else {
+              updated = await siteCtx.client.savePostDraft(
+                binding.postId,
+                draftPayload,
+              );
+            }
+            const enriched = enrichPost(updated);
+            const workingAfter = effectiveWorkingPost(enriched);
+            siteCtx.remotePosts[remoteIdx] = enriched;
+            const bindingEntry = {
+              ...binding,
+              postId: String(binding.postId),
+              slug: enriched.slug,
+              status: enriched.status,
+              publishedAt: enriched.publishedAt ?? null,
+              publicPath: enriched.publicPath ?? "",
+              updatedAt: workingAfter.updatedAt || enriched.updatedAt,
+              lastSyncedAt: new Date().toISOString(),
+            };
+            record.bindings[siteUrl] = bindingEntry;
+            bindingMutations.push({
+              docId: record.docId,
+              localFilePath: resolvedPath,
+              siteUrl,
+              binding: bindingEntry,
+              uploadedAssets: prepared.uploadedAssetEntries,
+            });
+            if (isSingleSite) {
+              await writeLocalPostFileIfUnchanged(
+                resolvedPath,
+                workingAfter,
+                editGeneration,
+              );
+            }
+          }
+        } catch (error) {
+          if (isAuthFailure(error)) {
+            siteCtx.authInvalid = true;
+            siteCtx.remoteOk = false;
+            await invalidateExpiredAuthForSite(siteUrl);
+          }
+        }
+      }
+    }
+
+    if (bindingMutations.length > 0) {
+      await mutatePostLinks((latestStore, markDirty) => {
+        for (const m of bindingMutations) {
+          const rec = findPostLinkByDocId(latestStore, m.docId);
+          if (!rec) continue;
+          upsertPostLinkBinding(latestStore, {
+            docId: rec.docId,
+            localFilePath: m.localFilePath,
+            siteUrl: m.siteUrl,
+            binding: m.binding,
+            addToTargets: true,
+          });
+          for (const asset of m.uploadedAssets) {
+            recordPostLinkUploadedAsset(latestStore, {
+              docId: rec.docId,
+              siteUrl: m.siteUrl,
+              rawKey: asset.rawKey,
+              remoteUrl: asset.remoteUrl,
+            });
+          }
+          markDirty();
+        }
+      }, linksPath);
+    }
+    return linkedLocalPaths;
+  }
+
+  ipcMain.handle("posts:list", async (_event, options) => {
+    const localOnly = Boolean(options?.localOnly);
+    const [defaultConn, sites, localWorkspaceDir] = await Promise.all([
+      resolveStudioConnection(),
+      listAllStudioSites(),
+      getLocalWorkspaceDir(),
+    ]);
+    await mkdir(localWorkspaceDir, { recursive: true });
+    await syncAllWorkspaceWatchers(sites);
+
+    const allPostSites = sites.filter((s) => s.features.posts !== false);
+    const authedPostSites = allPostSites.filter((s) => s.authType !== "none");
+    const sitesByUrl = new Map(sites.map((s) => [s.url, s]));
+
+    /** @type {Map<string, string>} */
+    const workspaceDirBySite = new Map();
+    await Promise.all(
+      allPostSites.map(async (site) => {
+        const conn = await resolveStudioConnection(site.url);
+        const wsDir = await resolveAccountWorkspaceDir({
+          baseUrl: conn.baseUrl,
+          username: conn.username,
+          env: process.env,
+        });
+        workspaceDirBySite.set(site.url, wsDir);
+      }),
+    );
+
+    /** @type {Map<string, { site: any, client: any, workspaceDir: string, remotePosts: any[], remoteOk: boolean, authInvalid: boolean, remoteError: string | null, fetchedAtMs: number }>} */
+    const siteResults = new Map();
+    const linksPath = defaultPostLinksPath(process.env);
+
+    if (!localOnly) {
+      await Promise.all(
+        authedPostSites.map(async (site) => {
+          const { client, workspaceDir } = await getSiteClientContext(site.url);
+          workspaceDirBySite.set(site.url, workspaceDir);
+          let remotePosts = [];
+          let remoteOk = true;
+          let authInvalid = false;
+          let remoteError = null;
+          const fetchedAtMs = Date.now();
+          try {
+            remotePosts = await client.listPosts();
+          } catch (error) {
+            remoteOk = false;
+            if (isAuthFailure(error)) {
+              authInvalid = true;
+              await invalidateExpiredAuthForSite(site.url);
+            } else {
+              remoteError = formatSiteConnectionError(error);
+            }
+          }
+          siteResults.set(site.url, {
+            site,
+            client,
+            workspaceDir,
+            remotePosts,
+            remoteOk,
+            authInvalid,
+            remoteError,
+            fetchedAtMs,
+          });
+        }),
+      );
+
+      await runWithDraftSyncLock(async () => {
+        const linkedLocalPaths = await autoSyncLinkedRecords({
+          linksPath,
+          siteResults,
+        });
+        for (const siteCtx of siteResults.values()) {
+          if (!siteCtx.remoteOk) continue;
+          try {
+            await autoSyncLocalDrafts(
+              siteCtx.workspaceDir,
+              siteCtx.client,
+              siteCtx.remotePosts,
+              linkedLocalPaths,
+            );
+          } catch (error) {
+            if (isAuthFailure(error)) {
+              siteCtx.authInvalid = true;
+              siteCtx.remoteOk = false;
+              await invalidateExpiredAuthForSite(siteCtx.site.url);
+            } else {
+              siteCtx.remoteOk = false;
+              siteCtx.remoteError = formatSiteConnectionError(error);
+            }
+          }
+        }
+      });
     }
 
     const listGenerations = new Map(
@@ -1560,190 +2848,910 @@ function registerIpcHandlers() {
     );
     const generationAtScan = (filePath) =>
       listGenerations.get(path.resolve(filePath)) ?? 0;
-    const locals = await scanLocalPosts(workspaceDir);
-    const archivedIds = new Set();
-    const archivedSlugs = new Set();
-    const visibleRemotePosts = [];
-    for (const remote of remotePosts) {
-      if (remote.status === "archived") {
-        if (remote.id) archivedIds.add(remote.id);
-        if (remote.slug) archivedSlugs.add(remote.slug);
-      } else {
-        visibleRemotePosts.push(remote);
+
+    // Read post-links AFTER remote fetch and background sync so concurrent bind/publish mutations aren't clobbered
+    const linksStore = await runWithPostLinksLock(() => readPostLinks(linksPath));
+
+    // Scan local workspace + all saved post-site workspaces + any linked local files
+    const workspaceRoot = await getWorkspaceRoot();
+    /** @type {Map<string, any>} */
+    const scannedByPath = new Map();
+    const scanDirIntoMap = async (dir) => {
+      const locals = await scanLocalPosts(dir);
+      for (const l of locals) {
+        scannedByPath.set(path.resolve(l.filePath), l);
+      }
+      return locals;
+    };
+
+    const localDirPosts = await scanDirIntoMap(localWorkspaceDir);
+    /** @type {Map<string, any[]>} */
+    const siteDirPosts = new Map();
+    for (const [siteUrl, wsDir] of workspaceDirBySite.entries()) {
+      siteDirPosts.set(siteUrl, await scanDirIntoMap(wsDir));
+    }
+    for (const rec of Object.values(linksStore.records)) {
+      if (!rec.localFilePath) continue;
+      const resolved = path.resolve(rec.localFilePath);
+      if (!scannedByPath.has(resolved) && isPathInsideDir(workspaceRoot, resolved)) {
+        try {
+          const extracted = await readLocalPostFile(resolved);
+          scannedByPath.set(resolved, {
+            filePath: resolved,
+            filename: path.basename(resolved),
+            ...extracted,
+          });
+        } catch {
+          // Local file may have been deleted manually
+        }
       }
     }
 
-    const activeLocals = [];
-    for (const local of locals) {
-      const isArchivedLocal =
-        local.status === "archived" ||
-        (local.id && archivedIds.has(local.id)) ||
-        (local.slug && archivedSlugs.has(local.slug));
-      if (isArchivedLocal) {
-        markSelfWrite(local.filePath);
-        await unlink(local.filePath).catch(() => {});
-        continue;
+    // Track archived vs visible remote posts per site
+    /** @type {Map<string, Set<string>>} */
+    const archivedIdsBySite = new Map();
+    /** @type {Map<string, Set<string>>} */
+    const archivedSlugsBySite = new Map();
+    /** @type {Map<string, any[]>} */
+    const visibleRemoteBySite = new Map();
+    /** @type {Map<string, Map<string, any>>} */
+    const remoteByIdBySite = new Map();
+    /** @type {Map<string, Map<string, any>>} */
+    const remoteBySlugBySite = new Map();
+
+    for (const [siteUrl, siteCtx] of siteResults.entries()) {
+      const archivedIds = new Set();
+      const archivedSlugs = new Set();
+      const visible = [];
+      const byId = new Map();
+      const bySlug = new Map();
+      for (const remote of siteCtx.remotePosts) {
+        if (remote.id) byId.set(String(remote.id), remote);
+        if (remote.status === "archived") {
+          if (remote.id) archivedIds.add(String(remote.id));
+          if (remote.slug) archivedSlugs.add(remote.slug);
+        } else {
+          visible.push(remote);
+          const normSlug = normalizeSharedSlug(remote.slug);
+          if (normSlug) {
+            if (bySlug.has(normSlug)) {
+              bySlug.set(normSlug, null);
+            } else {
+              bySlug.set(normSlug, remote);
+            }
+          }
+        }
       }
-      activeLocals.push(local);
+      archivedIdsBySite.set(siteUrl, archivedIds);
+      archivedSlugsBySite.set(siteUrl, archivedSlugs);
+      visibleRemoteBySite.set(siteUrl, visible);
+      remoteByIdBySite.set(siteUrl, byId);
+      remoteBySlugBySite.set(siteUrl, bySlug);
     }
 
-    const localById = new Map();
-    const localBySlug = new Map();
-    for (const local of activeLocals) {
-      if (local.id) localById.set(local.id, local);
-      if (local.slug) localBySlug.set(local.slug, local);
+    /** @type {Set<string>} */
+    const deletedDocIds = new Set();
+    /** @type {Array<{ docId: string, siteUrl: string }>} */
+    const removedBindingsToPersist = [];
+    /** @type {Array<{ docId: string, siteUrl: string, binding: any }>} */
+    const healedBindingsToPersist = [];
+    /** @type {Array<{ docId: string, siteUrl: string, binding: any }>} */
+    const updatedBindingsToPersist = [];
+
+    // Remove archived local files in legacy site workspaces
+    /** @type {Map<string, any[]>} */
+    const activeSiteLocals = new Map();
+    for (const [siteUrl, locals] of siteDirPosts.entries()) {
+      const archivedIds = archivedIdsBySite.get(siteUrl) ?? new Set();
+      const archivedSlugs = archivedSlugsBySite.get(siteUrl) ?? new Set();
+      const active = [];
+      for (const local of locals) {
+        const linked = findPostLinkByLocalPath(linksStore, local.filePath);
+        const hasOtherBindings =
+          linked &&
+          Object.keys(linked.bindings ?? {}).some((u) => u !== siteUrl);
+        const isArchivedLocal =
+          !hasOtherBindings &&
+          (local.status === "archived" ||
+            (local.id && archivedIds.has(String(local.id))) ||
+            (local.slug && archivedSlugs.has(local.slug)));
+        if (isArchivedLocal) {
+          markSelfWrite(local.filePath);
+          await unlink(local.filePath).catch(() => {});
+          scannedByPath.delete(path.resolve(local.filePath));
+          if (linked) {
+            deletePostLinkRecord(linksStore, { docId: linked.docId });
+            deletedDocIds.add(linked.docId);
+          }
+          continue;
+        }
+        active.push(local);
+      }
+      activeSiteLocals.set(siteUrl, active);
     }
 
-    const matchedLocalPaths = new Set();
-    const usedNames = new Set(activeLocals.map((local) => local.filename));
-    const merged = await Promise.all(
-      visibleRemotePosts.map(async (remote) => {
-        const enriched = enrichPost(remote);
-        const working = effectiveWorkingPost(enriched);
-        const existingLocal =
-          (remote.id && localById.get(remote.id)) ||
-          (remote.slug && localBySlug.get(remote.slug)) ||
-          null;
-        if (existingLocal) matchedLocalPaths.add(existingLocal.filePath);
+    const consumedRemoteKeys = new Set();
+    const consumedLocalPaths = new Set();
+    const merged = [];
 
-        let localFilePath = existingLocal?.filePath ?? null;
-        let localFilename = existingLocal?.filename ?? null;
-        let syncState = "remote-only";
+    // Pass 1: Unified multi-site / target-tracked records in post-links.json
+    for (const record of Object.values(linksStore.records)) {
+      const resolvedPath = record.localFilePath
+        ? path.resolve(record.localFilePath)
+        : "";
+      const localFile = resolvedPath ? scannedByPath.get(resolvedPath) : null;
 
-        if (existingLocal) {
-          const sameTimestamp =
-            !existingLocal.updatedAt ||
-            !working.updatedAt ||
-            existingLocal.updatedAt === working.updatedAt;
-          const workingMs = working.updatedAt
-            ? Date.parse(working.updatedAt)
+      // Self-heal records that lost bindings while having a site post id on disk
+      if (localFile?.id && Object.keys(record.bindings ?? {}).length === 0) {
+        let healSiteUrl = null;
+        for (const [sUrl, wsDir] of workspaceDirBySite.entries()) {
+          if (isPathInsideDir(wsDir, localFile.filePath)) {
+            healSiteUrl = sUrl;
+            break;
+          }
+        }
+        if (!healSiteUrl && (record.targetSites?.length ?? 0) === 1) {
+          healSiteUrl = record.targetSites[0] ?? null;
+        }
+        if (healSiteUrl) {
+          const healedRemote = remoteByIdBySite
+            .get(healSiteUrl)
+            ?.get(String(localFile.id));
+          if (healedRemote && healedRemote.status !== "archived") {
+            const enrichedHealed = enrichPost(healedRemote);
+            const workingHealed = effectiveWorkingPost(enrichedHealed);
+            const healedEntry = {
+              postId: String(enrichedHealed.id),
+              slug: enrichedHealed.slug,
+              status: enrichedHealed.status,
+              publishedAt: enrichedHealed.publishedAt ?? null,
+              publicPath: enrichedHealed.publicPath ?? "",
+              updatedAt: workingHealed.updatedAt || enrichedHealed.updatedAt,
+              lastSyncedAt: new Date().toISOString(),
+            };
+            record.bindings[healSiteUrl] = healedEntry;
+            healedBindingsToPersist.push({
+              docId: record.docId,
+              siteUrl: healSiteUrl,
+              binding: healedEntry,
+            });
+          }
+        }
+      }
+
+      /** @type {any[]} */
+      const siteBindings = [];
+      let primaryEnriched = null;
+      let primaryWorking = null;
+      let primaryScore = 99;
+
+      for (const [siteUrl, cachedBinding] of Object.entries(
+        record.bindings ?? {},
+      )) {
+        const siteCtx = siteResults.get(siteUrl);
+        const siteMeta = sitesByUrl.get(siteUrl) ?? {
+          url: siteUrl,
+          alias: null,
+        };
+        if (siteCtx && siteCtx.remoteOk) {
+          const remote = remoteByIdBySite
+            .get(siteUrl)
+            ?.get(String(cachedBinding.postId));
+          const syncedMs = cachedBinding.lastSyncedAt
+            ? Date.parse(cachedBinding.lastSyncedAt)
             : 0;
-          const summaryOnlyOrNewerServer =
-            !postsContentDiffers(
-              { ...existingLocal, summary: working.summary ?? "" },
+          if (!remote && syncedMs > (siteCtx.fetchedAtMs ?? 0)) {
+            // Bound/published after this list fetch began: keep binding intact
+            siteBindings.push({
+              siteUrl,
+              siteAlias: siteMeta.alias ?? null,
+              siteName: siteDisplayName(siteUrl, siteMeta.alias),
+              postId: cachedBinding.postId,
+              slug: cachedBinding.slug ?? "",
+              status: cachedBinding.status ?? "draft",
+              publishedAt: cachedBinding.publishedAt ?? null,
+              updatedAt: cachedBinding.updatedAt ?? record.updatedAt,
+              publicPath: cachedBinding.publicPath ?? "",
+              hasDraft: false,
+              draftUpdatedAt: null,
+              syncState: "synced",
+            });
+            continue;
+          }
+          if (!remote || remote.status === "archived") {
+            removePostLinkBinding(linksStore, {
+              docId: record.docId,
+              siteUrl,
+              removeFromTargets: true,
+            });
+            removedBindingsToPersist.push({ docId: record.docId, siteUrl });
+            continue;
+          }
+          consumedRemoteKeys.add(`${siteUrl}\0${remote.id}`);
+          const enriched = enrichPost(remote);
+          const working = effectiveWorkingPost(enriched);
+          let syncState = "synced";
+          if (localFile) {
+            const cmp = computeLocalSyncStateAgainstWorking(
+              localFile,
               working,
-            ) &&
-            (sameTimestamp ||
-              (!Number.isNaN(workingMs) &&
-                workingMs > (existingLocal.mtimeMs || 0)));
-          if (sameTimestamp && !postsContentDiffers(existingLocal, working)) {
-            syncState = "synced";
-          } else if (summaryOnlyOrNewerServer) {
-            try {
-              const wrote = await writeLocalPostFileIfUnchanged(
-                existingLocal.filePath,
-                working,
-                generationAtScan(existingLocal.filePath),
-              );
-              syncState = wrote ? "synced" : "modified";
-            } catch {
-              syncState = "modified";
+              generationAtScan(localFile.filePath),
+              {
+                cachedBindingUpdatedAt: cachedBinding.updatedAt,
+                uploadedAssetMap: record.uploadedAssets?.[siteUrl],
+                ignoreStatus: true,
+              },
+            );
+            syncState = cmp.syncState;
+            if (
+              cmp.needsWriteWorking &&
+              Object.keys(record.bindings).length === 1
+            ) {
+              try {
+                const wrote = await writeLocalPostFileIfUnchanged(
+                  localFile.filePath,
+                  working,
+                  cmp.generation,
+                );
+                syncState = wrote ? "synced" : "modified";
+              } catch {
+                syncState = "modified";
+              }
             }
           } else {
-            syncState = "modified";
+            syncState = "remote-only";
           }
+          const bindingObj = buildSiteBindingFromRemote(
+            siteMeta,
+            remote,
+            syncState,
+            false,
+          );
+          siteBindings.push(bindingObj);
+
+          const statusOrder = { published: 0, hidden: 1, draft: 2 };
+          const score = statusOrder[bindingObj.status] ?? 9;
+          if (!primaryEnriched || score < primaryScore) {
+            primaryScore = score;
+            primaryEnriched = enriched;
+            primaryWorking = working;
+          }
+
+          const effectiveUpdatedAtBinding = working.updatedAt || bindingObj.updatedAt;
+          if (
+            cachedBinding.status !== bindingObj.status ||
+            cachedBinding.slug !== bindingObj.slug ||
+            cachedBinding.updatedAt !== effectiveUpdatedAtBinding ||
+            cachedBinding.publishedAt !== bindingObj.publishedAt
+          ) {
+            const updatedEntry = {
+              ...cachedBinding,
+              slug: bindingObj.slug,
+              status: bindingObj.status,
+              publishedAt: bindingObj.publishedAt,
+              publicPath: bindingObj.publicPath,
+              updatedAt: effectiveUpdatedAtBinding,
+            };
+            record.bindings[siteUrl] = updatedEntry;
+            updatedBindingsToPersist.push({
+              docId: record.docId,
+              siteUrl,
+              binding: updatedEntry,
+            });
+          }
+        } else {
+          const refIso = cachedBinding.lastSyncedAt || cachedBinding.updatedAt;
+          const refMs = refIso ? Date.parse(refIso) : 0;
+          const localModifiedOffline = Boolean(
+            localFile &&
+              !localOnly &&
+              ((refMs > 0 && (localFile.mtimeMs || 0) > refMs + 2000) ||
+                (!cachedBinding.lastSyncedAt &&
+                  localFile.updatedAt &&
+                  cachedBinding.updatedAt &&
+                  localFile.updatedAt !== cachedBinding.updatedAt)),
+          );
+          siteBindings.push({
+            siteUrl,
+            siteAlias: siteMeta.alias ?? null,
+            siteName: siteDisplayName(siteUrl, siteMeta.alias),
+            postId: cachedBinding.postId,
+            slug: cachedBinding.slug ?? "",
+            status: cachedBinding.status ?? "draft",
+            publishedAt: cachedBinding.publishedAt ?? null,
+            updatedAt: cachedBinding.updatedAt ?? record.updatedAt,
+            publicPath: cachedBinding.publicPath ?? "",
+            hasDraft: false,
+            draftUpdatedAt: null,
+            syncState: localFile
+              ? localModifiedOffline
+                ? "modified"
+                : "synced"
+              : "remote-only",
+            offline: true,
+          });
+        }
+      }
+
+      // Discover matching posts on other online sites sharing this record's canonical slug
+      const recordSlug = pickCanonicalSlug(record, [
+        localFile?.slug,
+        ...siteBindings.map((b) => b.slug),
+      ]);
+      if (recordSlug) {
+        for (const [siteUrl, siteCtx] of siteResults.entries()) {
+          if (!siteCtx.remoteOk) continue;
+          if (
+            Object.hasOwn(record.bindings ?? {}, siteUrl) ||
+            siteBindings.some((b) => b.siteUrl === siteUrl)
+          ) {
+            continue;
+          }
+          const discovered = remoteBySlugBySite.get(siteUrl)?.get(recordSlug);
+          if (
+            !discovered ||
+            (discovered.id &&
+              (consumedRemoteKeys.has(`${siteUrl}\0${discovered.id}`) ||
+                isRecentlyArchivedSince(
+                  siteUrl,
+                  discovered.id,
+                  siteCtx.fetchedAtMs,
+                )))
+          ) {
+            continue;
+          }
+          if (discovered.id) {
+            consumedRemoteKeys.add(`${siteUrl}\0${discovered.id}`);
+          }
+          const enriched = enrichPost(discovered);
+          const working = effectiveWorkingPost(enriched);
+          let syncState = "remote-only";
+          if (localFile) {
+            syncState = computeLocalSyncStateAgainstWorking(
+              localFile,
+              working,
+              generationAtScan(localFile.filePath),
+              {
+                uploadedAssetMap: record.uploadedAssets?.[siteUrl],
+                ignoreStatus: true,
+              },
+            ).syncState;
+          }
+          const siteMeta = sitesByUrl.get(siteUrl) ?? {
+            url: siteUrl,
+            alias: null,
+          };
+          const bindingObj = buildSiteBindingFromRemote(
+            siteMeta,
+            discovered,
+            syncState,
+            false,
+          );
+          siteBindings.push(bindingObj);
+
+          const statusOrder = { published: 0, hidden: 1, draft: 2 };
+          const score = statusOrder[bindingObj.status] ?? 9;
+          if (!primaryEnriched || score < primaryScore) {
+            primaryScore = score;
+            primaryEnriched = enriched;
+            primaryWorking = working;
+          }
+
+          const discoveredEntry = {
+            postId: String(enriched.id),
+            slug: enriched.slug,
+            status: enriched.status,
+            publishedAt: enriched.publishedAt ?? null,
+            publicPath: enriched.publicPath ?? "",
+            updatedAt: working.updatedAt || enriched.updatedAt,
+            lastSyncedAt: new Date().toISOString(),
+          };
+          record.bindings[siteUrl] = discoveredEntry;
+          healedBindingsToPersist.push({
+            docId: record.docId,
+            siteUrl,
+            binding: discoveredEntry,
+          });
+        }
+      }
+
+      if (!localFile && siteBindings.length === 0) {
+        deletePostLinkRecord(linksStore, { docId: record.docId });
+        deletedDocIds.add(record.docId);
+        continue;
+      }
+
+      if (localFile) {
+        consumedLocalPaths.add(path.resolve(localFile.filePath));
+      }
+
+      const effectiveBody =
+        localFile &&
+        (siteBindings.length === 0 ||
+          siteBindings.some((b) => b.syncState === "modified"))
+          ? (localFile.body ?? "")
+          : (primaryWorking?.body ?? localFile?.body ?? "");
+
+      let hasPendingLocalImages = false;
+      if (siteBindings.length > 0 && effectiveBody) {
+        const checkDir = localFile
+          ? path.dirname(localFile.filePath)
+          : localWorkspaceDir;
+        for (const b of siteBindings) {
+          const bodyForSite = applyAssetMapToBody(
+            effectiveBody,
+            record.uploadedAssets?.[b.siteUrl],
+          );
+          if (
+            await hasExistingLocalImages(
+              bodyForSite,
+              checkDir,
+              getSiteAssetCache(b.siteUrl),
+            )
+          ) {
+            hasPendingLocalImages = true;
+            break;
+          }
+        }
+      }
+
+      merged.push(
+        buildAggregatedItemFromRecord({
+          record,
+          localFile,
+          siteBindings,
+          primaryEnriched,
+          primaryWorking,
+          hasPendingLocalImages,
+        }),
+      );
+    }
+
+    if (
+      deletedDocIds.size > 0 ||
+      removedBindingsToPersist.length > 0 ||
+      healedBindingsToPersist.length > 0 ||
+      updatedBindingsToPersist.length > 0
+    ) {
+      await mutatePostLinks((latestStore, markDirty) => {
+        for (const docId of deletedDocIds) {
+          if (deletePostLinkRecord(latestStore, { docId })) markDirty();
+        }
+        for (const rem of removedBindingsToPersist) {
+          if (
+            removePostLinkBinding(latestStore, {
+              docId: rem.docId,
+              siteUrl: rem.siteUrl,
+              removeFromTargets: true,
+            })
+          ) {
+            markDirty();
+          }
+        }
+        for (const heal of healedBindingsToPersist) {
+          const rec = findPostLinkByDocId(latestStore, heal.docId);
+          if (rec && !rec.bindings?.[heal.siteUrl]) {
+            upsertPostLinkBinding(latestStore, {
+              docId: rec.docId,
+              siteUrl: heal.siteUrl,
+              binding: heal.binding,
+              addToTargets: true,
+            });
+            markDirty();
+          }
+        }
+        for (const upd of updatedBindingsToPersist) {
+          const rec = findPostLinkByDocId(latestStore, upd.docId);
+          if (rec && rec.bindings?.[upd.siteUrl]?.postId === upd.binding.postId) {
+            rec.bindings[upd.siteUrl] = {
+              ...rec.bindings[upd.siteUrl],
+              ...upd.binding,
+            };
+            rec.updatedAt = new Date().toISOString();
+            markDirty();
+          }
+        }
+      }, linksPath);
+    }
+
+    // Auto-merge unlinked remote posts across online sites that share the same canonical slug
+    /** @type {Array<{ siteUrl: string, remote: any }>} */
+    const unconsumedRemoteEntries = [];
+    for (const siteCtx of siteResults.values()) {
+      if (!siteCtx.remoteOk) continue;
+      const siteUrl = siteCtx.site.url;
+      for (const remote of visibleRemoteBySite.get(siteUrl) ?? []) {
+        if (
+          remote.id &&
+          (consumedRemoteKeys.has(`${siteUrl}\0${remote.id}`) ||
+            isRecentlyArchivedSince(siteUrl, remote.id, siteCtx.fetchedAtMs))
+        ) {
+          continue;
+        }
+        unconsumedRemoteEntries.push({ siteUrl, remote });
+      }
+    }
+    const slugMergedGroups = groupUnlinkedRemotePostsBySlug(
+      unconsumedRemoteEntries,
+    );
+    if (slugMergedGroups.length > 0) {
+      const localUsedNames = new Set(localDirPosts.map((l) => l.filename));
+      /** @type {Array<{ slug: string, localFilePath: string, targetSites: string[], bindings: Array<{ siteUrl: string, binding: any }> }>} */
+      const newRecordsToPersist = [];
+
+      for (const group of slugMergedGroups) {
+        const sharedSlug = group.slug;
+        const statusOrder = { published: 0, hidden: 1, draft: 2 };
+        const enrichedEntries = group.entries.map((e) => {
+          if (e.remote.id) {
+            consumedRemoteKeys.add(`${e.siteUrl}\0${e.remote.id}`);
+          }
+          const enriched = enrichPost(e.remote);
+          const working = effectiveWorkingPost(enriched);
+          const updatedMs = working.updatedAt
+            ? Date.parse(working.updatedAt)
+            : 0;
+          return {
+            siteUrl: e.siteUrl,
+            remote: e.remote,
+            enriched,
+            working,
+            score: statusOrder[enriched.status] ?? 9,
+            updatedMs: Number.isNaN(updatedMs) ? 0 : updatedMs,
+          };
+        });
+
+        const primaryEntry = [...enrichedEntries].sort(
+          (a, b) => a.score - b.score,
+        )[0];
+        const seedEntry = [...enrichedEntries].sort((a, b) => {
+          if (b.updatedMs !== a.updatedMs) return b.updatedMs - a.updatedMs;
+          return a.score - b.score;
+        })[0];
+
+        // Consume any existing unlinked site-workspace mirror files matching posts in this group
+        /** @type {Array<{ siteUrl: string, local: any }>} */
+        const matchedSiteLocals = [];
+        for (const entry of enrichedEntries) {
+          const siteLocals = activeSiteLocals.get(entry.siteUrl) ?? [];
+          for (const local of siteLocals) {
+            const resolvedLocal = path.resolve(local.filePath);
+            if (consumedLocalPaths.has(resolvedLocal)) continue;
+            const matchesId =
+              Boolean(entry.remote.id && local.id) &&
+              String(local.id) === String(entry.remote.id);
+            const matchesSlug =
+              Boolean(local.slug) &&
+              normalizeSharedSlug(local.slug) === sharedSlug;
+            if (matchesId || matchesSlug) {
+              consumedLocalPaths.add(resolvedLocal);
+              matchedSiteLocals.push({ siteUrl: entry.siteUrl, local });
+            }
+          }
+        }
+
+        // Reuse an unconsumed local workspace file with the matching slug if one exists
+        const existingLocalWorkspaceMatch = localDirPosts.find(
+          (l) =>
+            !consumedLocalPaths.has(path.resolve(l.filePath)) &&
+            normalizeSharedSlug(l.slug) === sharedSlug,
+        );
+        let localFile = null;
+        if (existingLocalWorkspaceMatch) {
+          consumedLocalPaths.add(
+            path.resolve(existingLocalWorkspaceMatch.filePath),
+          );
+          localFile = existingLocalWorkspaceMatch;
+        } else if (matchedSiteLocals.length > 0) {
+          const preferredLocal =
+            matchedSiteLocals.find((m) => m.siteUrl === seedEntry.siteUrl) ??
+            matchedSiteLocals[0];
+          localFile = preferredLocal?.local ?? null;
         } else {
           try {
             const targetPath = buildSafePullPath(
-              workspaceDir,
-              working,
-              usedNames,
+              localWorkspaceDir,
+              { slug: sharedSlug, title: seedEntry.working.title || "post" },
+              localUsedNames,
             );
-            await writeLocalPostFile(targetPath, working);
-            localFilePath = targetPath;
-            localFilename = path.basename(targetPath);
-            matchedLocalPaths.add(targetPath);
-            syncState = "synced";
+            await writeLocalPostFile(targetPath, {
+              title: seedEntry.working.title ?? "",
+              summary: seedEntry.working.summary ?? "",
+              body: seedEntry.working.body ?? "",
+              status: seedEntry.working.status ?? "draft",
+              tags: seedEntry.working.tags ?? [],
+              publishedAt: seedEntry.working.publishedAt ?? null,
+              bibliography: seedEntry.working.bibliography ?? "",
+              citationStyle: normalizeCitationStyle(
+                seedEntry.working.citationStyle,
+              ),
+              updatedAt: seedEntry.working.updatedAt,
+            });
+            consumedLocalPaths.add(path.resolve(targetPath));
+            const extracted = await readLocalPostFile(targetPath);
+            localFile = {
+              filePath: targetPath,
+              filename: path.basename(targetPath),
+              ...extracted,
+            };
           } catch {
-            // Keep remote-only if automatic mirror fails
+            // Keep remote-only if creating shared local mirror fails
           }
         }
 
-        let effectiveUpdatedAt = working.updatedAt;
-        if (existingLocal && syncState === "modified") {
-          const remoteMs = working.updatedAt
-            ? Date.parse(working.updatedAt)
-            : 0;
-          const localUpdatedMs = existingLocal.updatedAt
-            ? Date.parse(existingLocal.updatedAt)
-            : 0;
-          const newestMs = Math.max(
-            Number.isNaN(remoteMs) ? 0 : remoteMs,
-            Number.isNaN(localUpdatedMs) ? 0 : localUpdatedMs,
-            existingLocal.mtimeMs || 0,
+        /** @type {any[]} */
+        const siteBindings = [];
+        const bindingsRecord = {};
+        const bindingsToSave = [];
+        for (const entry of enrichedEntries) {
+          const siteMeta = sitesByUrl.get(entry.siteUrl) ?? {
+            url: entry.siteUrl,
+            alias: null,
+          };
+          let syncState = "remote-only";
+          if (localFile) {
+            syncState = computeLocalSyncStateAgainstWorking(
+              localFile,
+              entry.working,
+              generationAtScan(localFile.filePath),
+              { ignoreStatus: true },
+            ).syncState;
+          }
+          const bindingObj = buildSiteBindingFromRemote(
+            siteMeta,
+            entry.remote,
+            syncState,
+            false,
           );
-          if (newestMs > 0) {
-            effectiveUpdatedAt = new Date(newestMs).toISOString();
-          }
+          siteBindings.push(bindingObj);
+          const bindingEntry = {
+            postId: String(entry.enriched.id),
+            slug: entry.enriched.slug,
+            status: entry.enriched.status,
+            publishedAt: entry.enriched.publishedAt ?? null,
+            publicPath: entry.enriched.publicPath ?? "",
+            updatedAt: entry.working.updatedAt || entry.enriched.updatedAt,
+            lastSyncedAt: new Date().toISOString(),
+          };
+          bindingsRecord[entry.siteUrl] = bindingEntry;
+          bindingsToSave.push({ siteUrl: entry.siteUrl, binding: bindingEntry });
         }
 
-        const hasDraft = Boolean(
-          isLivePostStatus(enriched.status) &&
-          (enriched.draft || syncState === "modified"),
-        );
-        const draftUpdatedAt = isLivePostStatus(enriched.status)
-          ? (enriched.draft?.updatedAt ??
-            (hasDraft ? effectiveUpdatedAt : null))
-          : null;
-
-        const effectiveBody =
-          syncState === "modified"
-            ? (existingLocal?.body ?? working.body)
-            : working.body;
-        const hasPendingLocalImages = await hasExistingLocalImages(
-          effectiveBody,
-          localFilePath ? path.dirname(localFilePath) : workspaceDir,
-          uploadedAssetUrlCache,
-        );
-
-        return {
-          ...enriched,
-          title:
-            syncState === "modified"
-              ? (existingLocal?.title ?? working.title)
-              : working.title,
-          body: effectiveBody,
-          tags:
-            syncState === "modified"
-              ? (existingLocal?.tags ?? working.tags)
-              : working.tags,
-          bibliography:
-            syncState === "modified"
-              ? (existingLocal?.bibliography ?? working.bibliography ?? "")
-              : (working.bibliography ?? ""),
-          citationStyle: normalizeCitationStyle(
-            syncState === "modified"
-              ? (existingLocal?.citationStyle ?? working.citationStyle)
-              : working.citationStyle,
-          ),
-          draft: enriched.draft ?? null,
-          hasDraft,
-          draftUpdatedAt,
-          updatedAt: effectiveUpdatedAt,
-          publishedAt: enriched.publishedAt,
-          key: remote.id ?? remote.slug,
-          localFilePath,
-          localFilename,
-          syncState,
-          hasPendingLocalImages,
+        const targetSites = enrichedEntries.map((e) => e.siteUrl);
+        const existingRec = findPostLinkBySlug(linksStore, sharedSlug);
+        const persistedDocId =
+          existingRec?.docId ?? `doc_${sharedSlug}`;
+        const syntheticRecord = {
+          docId: persistedDocId,
+          slug: sharedSlug,
+          localFilePath: localFile?.filePath ?? "",
+          targetSites,
+          bindings: bindingsRecord,
+          updatedAt: new Date().toISOString(),
         };
-      }),
-    );
+        if (localFile?.filePath) {
+          newRecordsToPersist.push({
+            slug: sharedSlug,
+            localFilePath: localFile.filePath,
+            targetSites,
+            bindings: bindingsToSave,
+          });
+        }
+        merged.push(
+          buildAggregatedItemFromRecord({
+            record: syntheticRecord,
+            localFile,
+            siteBindings,
+            primaryEnriched: primaryEntry.enriched,
+            primaryWorking: primaryEntry.working,
+            hasPendingLocalImages: false,
+          }),
+        );
+      }
 
-    for (const local of activeLocals) {
-      if (matchedLocalPaths.has(local.filePath)) continue;
+      if (newRecordsToPersist.length > 0) {
+        await mutatePostLinks((latestStore, markDirty) => {
+          for (const nr of newRecordsToPersist) {
+            const rec = findOrCreatePostLinkRecord(latestStore, {
+              docId: findPostLinkBySlug(latestStore, nr.slug)?.docId ?? null,
+              localFilePath: nr.localFilePath,
+              existingBindings: nr.bindings.map((b) => ({
+                siteUrl: b.siteUrl,
+                postId: b.binding.postId,
+              })),
+            });
+            rec.localFilePath = path.resolve(nr.localFilePath);
+            rec.slug = nr.slug;
+            for (const b of nr.bindings) {
+              upsertPostLinkBinding(latestStore, {
+                docId: rec.docId,
+                localFilePath: nr.localFilePath,
+                siteUrl: b.siteUrl,
+                binding: b.binding,
+                addToTargets: true,
+              });
+            }
+            markDirty();
+          }
+        }, linksPath);
+      }
+    }
+
+    // Pass 2: Unlinked remote posts per site (auto-mirrored into each site's workspace)
+    for (const siteCtx of siteResults.values()) {
+      const siteUrl = siteCtx.site.url;
+      const visibleRemotePosts = visibleRemoteBySite.get(siteUrl) ?? [];
+      const locals = activeSiteLocals.get(siteUrl) ?? [];
+      const unconsumedLocals = locals.filter(
+        (l) => !consumedLocalPaths.has(path.resolve(l.filePath)),
+      );
+      const localById = new Map();
+      const localBySlug = new Map();
+      for (const local of unconsumedLocals) {
+        if (local.id) localById.set(local.id, local);
+        if (local.slug) localBySlug.set(local.slug, local);
+      }
+      const usedNames = new Set(locals.map((l) => l.filename));
+      const siteCache = getSiteAssetCache(siteUrl);
+
+      const siteItems = await Promise.all(
+        visibleRemotePosts.map(async (remote) => {
+          if (
+            remote.id &&
+            (consumedRemoteKeys.has(`${siteUrl}\0${remote.id}`) ||
+              isRecentlyArchivedSince(siteUrl, remote.id, siteCtx.fetchedAtMs))
+          ) {
+            return null;
+          }
+          const enriched = enrichPost(remote);
+          const working = effectiveWorkingPost(enriched);
+          const existingLocal =
+            (remote.id && localById.get(remote.id)) ||
+            (remote.slug && localBySlug.get(remote.slug)) ||
+            null;
+          if (existingLocal) {
+            consumedLocalPaths.add(path.resolve(existingLocal.filePath));
+          }
+
+          let localFilePath = existingLocal?.filePath ?? null;
+          let localFilename = existingLocal?.filename ?? null;
+          let syncState = "remote-only";
+
+          if (existingLocal) {
+            const cmp = computeLocalSyncStateAgainstWorking(
+              existingLocal,
+              working,
+              generationAtScan(existingLocal.filePath),
+            );
+            syncState = cmp.syncState;
+            if (cmp.needsWriteWorking) {
+              try {
+                const wrote = await writeLocalPostFileIfUnchanged(
+                  existingLocal.filePath,
+                  working,
+                  cmp.generation,
+                );
+                syncState = wrote ? "synced" : "modified";
+              } catch {
+                syncState = "modified";
+              }
+            }
+          } else {
+            try {
+              const targetPath = buildSafePullPath(
+                siteCtx.workspaceDir,
+                working,
+                usedNames,
+              );
+              await writeLocalPostFile(targetPath, working);
+              localFilePath = targetPath;
+              localFilename = path.basename(targetPath);
+              consumedLocalPaths.add(path.resolve(targetPath));
+              syncState = "synced";
+            } catch {
+              // Keep remote-only if automatic mirror fails
+            }
+          }
+
+          let effectiveUpdatedAt = working.updatedAt;
+          if (existingLocal && syncState === "modified") {
+            const remoteMs = working.updatedAt
+              ? Date.parse(working.updatedAt)
+              : 0;
+            const localUpdatedMs = existingLocal.updatedAt
+              ? Date.parse(existingLocal.updatedAt)
+              : 0;
+            const newestMs = Math.max(
+              Number.isNaN(remoteMs) ? 0 : remoteMs,
+              Number.isNaN(localUpdatedMs) ? 0 : localUpdatedMs,
+              existingLocal.mtimeMs || 0,
+            );
+            if (newestMs > 0) {
+              effectiveUpdatedAt = new Date(newestMs).toISOString();
+            }
+          }
+
+          const hasDraft = Boolean(
+            isLivePostStatus(enriched.status) &&
+              (enriched.draft || syncState === "modified"),
+          );
+          const draftUpdatedAt = isLivePostStatus(enriched.status)
+            ? (enriched.draft?.updatedAt ??
+              (hasDraft ? effectiveUpdatedAt : null))
+            : null;
+          const effectiveBody =
+            syncState === "modified"
+              ? (existingLocal?.body ?? working.body)
+              : working.body;
+          const hasPendingLocalImages = await hasExistingLocalImages(
+            effectiveBody,
+            localFilePath ? path.dirname(localFilePath) : siteCtx.workspaceDir,
+            siteCache,
+          );
+          const binding = buildSiteBindingFromRemote(
+            siteCtx.site,
+            remote,
+            syncState,
+            false,
+          );
+
+          return {
+            ...enriched,
+            docId: null,
+            siteUrl,
+            targetSites: [siteUrl],
+            siteBindings: [binding],
+            title:
+              syncState === "modified"
+                ? (existingLocal?.title ?? working.title)
+                : working.title,
+            body: effectiveBody,
+            tags:
+              syncState === "modified"
+                ? (existingLocal?.tags ?? working.tags)
+                : working.tags,
+            bibliography:
+              syncState === "modified"
+                ? (existingLocal?.bibliography ?? working.bibliography ?? "")
+                : (working.bibliography ?? ""),
+            citationStyle: normalizeCitationStyle(
+              syncState === "modified"
+                ? (existingLocal?.citationStyle ?? working.citationStyle)
+                : working.citationStyle,
+            ),
+            draft: enriched.draft ?? null,
+            hasDraft,
+            draftUpdatedAt,
+            updatedAt: effectiveUpdatedAt,
+            publishedAt: enriched.publishedAt,
+            key: `site:${siteUrl}::${remote.id ?? remote.slug}`,
+            localFilePath,
+            localFilename,
+            syncState,
+            hasPendingLocalImages,
+          };
+        }),
+      );
+      for (const item of siteItems) {
+        if (item) merged.push(item);
+      }
+    }
+
+    // Pass 3: Unconsumed local drafts (both unbound localWorkspaceDir and offline site workspaces)
+    for (const local of localDirPosts) {
+      if (consumedLocalPaths.has(path.resolve(local.filePath))) continue;
+      consumedLocalPaths.add(path.resolve(local.filePath));
       const localUpdatedMs = local.updatedAt ? Date.parse(local.updatedAt) : 0;
       const newestLocalMs = Math.max(
         Number.isNaN(localUpdatedMs) ? 0 : localUpdatedMs,
         local.mtimeMs || 0,
       );
-      const hasPendingLocalImages = await hasExistingLocalImages(
-        local.body ?? "",
-        path.dirname(local.filePath),
-        uploadedAssetUrlCache,
-      );
       merged.unshift({
         id: local.id,
+        docId: null,
+        siteUrl: null,
+        targetSites: [],
+        siteBindings: [],
         slug: local.slug ?? local.filename.replace(/\.md$/i, ""),
         title: local.title ?? "",
         summary: local.summary ?? "",
@@ -1755,62 +3763,2082 @@ function registerIpcHandlers() {
         publishedAt: local.publishedAt ?? null,
         updatedAt: new Date(newestLocalMs || Date.now()).toISOString(),
         translationStatus: "missing",
-        publicPath: isLivePostStatus(local.status)
-          ? publicPostPath({
-              id: local.id,
-              slug: local.slug,
-              title: local.title ?? "draft",
-            })
-          : "",
+        publicPath: "",
         key: `local:${local.filePath}`,
         localFilePath: local.filePath,
         localFilename: local.filename,
         syncState: "local-only",
-        hasPendingLocalImages,
+        hasPendingLocalImages: false,
         parseError: local.parseError,
       });
     }
 
-    if (pendingCleanupAssetPaths.size > 0) {
-      await runWithDraftSyncLock(() => flushPendingAssetCleanup(workspaceDir));
+    for (const [siteUrl, locals] of activeSiteLocals.entries()) {
+      const siteMeta = sitesByUrl.get(siteUrl) ?? { url: siteUrl, alias: null };
+      const siteCache = getSiteAssetCache(siteUrl);
+      for (const local of locals) {
+        if (consumedLocalPaths.has(path.resolve(local.filePath))) continue;
+        consumedLocalPaths.add(path.resolve(local.filePath));
+        const localUpdatedMs = local.updatedAt
+          ? Date.parse(local.updatedAt)
+          : 0;
+        const newestLocalMs = Math.max(
+          Number.isNaN(localUpdatedMs) ? 0 : localUpdatedMs,
+          local.mtimeMs || 0,
+        );
+        const hasPendingLocalImages = await hasExistingLocalImages(
+          local.body ?? "",
+          path.dirname(local.filePath),
+          siteCache,
+        );
+        const hasOfflineLocalEdits = Boolean(
+          local.id &&
+            ((localUpdatedMs > 0 &&
+              (local.mtimeMs || 0) > localUpdatedMs + 2000) ||
+              hasPendingLocalImages),
+        );
+        const offlineSyncState = !local.id
+          ? "local-only"
+          : hasOfflineLocalEdits && !localOnly
+            ? "modified"
+            : "synced";
+        const offlineBindings = local.id
+          ? [
+              {
+                siteUrl,
+                siteAlias: siteMeta.alias ?? null,
+                siteName: siteDisplayName(siteUrl, siteMeta.alias),
+                postId: local.id,
+                slug: local.slug ?? local.filename.replace(/\.md$/i, ""),
+                status: local.status ?? "draft",
+                publishedAt: local.publishedAt ?? null,
+                updatedAt: new Date(newestLocalMs || Date.now()).toISOString(),
+                publicPath: isLivePostStatus(local.status)
+                  ? publicPostPath({
+                      id: local.id,
+                      slug: local.slug,
+                      title: local.title ?? "draft",
+                    })
+                  : "",
+                hasDraft: false,
+                draftUpdatedAt: null,
+                syncState: offlineSyncState,
+                offline: true,
+              },
+            ]
+          : [];
+        merged.unshift({
+          id: local.id,
+          docId: null,
+          siteUrl,
+          targetSites: [siteUrl],
+          siteBindings: offlineBindings,
+          slug: local.slug ?? local.filename.replace(/\.md$/i, ""),
+          title: local.title ?? "",
+          summary: local.summary ?? "",
+          body: local.body ?? "",
+          status: local.status ?? "draft",
+          tags: local.tags ?? [],
+          bibliography: local.bibliography ?? "",
+          citationStyle: normalizeCitationStyle(local.citationStyle),
+          publishedAt: local.publishedAt ?? null,
+          updatedAt: new Date(newestLocalMs || Date.now()).toISOString(),
+          translationStatus: "missing",
+          publicPath: isLivePostStatus(local.status)
+            ? publicPostPath({
+                id: local.id,
+                slug: local.slug,
+                title: local.title ?? "draft",
+              })
+            : "",
+          key: `local:${local.filePath}`,
+          localFilePath: local.filePath,
+          localFilename: local.filename,
+          syncState: offlineSyncState,
+          hasPendingLocalImages,
+          parseError: local.parseError,
+        });
+      }
     }
+
+    if (!localOnly && pendingCleanupAssetPaths.size > 0) {
+      await runWithDraftSyncLock(async () => {
+        await flushPendingAssetCleanup(localWorkspaceDir);
+        for (const wsDir of workspaceDirBySite.values()) {
+          await flushPendingAssetCleanup(wsDir);
+        }
+      });
+    }
+
+    const siteStatuses = [...siteResults.values()].map((s) => ({
+      url: s.site.url,
+      alias: s.site.alias ?? null,
+      name: siteDisplayName(s.site.url, s.site.alias),
+      authenticated: !s.authInvalid,
+      authInvalid: s.authInvalid,
+      remoteOk: s.remoteOk,
+      remoteError: s.remoteError,
+      postsEnabled: true,
+    }));
+    const allOk =
+      localOnly ||
+      siteStatuses.length === 0 ||
+      siteStatuses.every((s) => s.remoteOk);
+    const anyAuthInvalid = siteStatuses.some((s) => s.authInvalid);
+    const firstError =
+      siteStatuses.find((s) => s.remoteError)?.remoteError ?? null;
 
     return {
       items: merged,
-      remoteOk,
-      authenticated: true,
-      authInvalid: false,
-      remoteError,
-      workspaceDir,
-      baseUrl: conn.baseUrl,
+      localOnly,
+      remoteOk: allOk,
+      authenticated: authedPostSites.length > 0,
+      authInvalid: anyAuthInvalid,
+      remoteError: firstError,
+      siteStatuses,
+      workspaceDir: localWorkspaceDir,
+      baseUrl: defaultConn.baseUrl || "",
     };
   });
 
-  ipcMain.handle("posts:get", async (_event, id) => {
-    return runAuthed(async ({ client }) => {
-      const enriched = enrichPost(await client.getPost(String(id)));
-      const working = effectiveWorkingPost(enriched);
+  ipcMain.handle("posts:get", async (_event, input) => {
+    const id = typeof input === "string" ? input : String(input?.id ?? "");
+    const siteUrl =
+      input && typeof input === "object" && input.siteUrl
+        ? String(input.siteUrl)
+        : undefined;
+    try {
+      return await runAuthedForSite(siteUrl, async ({ conn, client }) => {
+        const enriched = enrichPost(await client.getPost(id));
+        const working = effectiveWorkingPost(enriched);
+        const binding = buildSiteBindingFromRemote(
+          { url: conn.baseUrl, alias: conn.siteAlias ?? null },
+          enriched,
+          "synced",
+          false,
+        );
+        return {
+          ...enriched,
+          siteUrl: conn.baseUrl,
+          targetSites: [conn.baseUrl],
+          siteBindings: [binding],
+          title: working.title,
+          body: working.body,
+          tags: working.tags,
+          bibliography: working.bibliography ?? "",
+          citationStyle: normalizeCitationStyle(working.citationStyle),
+          draft: enriched.draft ?? null,
+          hasDraft: Boolean(isLivePostStatus(enriched.status) && enriched.draft),
+          draftUpdatedAt: enriched.draft?.updatedAt ?? null,
+        };
+      });
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        return null;
+      }
+      throw error;
+    }
+  });
+
+  ipcMain.handle("posts:setTargets", async (_event, input) => {
+    const targetSites = Array.isArray(input?.targetSites)
+      ? input.targetSites
+      : [];
+    const safePath = input?.localFilePath
+      ? await assertPathInWorkspaceRoot(input.localFilePath)
+      : null;
+    const inputExistingBindings = Array.isArray(input?.existingBindings)
+      ? [...input.existingBindings]
+      : [];
+    if (safePath) {
+      const ownerSiteUrl = await findOwnerSiteForLocalPath(safePath);
+      if (
+        ownerSiteUrl &&
+        !inputExistingBindings.some(
+          (b) => normalizeBaseUrlSafe(b?.siteUrl) === ownerSiteUrl,
+        )
+      ) {
+        try {
+          const onDisk = extractPostFromMarkdown(await readFile(safePath, "utf8"));
+          if (onDisk.id) {
+            inputExistingBindings.push({
+              siteUrl: ownerSiteUrl,
+              postId: String(onDisk.id),
+              slug: onDisk.slug,
+              status: onDisk.status,
+              publishedAt: onDisk.publishedAt ?? null,
+              updatedAt: onDisk.updatedAt,
+            });
+          }
+        } catch {
+          // Ignore unreadable file
+        }
+      }
+    }
+    const linksPath = defaultPostLinksPath(process.env);
+    return mutatePostLinks((linksStore, markDirty) => {
+      const record = findOrCreatePostLinkRecord(linksStore, {
+        docId: input?.docId ? String(input.docId) : null,
+        localFilePath: safePath,
+        existingBindings: inputExistingBindings,
+      });
+      if (safePath) {
+        record.localFilePath = path.resolve(safePath);
+      }
+      seedExistingBindingsIntoRecord(linksStore, record, inputExistingBindings);
+      setPostLinkTargets(linksStore, {
+        docId: record.docId,
+        localFilePath: safePath,
+        targetSites,
+        preserveBoundSites: true,
+      });
+      markDirty();
       return {
-        ...enriched,
-        title: working.title,
-        body: working.body,
-        tags: working.tags,
-        bibliography: working.bibliography ?? "",
-        citationStyle: normalizeCitationStyle(working.citationStyle),
-        draft: enriched.draft ?? null,
-        hasDraft: Boolean(isLivePostStatus(enriched.status) && enriched.draft),
-        draftUpdatedAt: enriched.draft?.updatedAt ?? null,
+        docId: record.docId,
+        localFilePath: record.localFilePath || safePath,
+        targetSites: record.targetSites,
+      };
+    }, linksPath);
+  });
+
+  ipcMain.handle("posts:publishMulti", async (_event, input) => {
+    return runWithDraftSyncLock(async () => {
+      const localWorkspaceDir = await getLocalWorkspaceDir();
+      await mkdir(localWorkspaceDir, { recursive: true });
+
+      const rawSiteUrls = Array.isArray(input?.siteUrls) ? input.siteUrls : [];
+      const uniqueSiteUrls = [];
+      const seenUrls = new Set();
+      for (const raw of rawSiteUrls) {
+        const norm = normalizeBaseUrlSafe(raw);
+        if (norm && !seenUrls.has(norm)) {
+          seenUrls.add(norm);
+          uniqueSiteUrls.push(norm);
+        }
+      }
+      if (uniqueSiteUrls.length === 0) {
+        throw new Error("请至少选择一个发布站点");
+      }
+
+      const validatedLocalPath = input?.localFilePath
+        ? await assertPathInWorkspaceRoot(input.localFilePath)
+        : null;
+      const targetLocalPath =
+        validatedLocalPath ||
+        buildSafePullPath(
+          localWorkspaceDir,
+          { title: String(input?.title ?? "post") || "post" },
+          await listUsedFilenames(localWorkspaceDir),
+        );
+      const editGeneration = localEditGeneration(targetLocalPath);
+      const baseDir = path.dirname(targetLocalPath);
+
+      const linksPath = defaultPostLinksPath(process.env);
+      const inputExistingBindings = Array.isArray(input?.existingBindings)
+        ? input.existingBindings
+        : [];
+      const initialLinkRecord = await mutatePostLinks((linksStore, markDirty) => {
+        const rec = findOrCreatePostLinkRecord(linksStore, {
+          docId: input?.docId ? String(input.docId) : null,
+          localFilePath: targetLocalPath,
+          existingBindings: inputExistingBindings,
+        });
+        const prevPath = rec.localFilePath;
+        rec.localFilePath = path.resolve(targetLocalPath);
+        const seeded = seedExistingBindingsIntoRecord(
+          linksStore,
+          rec,
+          inputExistingBindings,
+        );
+        if (seeded || prevPath !== rec.localFilePath || !findPostLinkByDocId(linksStore, input?.docId)) {
+          markDirty();
+        }
+        return structuredClone(rec);
+      }, linksPath);
+
+      const bindingBySite = new Map();
+      for (const [siteUrl, entry] of Object.entries(
+        initialLinkRecord.bindings ?? {},
+      )) {
+        bindingBySite.set(siteUrl, entry);
+      }
+
+      // Check legacy disk frontmatter id if file lives in a single-site workspace
+      let legacyDiskId = "";
+      let legacyDiskSlug = "";
+      if (validatedLocalPath) {
+        try {
+          const onDisk = extractPostFromMarkdown(
+            await readFile(validatedLocalPath, "utf8"),
+          );
+          if (onDisk.id) legacyDiskId = String(onDisk.id);
+          if (onDisk.slug) legacyDiskSlug = String(onDisk.slug);
+        } catch {
+          // File may not exist yet
+        }
+      }
+
+      const sites = await listAllStudioSites();
+      const sitesByUrl = new Map(sites.map((s) => [s.url, s]));
+      const ownerSiteUrl = await findOwnerSiteForLocalPath(targetLocalPath, sites);
+      if (ownerSiteUrl && legacyDiskId && !bindingBySite.has(ownerSiteUrl)) {
+        bindingBySite.set(ownerSiteUrl, {
+          postId: legacyDiskId,
+          slug: legacyDiskSlug || undefined,
+        });
+      }
+
+      const rawBody = String(input?.body ?? "");
+      const status = String(input?.status ?? "published");
+      const timeMode =
+        input?.timeMode === "keep" || input?.timeMode === "custom"
+          ? input.timeMode
+          : "now";
+      const sharedSlug = resolveTargetSharedSlug({
+        record: initialLinkRecord,
+        extraSlugs: [
+          ...inputExistingBindings.map((b) => b?.slug),
+          legacyDiskSlug,
+          input?.slug,
+        ],
+        forLivePublish: isLivePostStatus(status),
+        title: input?.title,
+      });
+      const originSiteUrl =
+        normalizeBaseUrlSafe(input?.originSiteUrl) ||
+        normalizeBaseUrlSafe(inputExistingBindings[0]?.siteUrl) ||
+        Object.keys(initialLinkRecord.bindings ?? {})[0] ||
+        null;
+
+      const results = await Promise.all(
+        uniqueSiteUrls.map(async (siteUrl) => {
+          const siteMeta = sitesByUrl.get(siteUrl) ?? {
+            url: siteUrl,
+            alias: null,
+          };
+          const { conn, client, workspaceDir } = await getSiteClientContext(
+            siteUrl,
+          );
+          if (!isAuthConnection(conn)) {
+            return {
+              siteUrl,
+              ok: false,
+              authInvalid: true,
+              error: "站点未登录或凭证已失效",
+            };
+          }
+
+          try {
+            const prepared = await prepareBodyForSite({
+              body: rawBody,
+              baseDir,
+              workspaceDir,
+              siteUrl,
+              client,
+              originSiteUrl,
+              linkRecord: initialLinkRecord,
+              linksStore: null,
+            });
+
+            let existingPostId = bindingBySite.get(siteUrl)?.postId ?? "";
+            if (
+              !existingPostId &&
+              legacyDiskId &&
+              isPathInsideDir(workspaceDir, targetLocalPath)
+            ) {
+              existingPostId = legacyDiskId;
+            }
+
+            let hasPublishedAt = false;
+            let publishedAt = null;
+            let clearPublishedAt = false;
+
+            if (!isLivePostStatus(status)) {
+              clearPublishedAt = true;
+              hasPublishedAt = false;
+              publishedAt = null;
+            } else if (timeMode === "now") {
+              clearPublishedAt = true;
+              hasPublishedAt = false;
+              publishedAt = null;
+            } else if (timeMode === "custom") {
+              hasPublishedAt = true;
+              publishedAt = input?.publishedAt ?? null;
+              clearPublishedAt = false;
+            } else {
+              // keep
+              if (existingPostId) {
+                hasPublishedAt = false;
+                publishedAt = null;
+                clearPublishedAt = false;
+              } else {
+                hasPublishedAt = Boolean(input?.publishedAt);
+                publishedAt = input?.publishedAt ?? null;
+              }
+            }
+
+            let saved;
+            if (existingPostId) {
+              const existing = await client.getPost(existingPostId);
+              const payload = buildUpdatePayload(existing, {
+                title: input.title,
+                ...(input?.summary !== undefined
+                  ? { summary: input.summary }
+                  : {}),
+                body: prepared.body,
+                status,
+                tags: Array.isArray(input?.tags) ? input.tags : [],
+                ...(sharedSlug &&
+                normalizeSharedSlug(existing.slug) !== sharedSlug
+                  ? { slug: sharedSlug }
+                  : {}),
+                hasPublishedAt,
+                publishedAt,
+                clearPublishedAt,
+                ...(input?.bibliography !== undefined
+                  ? { bibliography: input.bibliography }
+                  : {}),
+                ...(input?.citationStyle !== undefined
+                  ? { citationStyle: input.citationStyle }
+                  : {}),
+              });
+              saved = await client.updatePost(existingPostId, payload);
+            } else {
+              const payload = buildCreatePayload({
+                title: input?.title,
+                ...(input?.summary !== undefined
+                  ? { summary: input.summary }
+                  : {}),
+                body: prepared.body,
+                status,
+                tags: Array.isArray(input?.tags) ? input.tags : [],
+                ...(sharedSlug ? { slug: sharedSlug } : {}),
+                publishedAt,
+                ...(input?.bibliography !== undefined
+                  ? { bibliography: input.bibliography }
+                  : {}),
+                ...(input?.citationStyle !== undefined
+                  ? { citationStyle: input.citationStyle }
+                  : {}),
+              });
+              saved = await client.createPost(payload);
+            }
+
+            const enriched = enrichPost(saved);
+            const binding = buildSiteBindingFromRemote(
+              siteMeta,
+              enriched,
+              "synced",
+              false,
+            );
+            return {
+              siteUrl,
+              ok: true,
+              post: enriched,
+              binding,
+              bindingEntry: {
+                postId: binding.postId,
+                slug: binding.slug,
+                status: binding.status,
+                publishedAt: binding.publishedAt,
+                publicPath: binding.publicPath,
+                updatedAt: binding.updatedAt,
+                lastSyncedAt: new Date().toISOString(),
+              },
+              uploadedImageCount: prepared.rewrittenCount,
+              uploadedAssets: prepared.uploadedAssetEntries,
+            };
+          } catch (error) {
+            if (isAuthFailure(error)) {
+              await invalidateExpiredAuthForSite(siteUrl);
+              return {
+                siteUrl,
+                ok: false,
+                authInvalid: true,
+                error: "站点登录已失效，请重新登录",
+              };
+            }
+            return {
+              siteUrl,
+              ok: false,
+              error: formatSiteConnectionError(error),
+            };
+          }
+        }),
+      );
+
+      const succeeded = results.filter((r) => r.ok);
+      const committedLinkRecord = await mutatePostLinks((linksStore, markDirty) => {
+        const rec = findOrCreatePostLinkRecord(linksStore, {
+          docId: initialLinkRecord.docId,
+          localFilePath: targetLocalPath,
+          existingBindings: inputExistingBindings,
+        });
+        rec.localFilePath = path.resolve(targetLocalPath);
+        seedExistingBindingsIntoRecord(linksStore, rec, inputExistingBindings);
+        if (ownerSiteUrl && legacyDiskId && !rec.bindings?.[ownerSiteUrl]) {
+          upsertPostLinkBinding(linksStore, {
+            docId: rec.docId,
+            localFilePath: targetLocalPath,
+            siteUrl: ownerSiteUrl,
+            binding: {
+              postId: legacyDiskId,
+              ...(legacyDiskSlug ? { slug: legacyDiskSlug } : {}),
+            },
+            addToTargets: true,
+          });
+        }
+        for (const r of succeeded) {
+          upsertPostLinkBinding(linksStore, {
+            docId: rec.docId,
+            localFilePath: targetLocalPath,
+            siteUrl: r.siteUrl,
+            binding: r.bindingEntry,
+            addToTargets: true,
+          });
+          for (const asset of r.uploadedAssets ?? []) {
+            recordPostLinkUploadedAsset(linksStore, {
+              docId: rec.docId,
+              siteUrl: r.siteUrl,
+              rawKey: asset.rawKey,
+              remoteUrl: asset.remoteUrl,
+            });
+          }
+        }
+        rec.targetSites = [
+          ...new Set([
+            ...(rec.targetSites ?? []),
+            ...Object.keys(rec.bindings ?? {}),
+          ]),
+        ];
+        const finalRecordSlug = pickCanonicalSlug(rec, [
+          sharedSlug,
+          ...succeeded.map((r) => r.post.slug),
+        ]);
+        if (finalRecordSlug) {
+          rec.slug = finalRecordSlug;
+        }
+        if (
+          Object.keys(rec.bindings ?? {}).length === 0 &&
+          rec.targetSites.length === 0
+        ) {
+          deletePostLinkRecord(linksStore, { docId: rec.docId });
+          markDirty();
+          return {
+            docId: "",
+            localFilePath: path.resolve(targetLocalPath),
+            targetSites: [],
+            bindings: {},
+          };
+        }
+        rec.updatedAt = new Date().toISOString();
+        markDirty();
+        return structuredClone(rec);
+      }, linksPath);
+
+      const finalSlug = pickCanonicalSlug(committedLinkRecord, [
+        sharedSlug,
+        ...succeeded.map((r) => r.post.slug),
+      ]);
+      if (isLivePostStatus(status) && finalSlug && !isDraftSlug(finalSlug)) {
+        const otherDraftEntries = Object.entries(
+          committedLinkRecord.bindings ?? {},
+        ).filter(
+          ([otherUrl, otherBinding]) =>
+            !uniqueSiteUrls.includes(otherUrl) &&
+            otherBinding?.postId &&
+            (otherBinding.status ?? "draft") === "draft" &&
+            normalizeSharedSlug(otherBinding.slug) !== finalSlug &&
+            !unsupportedSlugSyncKeys.has(
+              `${otherUrl}\0${otherBinding.postId}\0${finalSlug}`,
+            ),
+        );
+        if (otherDraftEntries.length > 0) {
+          /** @type {Array<{ siteUrl: string, binding: any }>} */
+          const alignedBindings = [];
+          await Promise.all(
+            otherDraftEntries.map(async ([otherUrl, otherBinding]) => {
+              try {
+                const { conn: otherConn, client: otherClient } =
+                  await getSiteClientContext(otherUrl);
+                if (!isAuthConnection(otherConn)) return;
+                const existingOther = await otherClient.getPost(
+                  otherBinding.postId,
+                );
+                if (
+                  !existingOther ||
+                  existingOther.status !== "draft" ||
+                  normalizeSharedSlug(existingOther.slug) === finalSlug
+                ) {
+                  return;
+                }
+                const alignPayload = buildUpdatePayload(existingOther, {
+                  slug: finalSlug,
+                  status: "draft",
+                });
+                const updatedOther = await otherClient.updatePost(
+                  otherBinding.postId,
+                  alignPayload,
+                );
+                const enrichedOther = enrichPost(updatedOther);
+                if (normalizeSharedSlug(enrichedOther.slug) !== finalSlug) {
+                  unsupportedSlugSyncKeys.add(
+                    `${otherUrl}\0${otherBinding.postId}\0${finalSlug}`,
+                  );
+                  return;
+                }
+                const nextEntry = {
+                  ...otherBinding,
+                  postId: String(enrichedOther.id),
+                  slug: enrichedOther.slug,
+                  status: enrichedOther.status,
+                  publishedAt: enrichedOther.publishedAt ?? null,
+                  publicPath: enrichedOther.publicPath ?? "",
+                  updatedAt: enrichedOther.updatedAt,
+                  lastSyncedAt: new Date().toISOString(),
+                };
+                committedLinkRecord.bindings[otherUrl] = nextEntry;
+                alignedBindings.push({ siteUrl: otherUrl, binding: nextEntry });
+              } catch {
+                // Offline/transient failure: autoSyncLinkedRecords aligns on reconnect
+              }
+            }),
+          );
+          if (alignedBindings.length > 0 && committedLinkRecord.docId) {
+            await mutatePostLinks((linksStore, markDirty) => {
+              const rec = findPostLinkByDocId(
+                linksStore,
+                committedLinkRecord.docId,
+              );
+              if (!rec) return;
+              for (const ab of alignedBindings) {
+                upsertPostLinkBinding(linksStore, {
+                  docId: rec.docId,
+                  localFilePath: targetLocalPath,
+                  siteUrl: ab.siteUrl,
+                  binding: ab.binding,
+                  addToTargets: true,
+                });
+              }
+              markDirty();
+            }, linksPath);
+          }
+        }
+      }
+
+      const totalBoundCount = Object.keys(committedLinkRecord.bindings ?? {}).length;
+      const totalUploadedImages = succeeded.reduce(
+        (sum, r) => sum + (r.uploadedImageCount ?? 0),
+        0,
+      );
+
+      let localWriteSkipped = false;
+      let primaryEnriched = succeeded[0]?.post ?? null;
+      if (succeeded.length > 0 && primaryEnriched) {
+        const isSingleSiteNow = totalBoundCount === 1 && succeeded.length === 1;
+        const ownerHit = ownerSiteUrl
+          ? succeeded.find((r) => r.siteUrl === ownerSiteUrl)
+          : null;
+        const ownerCached = ownerSiteUrl
+          ? committedLinkRecord.bindings?.[ownerSiteUrl]
+          : null;
+        const ownerPostId =
+          ownerHit?.post.id ??
+          ownerCached?.postId ??
+          (ownerSiteUrl && legacyDiskId ? legacyDiskId : undefined);
+        const ownerPostSlug =
+          ownerHit?.post.slug ??
+          ownerCached?.slug ??
+          (ownerSiteUrl && legacyDiskSlug ? legacyDiskSlug : undefined);
+
+        const postToWrite =
+          isSingleSiteNow && (!ownerSiteUrl || ownerHit)
+            ? primaryEnriched
+            : {
+                ...(ownerSiteUrl && ownerPostId
+                  ? {
+                      id: ownerPostId,
+                      ...(ownerPostSlug ? { slug: ownerPostSlug } : {}),
+                    }
+                  : {}),
+                title: String(input?.title ?? "").trim(),
+                summary: primaryEnriched.summary ?? "",
+                body: rawBody,
+                status: primaryEnriched.status,
+                tags: Array.isArray(input?.tags) ? input.tags : [],
+                publishedAt: primaryEnriched.publishedAt ?? null,
+                bibliography:
+                  typeof input?.bibliography === "string"
+                    ? input.bibliography
+                    : "",
+                citationStyle: normalizeCitationStyle(input?.citationStyle),
+                updatedAt: primaryEnriched.updatedAt,
+              };
+        localWriteSkipped = !(await writeLocalPostFileIfUnchanged(
+          targetLocalPath,
+          postToWrite,
+          editGeneration,
+        ));
+        if (
+          isSingleSiteNow &&
+          totalUploadedImages > 0 &&
+          activeDraft &&
+          ((activeDraft.id && activeDraft.id === primaryEnriched.id) ||
+            (activeDraft.localFilePath &&
+              activeDraft.localFilePath === targetLocalPath)) &&
+          activeDraft.body === rawBody
+        ) {
+          activeDraft = { ...activeDraft, body: primaryEnriched.body };
+        }
+        if (isSingleSiteNow) {
+          await flushPendingAssetCleanup(path.dirname(targetLocalPath));
+        }
+      }
+
+      const siteBindings = Object.entries(committedLinkRecord.bindings ?? {}).map(
+        ([sUrl, b]) => {
+          const hit = results.find((r) => r.ok && r.siteUrl === sUrl);
+          if (hit?.binding) return hit.binding;
+          const fail = results.find((r) => !r.ok && r.siteUrl === sUrl);
+          const siteMeta = sitesByUrl.get(sUrl) ?? { url: sUrl, alias: null };
+          return {
+            siteUrl: sUrl,
+            siteAlias: siteMeta.alias ?? null,
+            siteName: siteDisplayName(sUrl, siteMeta.alias),
+            postId: b.postId,
+            slug: b.slug ?? "",
+            status: b.status ?? "draft",
+            publishedAt: b.publishedAt ?? null,
+            updatedAt: b.updatedAt ?? new Date().toISOString(),
+            publicPath: b.publicPath ?? "",
+            hasDraft: false,
+            draftUpdatedAt: null,
+            syncState: fail ? "modified" : "synced",
+            ...(fail ? { offline: true } : {}),
+          };
+        },
+      );
+
+      const aggregatedPost = primaryEnriched
+        ? buildAggregatedItemFromRecord({
+            record: committedLinkRecord,
+            localFile: {
+              filePath: targetLocalPath,
+              filename: path.basename(targetLocalPath),
+              id: primaryEnriched.id,
+              slug: primaryEnriched.slug,
+              title: String(input?.title ?? "").trim(),
+              summary: primaryEnriched.summary ?? "",
+              body:
+                totalBoundCount === 1 && succeeded.length === 1
+                  ? primaryEnriched.body
+                  : rawBody,
+              status: primaryEnriched.status,
+              tags: Array.isArray(input?.tags) ? input.tags : [],
+              bibliography:
+                typeof input?.bibliography === "string"
+                  ? input.bibliography
+                  : "",
+              citationStyle: normalizeCitationStyle(input?.citationStyle),
+              publishedAt: primaryEnriched.publishedAt ?? null,
+              updatedAt: primaryEnriched.updatedAt,
+              mtimeMs: Date.now(),
+            },
+            siteBindings,
+            primaryEnriched,
+            primaryWorking: primaryEnriched,
+            hasPendingLocalImages: false,
+          })
+        : undefined;
+
+      return {
+        ok: succeeded.length === results.length,
+        docId: committedLinkRecord.docId,
+        localFilePath: targetLocalPath,
+        targetSites: committedLinkRecord.targetSites,
+        siteBindings,
+        results: results.map((r) => ({
+          siteUrl: r.siteUrl,
+          ok: r.ok,
+          error: r.error,
+          authInvalid: r.authInvalid,
+          binding: r.binding,
+          uploadedImageCount: r.uploadedImageCount,
+        })),
+        post: aggregatedPost,
+        uploadedImageCount: totalUploadedImages,
+        localWriteSkipped,
       };
     });
   });
 
+  ipcMain.handle("posts:bindSite", async (_event, input) => {
+    return runWithDraftSyncLock(async () => {
+      const siteUrl = normalizeBaseUrl(String(input?.siteUrl ?? ""));
+      const localWorkspaceDir = await getLocalWorkspaceDir();
+      await mkdir(localWorkspaceDir, { recursive: true });
+
+      const validatedLocalPath = input?.localFilePath
+        ? await assertPathInWorkspaceRoot(input.localFilePath)
+        : null;
+      const targetLocalPath =
+        validatedLocalPath ||
+        buildSafePullPath(
+          localWorkspaceDir,
+          { title: String(input?.title ?? "draft") || "draft" },
+          await listUsedFilenames(localWorkspaceDir),
+        );
+
+      if (!validatedLocalPath) {
+        await writeLocalPostFile(targetLocalPath, {
+          title: String(input?.title ?? ""),
+          summary: String(input?.summary ?? ""),
+          body: String(input?.body ?? ""),
+          status: "draft",
+          tags: Array.isArray(input?.tags) ? input.tags : [],
+          publishedAt: null,
+          bibliography:
+            typeof input?.bibliography === "string" ? input.bibliography : "",
+          citationStyle: normalizeCitationStyle(input?.citationStyle),
+          updatedAt: new Date().toISOString(),
+        });
+        await startWorkspaceWatcherForDir(path.dirname(targetLocalPath));
+      }
+      const editGeneration = localEditGeneration(targetLocalPath);
+      const baseDir = path.dirname(targetLocalPath);
+
+      const sites = await listAllStudioSites();
+      const sitesByUrl = new Map(sites.map((s) => [s.url, s]));
+      const ownerSiteUrl = await findOwnerSiteForLocalPath(targetLocalPath, sites);
+      const existingBindingsInput = Array.isArray(input?.existingBindings)
+        ? [...input.existingBindings]
+        : [];
+      if (validatedLocalPath && ownerSiteUrl) {
+        try {
+          const onDisk = extractPostFromMarkdown(
+            await readFile(validatedLocalPath, "utf8"),
+          );
+          if (
+            onDisk.id &&
+            !existingBindingsInput.some(
+              (b) => normalizeBaseUrlSafe(b?.siteUrl) === ownerSiteUrl,
+            )
+          ) {
+            existingBindingsInput.push({
+              siteUrl: ownerSiteUrl,
+              postId: String(onDisk.id),
+              slug: onDisk.slug,
+              status: onDisk.status,
+              publishedAt: onDisk.publishedAt ?? null,
+              updatedAt: onDisk.updatedAt,
+            });
+          }
+        } catch {
+          // Ignore unreadable file
+        }
+      }
+
+      const linksPath = defaultPostLinksPath(process.env);
+      const initialRec = await mutatePostLinks((linksStore, markDirty) => {
+        const rec = findOrCreatePostLinkRecord(linksStore, {
+          docId: input?.docId ? String(input.docId) : null,
+          localFilePath: targetLocalPath,
+          existingBindings: existingBindingsInput,
+        });
+        rec.localFilePath = path.resolve(targetLocalPath);
+        seedExistingBindingsIntoRecord(linksStore, rec, existingBindingsInput);
+        setPostLinkTargets(linksStore, {
+          docId: rec.docId,
+          localFilePath: targetLocalPath,
+          targetSites: [...(rec.targetSites ?? []), siteUrl],
+          preserveBoundSites: true,
+        });
+        markDirty();
+        return structuredClone(rec);
+      }, linksPath);
+
+      const toSiteBindingsList = (rec) =>
+        Object.entries(rec.bindings ?? {}).map(([sUrl, b]) => {
+          const meta = sitesByUrl.get(sUrl) ?? { url: sUrl, alias: null };
+          return {
+            siteUrl: sUrl,
+            siteAlias: meta.alias ?? null,
+            siteName: siteDisplayName(sUrl, meta.alias),
+            postId: b.postId,
+            slug: b.slug ?? "",
+            status: b.status ?? "draft",
+            publishedAt: b.publishedAt ?? null,
+            updatedAt: b.updatedAt ?? rec.updatedAt,
+            publicPath: b.publicPath ?? "",
+            hasDraft: false,
+            draftUpdatedAt: null,
+            syncState: "synced",
+          };
+        });
+
+      if (initialRec.bindings?.[siteUrl]?.postId) {
+        return {
+          ok: true,
+          alreadyBound: true,
+          docId: initialRec.docId,
+          localFilePath: targetLocalPath,
+          targetSites: initialRec.targetSites,
+          siteBindings: toSiteBindingsList(initialRec),
+        };
+      }
+
+      const { conn, client, workspaceDir } = await getSiteClientContext(siteUrl);
+      if (!isAuthConnection(conn)) {
+        const cleaned = await mutatePostLinks((linksStore, markDirty) => {
+          const rec = findPostLinkByDocId(linksStore, initialRec.docId);
+          if (!rec) return null;
+          rec.targetSites = rec.targetSites.filter((u) => u !== siteUrl);
+          if (
+            Object.keys(rec.bindings ?? {}).length === 0 &&
+            rec.targetSites.length === 0
+          ) {
+            deletePostLinkRecord(linksStore, { docId: rec.docId });
+            markDirty();
+            return null;
+          }
+          markDirty();
+          return structuredClone(rec);
+        }, linksPath);
+        return {
+          ok: false,
+          authInvalid: true,
+          error: "站点未登录或凭证已失效",
+          docId: cleaned ? cleaned.docId : null,
+          localFilePath: targetLocalPath,
+          targetSites: cleaned?.targetSites ?? [],
+          siteBindings: toSiteBindingsList(initialRec),
+        };
+      }
+
+      const siteMeta = sitesByUrl.get(siteUrl) ?? { url: siteUrl, alias: null };
+      const originSiteUrl =
+        normalizeBaseUrlSafe(input?.originSiteUrl) ||
+        Object.keys(initialRec.bindings ?? {})[0] ||
+        null;
+      let diskSlug = "";
+      if (validatedLocalPath) {
+        try {
+          const onDiskMeta = extractPostFromMarkdown(
+            await readFile(validatedLocalPath, "utf8"),
+          );
+          if (onDiskMeta.slug) diskSlug = String(onDiskMeta.slug);
+        } catch {
+          // Ignore unreadable disk file
+        }
+      }
+      const sharedSlug = resolveTargetSharedSlug({
+        record: initialRec,
+        extraSlugs: [
+          ...existingBindingsInput.map((b) => b?.slug),
+          diskSlug,
+          input?.slug,
+        ],
+        forLivePublish: false,
+        title: input?.title,
+      });
+
+      try {
+        const rawBody = String(input?.body ?? "");
+        const prepared = await prepareBodyForSite({
+          body: rawBody,
+          baseDir,
+          workspaceDir,
+          siteUrl,
+          client,
+          originSiteUrl,
+          linkRecord: initialRec,
+          linksStore: null,
+        });
+        const payload = buildCreatePayload({
+          title: String(input?.title ?? ""),
+          summary: String(input?.summary ?? ""),
+          body: prepared.body,
+          status: "draft",
+          tags: Array.isArray(input?.tags) ? input.tags : [],
+          ...(sharedSlug ? { slug: sharedSlug } : {}),
+          publishedAt: null,
+          bibliography:
+            typeof input?.bibliography === "string" ? input.bibliography : "",
+          citationStyle: normalizeCitationStyle(input?.citationStyle),
+        });
+        const created = await client.createPost(payload);
+        const enriched = enrichPost(created);
+        const binding = buildSiteBindingFromRemote(
+          siteMeta,
+          enriched,
+          "synced",
+          false,
+        );
+
+        const committed = await mutatePostLinks((linksStore, markDirty) => {
+          const rec = findOrCreatePostLinkRecord(linksStore, {
+            docId: initialRec.docId,
+            localFilePath: targetLocalPath,
+            existingBindings: existingBindingsInput,
+          });
+          rec.localFilePath = path.resolve(targetLocalPath);
+          seedExistingBindingsIntoRecord(linksStore, rec, existingBindingsInput);
+          upsertPostLinkBinding(linksStore, {
+            docId: rec.docId,
+            localFilePath: targetLocalPath,
+            siteUrl,
+            binding: {
+              postId: binding.postId,
+              slug: binding.slug,
+              status: binding.status,
+              publishedAt: binding.publishedAt,
+              publicPath: binding.publicPath,
+              updatedAt: binding.updatedAt,
+              lastSyncedAt: new Date().toISOString(),
+            },
+            addToTargets: true,
+          });
+          const nextRecSlug = pickCanonicalSlug(rec, [enriched.slug, sharedSlug]);
+          if (nextRecSlug) {
+            rec.slug = nextRecSlug;
+          }
+          for (const asset of prepared.uploadedAssetEntries) {
+            recordPostLinkUploadedAsset(linksStore, {
+              docId: rec.docId,
+              siteUrl,
+              rawKey: asset.rawKey,
+              remoteUrl: asset.remoteUrl,
+            });
+          }
+          markDirty();
+          return structuredClone(rec);
+        }, linksPath);
+
+        const boundCount = Object.keys(committed.bindings ?? {}).length;
+        const inLocalWorkspace = isPathInsideDir(localWorkspaceDir, targetLocalPath);
+        let rewrittenBody;
+        if (boundCount === 1 && inLocalWorkspace) {
+          await writeLocalPostFileIfUnchanged(
+            targetLocalPath,
+            enriched,
+            editGeneration,
+          );
+          if (prepared.rewrittenCount > 0) {
+            rewrittenBody = enriched.body;
+          }
+        } else if (boundCount > 1 && inLocalWorkspace) {
+          try {
+            const disk = await readLocalPostFile(targetLocalPath);
+            if (disk.id) {
+              await writeLocalPostFileIfUnchanged(
+                targetLocalPath,
+                {
+                  title: disk.title ?? "",
+                  summary: disk.summary ?? "",
+                  body: disk.body ?? "",
+                  status: disk.status ?? "draft",
+                  tags: disk.tags ?? [],
+                  publishedAt: disk.publishedAt ?? null,
+                  bibliography: disk.bibliography ?? "",
+                  citationStyle: normalizeCitationStyle(disk.citationStyle),
+                  updatedAt: disk.updatedAt,
+                },
+                editGeneration,
+              );
+            }
+          } catch {
+            // Ignore unreadable local file
+          }
+        }
+
+        return {
+          ok: true,
+          docId: committed.docId,
+          localFilePath: targetLocalPath,
+          targetSites: committed.targetSites,
+          siteBindings: toSiteBindingsList(committed),
+          binding,
+          uploadedImageCount: prepared.rewrittenCount,
+          ...(rewrittenBody !== undefined ? { rewrittenBody } : {}),
+        };
+      } catch (error) {
+        if (isAuthFailure(error)) {
+          await invalidateExpiredAuthForSite(siteUrl);
+          const cleaned = await mutatePostLinks((linksStore, markDirty) => {
+            const rec = findPostLinkByDocId(linksStore, initialRec.docId);
+            if (!rec) return null;
+            rec.targetSites = rec.targetSites.filter((u) => u !== siteUrl);
+            if (
+              Object.keys(rec.bindings ?? {}).length === 0 &&
+              rec.targetSites.length === 0
+            ) {
+              deletePostLinkRecord(linksStore, { docId: rec.docId });
+              markDirty();
+              return null;
+            }
+            markDirty();
+            return structuredClone(rec);
+          }, linksPath);
+          return {
+            ok: false,
+            authInvalid: true,
+            error: "站点登录已失效，请重新登录",
+            docId: cleaned ? cleaned.docId : null,
+            localFilePath: targetLocalPath,
+            targetSites: cleaned?.targetSites ?? [],
+            siteBindings: toSiteBindingsList(initialRec),
+          };
+        }
+        return {
+          ok: false,
+          offline: true,
+          error: formatSiteConnectionError(error),
+          docId: initialRec.docId,
+          localFilePath: targetLocalPath,
+          targetSites: initialRec.targetSites,
+          siteBindings: toSiteBindingsList(initialRec),
+        };
+      }
+    });
+  });
+
+  ipcMain.handle("posts:unbindSite", async (_event, input) => {
+    return runWithDraftSyncLock(async () => {
+      const siteUrl = normalizeBaseUrl(String(input?.siteUrl ?? ""));
+      const validatedLocalPath = input?.localFilePath
+        ? await assertPathInWorkspaceRoot(input.localFilePath)
+        : null;
+      const localWorkspaceDir = await getLocalWorkspaceDir();
+      await mkdir(localWorkspaceDir, { recursive: true });
+
+      const sites = await listAllStudioSites();
+      const sitesByUrl = new Map(sites.map((s) => [s.url, s]));
+      const linksPath = defaultPostLinksPath(process.env);
+      const linksStoreSnapshot = await runWithPostLinksLock(() =>
+        readPostLinks(linksPath),
+      );
+      const existingBindingsInput = Array.isArray(input?.existingBindings)
+        ? input.existingBindings
+        : [];
+      let initialRecord =
+        findPostLinkByDocId(linksStoreSnapshot, input?.docId) ??
+        findPostLinkByLocalPath(linksStoreSnapshot, validatedLocalPath);
+      if (!initialRecord) {
+        for (const eb of existingBindingsInput) {
+          initialRecord = findPostLinkBySitePost(
+            linksStoreSnapshot,
+            eb?.siteUrl,
+            eb?.postId,
+          );
+          if (initialRecord) break;
+        }
+      }
+
+      const { conn, client, workspaceDir: siteWorkspaceDir } =
+        await getSiteClientContext(siteUrl);
+
+      let targetPostId =
+        initialRecord?.bindings?.[siteUrl]?.postId ||
+        (input?.postId ? String(input.postId).trim() : "") ||
+        existingBindingsInput.find(
+          (b) => normalizeBaseUrlSafe(b?.siteUrl) === siteUrl,
+        )?.postId ||
+        "";
+
+      const isInsideUnboundSiteDir = Boolean(
+        validatedLocalPath &&
+          isPathInsideDir(siteWorkspaceDir, validatedLocalPath),
+      );
+      if (!targetPostId && isInsideUnboundSiteDir && validatedLocalPath) {
+        try {
+          const onDisk = extractPostFromMarkdown(
+            await readFile(validatedLocalPath, "utf8"),
+          );
+          if (onDisk.id) targetPostId = String(onDisk.id);
+        } catch {
+          // Ignore unreadable disk file
+        }
+      }
+
+      if (targetPostId) {
+        if (!isAuthConnection(conn)) {
+          return {
+            ok: false,
+            authInvalid: true,
+            error: "站点未登录或凭证已失效，无法删除远端文章",
+            docId: initialRecord?.docId ?? null,
+            localFilePath: validatedLocalPath,
+            targetSites: [],
+            siteBindings: [],
+          };
+        }
+        try {
+          await client.archivePost(targetPostId);
+          recordArchivedPostKey(siteUrl, targetPostId);
+        } catch (error) {
+          if (isNotFoundError(error)) {
+            recordArchivedPostKey(siteUrl, targetPostId);
+          } else if (isAuthFailure(error)) {
+            await invalidateExpiredAuthForSite(siteUrl);
+            return {
+              ok: false,
+              authInvalid: true,
+              error: "站点登录已失效，无法删除远端文章",
+              docId: initialRecord?.docId ?? null,
+              localFilePath: validatedLocalPath,
+              targetSites: [],
+              siteBindings: [],
+            };
+          } else {
+            return {
+              ok: false,
+              error: formatSiteConnectionError(error),
+              docId: initialRecord?.docId ?? null,
+              localFilePath: validatedLocalPath,
+              targetSites: [],
+              siteBindings: [],
+            };
+          }
+        }
+      }
+
+      /** @type {Map<string, any>} */
+      const remainingMap = new Map();
+      for (const [bUrl, entry] of Object.entries(initialRecord?.bindings ?? {})) {
+        if (bUrl !== siteUrl && entry?.postId) {
+          remainingMap.set(bUrl, entry);
+        }
+      }
+      for (const eb of existingBindingsInput) {
+        const bUrl = normalizeBaseUrlSafe(eb?.siteUrl);
+        if (bUrl && bUrl !== siteUrl && eb?.postId && !remainingMap.has(bUrl)) {
+          remainingMap.set(bUrl, eb);
+        }
+      }
+      const remainingBindings = [...remainingMap.entries()].map(([bUrl, b]) => {
+        const meta = sitesByUrl.get(bUrl) ?? { url: bUrl, alias: null };
+        return {
+          siteUrl: bUrl,
+          siteAlias: meta.alias ?? null,
+          siteName: siteDisplayName(bUrl, meta.alias),
+          postId: String(b.postId),
+          slug: b.slug ?? "",
+          status: b.status ?? "draft",
+          publishedAt: b.publishedAt ?? null,
+          updatedAt: b.updatedAt ?? new Date().toISOString(),
+          publicPath: b.publicPath ?? "",
+          hasDraft: false,
+          draftUpdatedAt: null,
+          syncState: "synced",
+        };
+      });
+      const primaryRemaining = pickPrimaryBinding(remainingBindings);
+      const nextStatus = primaryRemaining?.status ?? "draft";
+      const nextPublishedAt = primaryRemaining?.publishedAt ?? null;
+
+      let nextLocalPath = validatedLocalPath;
+      if (isInsideUnboundSiteDir && validatedLocalPath) {
+        try {
+          const local = await readLocalPostFile(validatedLocalPath);
+          const destPath = buildSafePullPath(
+            localWorkspaceDir,
+            {
+              slug: local.slug,
+              title: local.title || "draft",
+            },
+            await listUsedFilenames(localWorkspaceDir),
+          );
+          await copyReferencedLocalAssets(
+            local.body ?? "",
+            path.dirname(validatedLocalPath),
+            localWorkspaceDir,
+          );
+          await writeLocalPostFile(destPath, {
+            title: local.title ?? "",
+            summary: local.summary ?? "",
+            body: local.body ?? "",
+            status: nextStatus,
+            tags: local.tags ?? [],
+            publishedAt: nextPublishedAt,
+            bibliography: local.bibliography ?? "",
+            citationStyle: normalizeCitationStyle(local.citationStyle),
+            updatedAt: new Date().toISOString(),
+          });
+          await startWorkspaceWatcherForDir(localWorkspaceDir);
+          await removeLocalPostFile(validatedLocalPath).catch(() => {});
+          nextLocalPath = destPath;
+        } catch {
+          // Preserve path reference if reading/moving local file failed
+        }
+      } else if (validatedLocalPath) {
+        try {
+          const local = await readLocalPostFile(validatedLocalPath);
+          const idMatchesUnbound = Boolean(
+            targetPostId && local.id && String(local.id) === String(targetPostId),
+          );
+          if (idMatchesUnbound || remainingBindings.length === 0) {
+            await writeLocalPostFile(validatedLocalPath, {
+              title: local.title ?? "",
+              summary: local.summary ?? "",
+              body: local.body ?? "",
+              status: nextStatus,
+              tags: local.tags ?? [],
+              publishedAt: nextPublishedAt,
+              bibliography: local.bibliography ?? "",
+              citationStyle: normalizeCitationStyle(local.citationStyle),
+              updatedAt: new Date().toISOString(),
+            });
+          }
+        } catch {
+          // File may not exist on disk yet
+        }
+      }
+
+      const committed = await mutatePostLinks((linksStore, markDirty) => {
+        let rec =
+          findPostLinkByDocId(linksStore, initialRecord?.docId ?? input?.docId) ??
+          findPostLinkByLocalPath(linksStore, validatedLocalPath) ??
+          (nextLocalPath
+            ? findPostLinkByLocalPath(linksStore, nextLocalPath)
+            : null);
+        if (!rec && remainingBindings.length > 0) {
+          rec = findOrCreatePostLinkRecord(linksStore, {
+            localFilePath: nextLocalPath,
+            existingBindings: existingBindingsInput,
+          });
+        }
+        if (!rec) {
+          return { docId: null, targetSites: [] };
+        }
+        seedExistingBindingsIntoRecord(linksStore, rec, existingBindingsInput);
+        if (nextLocalPath) {
+          rec.localFilePath = path.resolve(nextLocalPath);
+        }
+        removePostLinkBinding(linksStore, {
+          docId: rec.docId,
+          siteUrl,
+          removeFromTargets: true,
+        });
+        rec.targetSites = [
+          ...new Set([
+            ...(rec.targetSites ?? []).filter((u) => u !== siteUrl),
+            ...Object.keys(rec.bindings ?? {}),
+          ]),
+        ];
+        if (
+          Object.keys(rec.bindings ?? {}).length === 0 &&
+          rec.targetSites.length === 0
+        ) {
+          deletePostLinkRecord(linksStore, { docId: rec.docId });
+          markDirty();
+          return { docId: null, targetSites: [] };
+        }
+        rec.updatedAt = new Date().toISOString();
+        markDirty();
+        return { docId: rec.docId, targetSites: [...rec.targetSites] };
+      }, linksPath);
+
+      return {
+        ok: true,
+        docId: committed.docId,
+        localFilePath: nextLocalPath,
+        previousLocalFilePath: validatedLocalPath,
+        targetSites: committed.targetSites,
+        siteBindings: remainingBindings,
+        status: nextStatus,
+        publishedAt: nextPublishedAt,
+      };
+    });
+  });
+
+  ipcMain.handle("posts:saveDraftMulti", async (_event, input) => {
+    return runWithDraftSyncLock(async () => {
+      const localWorkspaceDir = await getLocalWorkspaceDir();
+      await mkdir(localWorkspaceDir, { recursive: true });
+      const validatedLocalPath = input?.localFilePath
+        ? await assertPathInWorkspaceRoot(input.localFilePath)
+        : null;
+      const targetLocalPath =
+        validatedLocalPath ||
+        buildSafePullPath(
+          localWorkspaceDir,
+          { title: String(input?.title ?? "draft") || "draft" },
+          await listUsedFilenames(localWorkspaceDir),
+        );
+      const editGeneration = localEditGeneration(targetLocalPath);
+      const baseDir = path.dirname(targetLocalPath);
+      const rawBody = String(input?.body ?? "");
+
+      const bindingsInput = Array.isArray(input?.bindings) ? input.bindings : [];
+      const existingBindingsInput = Array.isArray(input?.existingBindings)
+        ? input.existingBindings
+        : [];
+      const inputTargets = Array.isArray(input?.targetSites)
+        ? input.targetSites
+        : [];
+
+      const linksPath = defaultPostLinksPath(process.env);
+      const linksSnapshot = await runWithPostLinksLock(() =>
+        readPostLinks(linksPath),
+      );
+      let initialRecord =
+        findPostLinkByDocId(linksSnapshot, input?.docId) ??
+        findPostLinkByLocalPath(linksSnapshot, targetLocalPath);
+      if (!initialRecord) {
+        for (const b of [...bindingsInput, ...existingBindingsInput]) {
+          initialRecord = findPostLinkBySitePost(
+            linksSnapshot,
+            b?.siteUrl,
+            b?.postId,
+          );
+          if (initialRecord) break;
+        }
+      }
+
+      /** @type {Map<string, { siteUrl: string, postId: string, status: string }>} */
+      const bindingWorkMap = new Map();
+      for (const [sUrl, b] of Object.entries(initialRecord?.bindings ?? {})) {
+        if (b?.postId) {
+          bindingWorkMap.set(sUrl, {
+            siteUrl: sUrl,
+            postId: String(b.postId),
+            status: b.status ?? "draft",
+          });
+        }
+      }
+      for (const eb of existingBindingsInput) {
+        const sUrl = normalizeBaseUrlSafe(eb?.siteUrl);
+        if (sUrl && eb?.postId && !bindingWorkMap.has(sUrl)) {
+          bindingWorkMap.set(sUrl, {
+            siteUrl: sUrl,
+            postId: String(eb.postId),
+            status: eb.status ?? "draft",
+          });
+        }
+      }
+      for (const b of bindingsInput) {
+        const sUrl = normalizeBaseUrlSafe(b?.siteUrl);
+        if (sUrl && b?.postId) {
+          bindingWorkMap.set(sUrl, {
+            siteUrl: sUrl,
+            postId: String(b.postId),
+            status: b.status ?? bindingWorkMap.get(sUrl)?.status ?? "draft",
+          });
+        }
+      }
+
+      const targetSiteSet = new Set();
+      for (const rawUrl of [
+        ...(initialRecord?.targetSites ?? []),
+        ...inputTargets,
+        ...bindingWorkMap.keys(),
+      ]) {
+        const norm = normalizeBaseUrlSafe(rawUrl);
+        if (norm) targetSiteSet.add(norm);
+      }
+
+      if (bindingWorkMap.size === 0 && targetSiteSet.size === 0) {
+        return {
+          ok: true,
+          docId: initialRecord?.docId ?? null,
+          localFilePath: targetLocalPath,
+          targetSites: [],
+          siteBindings: [],
+          results: [],
+          uploadedImageCount: 0,
+        };
+      }
+
+      /** @type {Array<{ mode: "update", siteUrl: string, postId: string, status: string } | { mode: "create-draft", siteUrl: string }>} */
+      const workItems = [
+        ...[...bindingWorkMap.values()].map((b) => ({
+          mode: /** @type {const} */ ("update"),
+          ...b,
+        })),
+        ...[...targetSiteSet]
+          .filter((url) => !bindingWorkMap.has(url))
+          .map((siteUrl) => ({
+            mode: /** @type {const} */ ("create-draft"),
+            siteUrl,
+          })),
+      ];
+
+      const sites = await listAllStudioSites();
+      const sitesByUrl = new Map(sites.map((s) => [s.url, s]));
+      const ownerSiteUrl = await findOwnerSiteForLocalPath(targetLocalPath, sites);
+      const originSiteUrl =
+        normalizeBaseUrlSafe(input?.originSiteUrl) ||
+        [...bindingWorkMap.keys()][0] ||
+        null;
+      const sharedSlug = resolveTargetSharedSlug({
+        record: initialRecord,
+        extraSlugs: [
+          ...bindingsInput.map((b) => b?.slug),
+          ...existingBindingsInput.map((b) => b?.slug),
+          input?.slug,
+        ],
+        forLivePublish: false,
+        title: input?.title,
+      });
+
+      const results = await Promise.all(
+        workItems.map(async (item) => {
+          const siteUrl = item.siteUrl;
+          const siteMeta = sitesByUrl.get(siteUrl) ?? {
+            url: siteUrl,
+            alias: null,
+          };
+          const { conn, client, workspaceDir } = await getSiteClientContext(
+            siteUrl,
+          );
+          if (!isAuthConnection(conn)) {
+            return {
+              siteUrl,
+              ok: false,
+              authInvalid: true,
+              error: "站点未登录或凭证已失效",
+            };
+          }
+          try {
+            const prepared = await prepareBodyForSite({
+              body: rawBody,
+              baseDir,
+              workspaceDir,
+              siteUrl,
+              client,
+              originSiteUrl,
+              linkRecord: initialRecord,
+              linksStore: null,
+            });
+            let saved;
+            if (item.mode === "create-draft") {
+              const payload = buildCreatePayload({
+                title: String(input?.title ?? ""),
+                summary: String(input?.summary ?? ""),
+                body: prepared.body,
+                status: "draft",
+                tags: Array.isArray(input?.tags) ? input.tags : [],
+                ...(sharedSlug ? { slug: sharedSlug } : {}),
+                publishedAt: null,
+                bibliography:
+                  typeof input?.bibliography === "string"
+                    ? input.bibliography
+                    : "",
+                citationStyle: normalizeCitationStyle(input?.citationStyle),
+              });
+              saved = await client.createPost(payload);
+            } else if (isLivePostStatus(item.status)) {
+              const packedDraftBody = embedCitationFrontmatter(prepared.body, {
+                bibliography:
+                  typeof input?.bibliography === "string"
+                    ? input.bibliography
+                    : "",
+                citationStyle: normalizeCitationStyle(input?.citationStyle),
+              });
+              saved = await saveOrDropStagedDraft(client, item.postId, {
+                title: String(input?.title ?? ""),
+                body: packedDraftBody,
+                tags: Array.isArray(input?.tags) ? input.tags : [],
+                ...(input?.hasPublishedAt
+                  ? { publishedAt: input.publishedAt ?? null }
+                  : {}),
+              });
+            } else {
+              const existing = await client.getPost(item.postId);
+              const payload = buildUpdatePayload(existing, {
+                title: String(input?.title ?? ""),
+                body: prepared.body,
+                status: "draft",
+                tags: Array.isArray(input?.tags) ? input.tags : [],
+                ...(sharedSlug &&
+                normalizeSharedSlug(existing.slug) !== sharedSlug
+                  ? { slug: sharedSlug }
+                  : {}),
+                hasPublishedAt: Boolean(input?.hasPublishedAt),
+                publishedAt: input?.publishedAt ?? null,
+                bibliography: input?.bibliography ?? null,
+                citationStyle: input?.citationStyle ?? "apa",
+              });
+              saved = await client.updatePost(item.postId, payload);
+            }
+            const enriched = enrichPost(saved);
+            const working = effectiveWorkingPost(enriched);
+            const binding = buildSiteBindingFromRemote(
+              siteMeta,
+              enriched,
+              "synced",
+              false,
+            );
+            return {
+              siteUrl,
+              ok: true,
+              enriched,
+              working,
+              binding,
+              bindingEntry: {
+                postId: binding.postId,
+                slug: binding.slug,
+                status: binding.status,
+                publishedAt: binding.publishedAt,
+                publicPath: binding.publicPath,
+                updatedAt: working.updatedAt || binding.updatedAt,
+                lastSyncedAt: new Date().toISOString(),
+              },
+              uploadedImageCount: prepared.rewrittenCount,
+              uploadedAssets: prepared.uploadedAssetEntries,
+            };
+          } catch (error) {
+            if (isAuthFailure(error)) {
+              await invalidateExpiredAuthForSite(siteUrl);
+              return {
+                siteUrl,
+                ok: false,
+                authInvalid: true,
+                error: "站点登录已失效",
+              };
+            }
+            return {
+              siteUrl,
+              ok: false,
+              error: formatSiteConnectionError(error),
+            };
+          }
+        }),
+      );
+
+      const succeeded = results.filter((r) => r.ok);
+      const shouldTrackRecord = Boolean(
+        initialRecord ||
+          targetSiteSet.size > 1 ||
+          (targetSiteSet.size > 0 &&
+            isPathInsideDir(localWorkspaceDir, targetLocalPath)),
+      );
+
+      let committedRecord = null;
+      if (shouldTrackRecord) {
+        committedRecord = await mutatePostLinks((linksStore, markDirty) => {
+          const rec = findOrCreatePostLinkRecord(linksStore, {
+            docId: initialRecord?.docId ?? input?.docId,
+            localFilePath: targetLocalPath,
+            existingBindings: [...bindingsInput, ...existingBindingsInput],
+          });
+          rec.localFilePath = path.resolve(targetLocalPath);
+          seedExistingBindingsIntoRecord(linksStore, rec, [
+            ...bindingsInput,
+            ...existingBindingsInput,
+          ]);
+          for (const r of succeeded) {
+            upsertPostLinkBinding(linksStore, {
+              docId: rec.docId,
+              localFilePath: targetLocalPath,
+              siteUrl: r.siteUrl,
+              binding: r.bindingEntry,
+              addToTargets: true,
+            });
+            for (const asset of r.uploadedAssets ?? []) {
+              recordPostLinkUploadedAsset(linksStore, {
+                docId: rec.docId,
+                siteUrl: r.siteUrl,
+                rawKey: asset.rawKey,
+                remoteUrl: asset.remoteUrl,
+              });
+            }
+          }
+          rec.targetSites = [
+            ...new Set([
+              ...(rec.targetSites ?? []),
+              ...targetSiteSet,
+              ...Object.keys(rec.bindings ?? {}),
+            ]),
+          ];
+          rec.updatedAt = new Date().toISOString();
+          markDirty();
+          return structuredClone(rec);
+        }, linksPath);
+      }
+
+      const isSingleSite =
+        workItems.length === 1 &&
+        succeeded.length === 1 &&
+        (!committedRecord ||
+          Object.keys(committedRecord.bindings ?? {}).length <= 1);
+      const totalUploaded = succeeded.reduce(
+        (sum, r) => sum + (r.uploadedImageCount ?? 0),
+        0,
+      );
+      let localWriteSkipped = false;
+      if (succeeded.length > 0) {
+        const primary = succeeded[0];
+        const ownerHit = ownerSiteUrl
+          ? succeeded.find((r) => r.siteUrl === ownerSiteUrl)
+          : null;
+        const ownerBinding = ownerSiteUrl
+          ? bindingWorkMap.get(ownerSiteUrl)
+          : null;
+        const ownerPostId = ownerHit?.enriched.id ?? ownerBinding?.postId;
+        const ownerPostSlug = ownerHit?.enriched.slug ?? undefined;
+
+        const postToWrite =
+          isSingleSite && (!ownerSiteUrl || ownerHit)
+            ? primary.working
+            : {
+                ...(ownerSiteUrl && ownerPostId
+                  ? {
+                      id: ownerPostId,
+                      ...(ownerPostSlug ? { slug: ownerPostSlug } : {}),
+                    }
+                  : {}),
+                title: String(input?.title ?? ""),
+                summary: primary.working.summary ?? "",
+                body: rawBody,
+                status: primary.enriched.status,
+                tags: Array.isArray(input?.tags) ? input.tags : [],
+                publishedAt: primary.enriched.publishedAt ?? null,
+                bibliography:
+                  typeof input?.bibliography === "string"
+                    ? input.bibliography
+                    : "",
+                citationStyle: normalizeCitationStyle(input?.citationStyle),
+                updatedAt: primary.working.updatedAt,
+              };
+        localWriteSkipped = !(await writeLocalPostFileIfUnchanged(
+          targetLocalPath,
+          postToWrite,
+          editGeneration,
+        ));
+        if (
+          isSingleSite &&
+          totalUploaded > 0 &&
+          activeDraft &&
+          ((activeDraft.id && activeDraft.id === primary.enriched.id) ||
+            (activeDraft.localFilePath &&
+              activeDraft.localFilePath === targetLocalPath)) &&
+          activeDraft.body === rawBody
+        ) {
+          activeDraft = { ...activeDraft, body: primary.working.body };
+        }
+        if (isSingleSite) {
+          await flushPendingAssetCleanup(path.dirname(targetLocalPath));
+        }
+      }
+
+      const siteBindings = committedRecord
+        ? Object.entries(committedRecord.bindings ?? {}).map(([sUrl, b]) => {
+            const hit = succeeded.find((r) => r.siteUrl === sUrl);
+            if (hit?.binding) return hit.binding;
+            const fail = results.find((r) => !r.ok && r.siteUrl === sUrl);
+            const siteMeta = sitesByUrl.get(sUrl) ?? { url: sUrl, alias: null };
+            return {
+              siteUrl: sUrl,
+              siteAlias: siteMeta.alias ?? null,
+              siteName: siteDisplayName(sUrl, siteMeta.alias),
+              postId: b.postId,
+              slug: b.slug ?? "",
+              status: b.status ?? "draft",
+              publishedAt: b.publishedAt ?? null,
+              updatedAt: b.updatedAt ?? new Date().toISOString(),
+              publicPath: b.publicPath ?? "",
+              hasDraft: Boolean(
+                isLivePostStatus(b.status ?? "draft") && fail,
+              ),
+              draftUpdatedAt: null,
+              syncState: fail ? "modified" : "synced",
+              ...(fail ? { offline: true } : {}),
+            };
+          })
+        : succeeded.filter((r) => r.binding).map((r) => r.binding);
+      const effectiveTargets = committedRecord
+        ? committedRecord.targetSites
+        : [...targetSiteSet];
+      const primaryOk = succeeded[0] ?? null;
+
+      return {
+        ok: succeeded.length === results.length,
+        docId: committedRecord?.docId ?? null,
+        localFilePath: targetLocalPath,
+        targetSites: effectiveTargets,
+        siteBindings,
+        results: results.map((r) => ({
+          siteUrl: r.siteUrl,
+          ok: r.ok,
+          error: r.error,
+          authInvalid: r.authInvalid,
+          binding: r.binding,
+          uploadedImageCount: r.uploadedImageCount,
+          ...(isSingleSite && r.working
+            ? { rewrittenBody: r.working.body }
+            : {}),
+        })),
+        uploadedImageCount: totalUploaded,
+        localWriteSkipped,
+        ...(primaryOk
+          ? {
+              post: {
+                ...primaryOk.enriched,
+                docId: committedRecord?.docId ?? null,
+                siteUrl: primaryOk.siteUrl,
+                targetSites: effectiveTargets,
+                siteBindings,
+                title: isSingleSite
+                  ? primaryOk.working.title
+                  : String(input?.title ?? ""),
+                body: isSingleSite ? primaryOk.working.body : rawBody,
+                tags: isSingleSite
+                  ? primaryOk.working.tags
+                  : Array.isArray(input?.tags)
+                    ? input.tags
+                    : [],
+                bibliography: isSingleSite
+                  ? (primaryOk.working.bibliography ?? "")
+                  : typeof input?.bibliography === "string"
+                    ? input.bibliography
+                    : "",
+                citationStyle: normalizeCitationStyle(
+                  isSingleSite
+                    ? primaryOk.working.citationStyle
+                    : input?.citationStyle,
+                ),
+                publishedAt: primaryOk.enriched.publishedAt,
+                draft: primaryOk.enriched.draft ?? null,
+                hasDraft: siteBindings.some((b) => b.hasDraft),
+                draftUpdatedAt: primaryOk.enriched.draft?.updatedAt ?? null,
+                localFilePath: targetLocalPath,
+                localFilename: path.basename(targetLocalPath),
+                syncState:
+                  succeeded.length === results.length ? "synced" : "modified",
+                key: committedRecord
+                  ? `doc:${committedRecord.docId}`
+                  : `site:${primaryOk.siteUrl}::${primaryOk.enriched.id ?? primaryOk.enriched.slug}`,
+              },
+            }
+          : {}),
+      };
+    });
+  });
+
+  ipcMain.handle("posts:discardDraftMulti", async (_event, input) => {
+    return runWithDraftSyncLock(async () => {
+      const validatedLocalPath = input?.localFilePath
+        ? await assertPathInWorkspaceRoot(input.localFilePath)
+        : null;
+      const bindingsInput = Array.isArray(input?.bindings) ? input.bindings : [];
+      if (bindingsInput.length === 0) {
+        throw new Error("没有可放弃草稿的远程文章绑定");
+      }
+
+      const sites = await listAllStudioSites();
+      const sitesByUrl = new Map(sites.map((s) => [s.url, s]));
+      const linksPath = defaultPostLinksPath(process.env);
+      const linksSnapshot = await runWithPostLinksLock(() =>
+        readPostLinks(linksPath),
+      );
+      const initialRecord =
+        findPostLinkByDocId(linksSnapshot, input?.docId) ??
+        findPostLinkByLocalPath(linksSnapshot, validatedLocalPath);
+
+      const errors = [];
+      const discarded = [];
+      for (const b of bindingsInput) {
+        const siteUrl = normalizeBaseUrl(String(b.siteUrl));
+        const postId = String(b.postId);
+        const siteMeta = sitesByUrl.get(siteUrl) ?? { url: siteUrl, alias: null };
+        const { conn, client } = await getSiteClientContext(siteUrl);
+        if (!isAuthConnection(conn)) {
+          errors.push({ siteUrl, error: "站点未登录或凭证已失效" });
+          continue;
+        }
+        try {
+          const saved = await client.discardPostDraft(postId);
+          const enriched = enrichPost(saved);
+          const binding = buildSiteBindingFromRemote(
+            siteMeta,
+            enriched,
+            "synced",
+            false,
+          );
+          discarded.push({ siteUrl, enriched, binding });
+        } catch (error) {
+          if (isAuthFailure(error)) {
+            await invalidateExpiredAuthForSite(siteUrl);
+          }
+          errors.push({
+            siteUrl,
+            error: formatSiteConnectionError(error),
+          });
+        }
+      }
+
+      let committedRecord = initialRecord;
+      if (initialRecord && discarded.length > 0) {
+        committedRecord = await mutatePostLinks((linksStore, markDirty) => {
+          const rec = findPostLinkByDocId(linksStore, initialRecord.docId);
+          if (!rec) return null;
+          for (const d of discarded) {
+            upsertPostLinkBinding(linksStore, {
+              docId: rec.docId,
+              localFilePath: validatedLocalPath,
+              siteUrl: d.siteUrl,
+              binding: {
+                postId: d.binding.postId,
+                slug: d.binding.slug,
+                status: d.binding.status,
+                publishedAt: d.binding.publishedAt,
+                publicPath: d.binding.publicPath,
+                updatedAt: d.binding.updatedAt,
+                lastSyncedAt: new Date().toISOString(),
+              },
+            });
+          }
+          markDirty();
+          return structuredClone(rec);
+        }, linksPath);
+      }
+
+      if (discarded.length === 0) {
+        return { ok: false, errors };
+      }
+
+      const discardedBySite = new Map(discarded.map((d) => [d.siteUrl, d]));
+      const siteBindings = committedRecord
+        ? Object.entries(committedRecord.bindings ?? {}).map(([sUrl, b]) => {
+            const disc = discardedBySite.get(sUrl);
+            if (disc) return disc.binding;
+            const meta = sitesByUrl.get(sUrl) ?? { url: sUrl, alias: null };
+            return {
+              siteUrl: sUrl,
+              siteAlias: meta.alias ?? null,
+              siteName: siteDisplayName(sUrl, meta.alias),
+              postId: String(b.postId),
+              slug: b.slug ?? "",
+              status: b.status ?? "draft",
+              publishedAt: b.publishedAt ?? null,
+              updatedAt: b.updatedAt ?? new Date().toISOString(),
+              publicPath: b.publicPath ?? "",
+              hasDraft: false,
+              draftUpdatedAt: null,
+              syncState: "synced",
+            };
+          })
+        : discarded.map((d) => d.binding);
+
+      const primary = discarded[0];
+      const targetLocalPath = validatedLocalPath || primary.enriched.slug;
+      const ownerSiteUrl = validatedLocalPath
+        ? await findOwnerSiteForLocalPath(validatedLocalPath, sites)
+        : null;
+      const isSingleSite =
+        !committedRecord ||
+        Object.keys(committedRecord.bindings ?? {}).length <= 1;
+      if (validatedLocalPath) {
+        if (isSingleSite && (!ownerSiteUrl || ownerSiteUrl === primary.siteUrl)) {
+          await writeLocalPostFile(validatedLocalPath, primary.enriched);
+        } else {
+          const ownerBinding = ownerSiteUrl
+            ? committedRecord?.bindings?.[ownerSiteUrl]
+            : null;
+          await writeLocalPostFile(validatedLocalPath, {
+            ...(ownerSiteUrl && ownerBinding
+              ? {
+                  id: ownerBinding.postId,
+                  ...(ownerBinding.slug ? { slug: ownerBinding.slug } : {}),
+                }
+              : {}),
+            title: primary.enriched.title ?? "",
+            summary: primary.enriched.summary ?? "",
+            body: primary.enriched.body ?? "",
+            status: primary.enriched.status ?? "draft",
+            tags: primary.enriched.tags ?? [],
+            publishedAt: primary.enriched.publishedAt ?? null,
+            bibliography: primary.enriched.bibliography ?? "",
+            citationStyle: normalizeCitationStyle(
+              primary.enriched.citationStyle,
+            ),
+            updatedAt: primary.enriched.updatedAt,
+          });
+        }
+      }
+      return {
+        ok: errors.length === 0,
+        localFilePath: validatedLocalPath,
+        ...(errors.length > 0 ? { errors } : {}),
+        post: {
+          ...primary.enriched,
+          docId: committedRecord?.docId ?? null,
+          siteUrl: primary.siteUrl,
+          targetSites: committedRecord
+            ? committedRecord.targetSites
+            : siteBindings.map((b) => b.siteUrl),
+          siteBindings,
+          draft: null,
+          hasDraft: siteBindings.some((b) => b.hasDraft),
+          draftUpdatedAt: null,
+          key: committedRecord
+            ? `doc:${committedRecord.docId}`
+            : `site:${primary.siteUrl}::${primary.enriched.id ?? primary.enriched.slug}`,
+          localFilePath: validatedLocalPath,
+          localFilename: validatedLocalPath
+            ? path.basename(validatedLocalPath)
+            : `${targetLocalPath}.md`,
+          syncState: errors.length === 0 ? "synced" : "modified",
+        },
+      };
+    });
+  });
+
+  ipcMain.handle("posts:archiveMulti", async (_event, input) => {
+    const safeLocalPath = input?.localFilePath
+      ? await assertPathInWorkspaceRoot(input.localFilePath)
+      : null;
+    const bindingsInput = Array.isArray(input?.bindings) ? input.bindings : [];
+    const errors = [];
+
+    for (const b of bindingsInput) {
+      const siteUrl = normalizeBaseUrl(String(b.siteUrl));
+      const postId = String(b.postId);
+      try {
+        await runAuthedForSite(siteUrl, ({ client }) =>
+          client.archivePost(postId),
+        );
+        recordArchivedPostKey(siteUrl, postId);
+      } catch (error) {
+        errors.push({
+          siteUrl,
+          error: formatSiteConnectionError(error),
+        });
+      }
+    }
+
+    if (errors.length === 0) {
+      if (safeLocalPath) {
+        await removeLocalPostFile(safeLocalPath).catch(() => {});
+      }
+      const linksPath = defaultPostLinksPath(process.env);
+      await mutatePostLinks((linksStore, markDirty) => {
+        if (
+          deletePostLinkRecord(linksStore, {
+            docId: input?.docId,
+            localFilePath: safeLocalPath,
+          })
+        ) {
+          markDirty();
+        }
+      }, linksPath);
+    }
+
+    return {
+      ok: errors.length === 0,
+      ...(errors.length > 0 ? { errors } : {}),
+    };
+  });
+
   ipcMain.handle("posts:saveDraft", async (_event, input) => {
     const editGeneration = localEditGeneration(input?.localFilePath);
+    const targetSiteUrl = input?.siteUrl ? String(input.siteUrl) : undefined;
     return runWithDraftSyncLock(() =>
-      runAuthed(async ({ client, workspaceDir }) => {
+      runAuthedForSite(targetSiteUrl, async ({ conn, client, workspaceDir }) => {
         await mkdir(workspaceDir, { recursive: true });
         const validatedLocalPath = input?.localFilePath
-          ? assertPathInDir(workspaceDir, input.localFilePath)
+          ? await assertPathInWorkspaceRoot(input.localFilePath)
           : null;
         const baseDir = validatedLocalPath
           ? path.dirname(validatedLocalPath)
@@ -1827,6 +5855,7 @@ function registerIpcHandlers() {
           baseDir,
           client,
           workspaceDir,
+          conn.baseUrl,
         );
         const packedDraftBody = embedCitationFrontmatter(body, {
           bibliography:
@@ -1870,9 +5899,18 @@ function registerIpcHandlers() {
           activeDraft = { ...activeDraft, body: working.body };
         }
         await flushPendingAssetCleanup(workspaceDir);
+        const binding = buildSiteBindingFromRemote(
+          { url: conn.baseUrl, alias: conn.siteAlias ?? null },
+          enriched,
+          "synced",
+          false,
+        );
         return {
           post: {
             ...enriched,
+            siteUrl: conn.baseUrl,
+            targetSites: [conn.baseUrl],
+            siteBindings: [binding],
             title: working.title,
             body: working.body,
             tags: working.tags,
@@ -1894,15 +5932,16 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("posts:discardDraft", async (_event, input) => {
+    const targetSiteUrl = input?.siteUrl ? String(input.siteUrl) : undefined;
     return runWithDraftSyncLock(() =>
-      runAuthed(async ({ client, workspaceDir }) => {
+      runAuthedForSite(targetSiteUrl, async ({ conn, client, workspaceDir }) => {
         await mkdir(workspaceDir, { recursive: true });
         const postId = String(input?.id ?? "");
         if (!postId) {
           throw new Error("post id is required to discard staged draft");
         }
         const validatedLocalPath = input?.localFilePath
-          ? assertPathInDir(workspaceDir, input.localFilePath)
+          ? await assertPathInWorkspaceRoot(input.localFilePath)
           : null;
         const saved = await client.discardPostDraft(postId);
         const enriched = enrichPost(saved);
@@ -1914,9 +5953,18 @@ function registerIpcHandlers() {
             await listUsedFilenames(workspaceDir),
           );
         await writeLocalPostFile(targetLocalPath, enriched);
+        const binding = buildSiteBindingFromRemote(
+          { url: conn.baseUrl, alias: conn.siteAlias ?? null },
+          enriched,
+          "synced",
+          false,
+        );
         return {
           post: {
             ...enriched,
+            siteUrl: conn.baseUrl,
+            targetSites: [conn.baseUrl],
+            siteBindings: [binding],
             draft: null,
             hasDraft: false,
             draftUpdatedAt: null,
@@ -1929,11 +5977,12 @@ function registerIpcHandlers() {
 
   ipcMain.handle("posts:saveRemote", async (_event, input) => {
     const editGeneration = localEditGeneration(input?.localFilePath);
+    const targetSiteUrl = input?.siteUrl ? String(input.siteUrl) : undefined;
     return runWithDraftSyncLock(() =>
-      runAuthed(async ({ client, workspaceDir }) => {
+      runAuthedForSite(targetSiteUrl, async ({ conn, client, workspaceDir }) => {
         await mkdir(workspaceDir, { recursive: true });
         const validatedLocalPath = input?.localFilePath
-          ? assertPathInDir(workspaceDir, input.localFilePath)
+          ? await assertPathInWorkspaceRoot(input.localFilePath)
           : null;
         const baseDir = validatedLocalPath
           ? path.dirname(validatedLocalPath)
@@ -1945,6 +5994,7 @@ function registerIpcHandlers() {
           baseDir,
           client,
           workspaceDir,
+          conn.baseUrl,
         );
 
         let postId = input?.id ? String(input.id) : "";
@@ -2024,8 +6074,19 @@ function registerIpcHandlers() {
           activeDraft = { ...activeDraft, body: enriched.body };
         }
         await flushPendingAssetCleanup(workspaceDir);
+        const binding = buildSiteBindingFromRemote(
+          { url: conn.baseUrl, alias: conn.siteAlias ?? null },
+          enriched,
+          "synced",
+          false,
+        );
         return {
-          post: enriched,
+          post: {
+            ...enriched,
+            siteUrl: conn.baseUrl,
+            targetSites: [conn.baseUrl],
+            siteBindings: [binding],
+          },
           localFilePath: targetLocalPath,
           uploadedImageCount: rewrittenCount,
           localWriteSkipped,
@@ -2036,15 +6097,20 @@ function registerIpcHandlers() {
 
   ipcMain.handle("posts:archive", async (_event, input) => {
     const postId = typeof input === "string" ? input : String(input?.id ?? "");
+    const targetSiteUrl =
+      input && typeof input === "object" && input.siteUrl
+        ? String(input.siteUrl)
+        : undefined;
     const localFilePath =
       input && typeof input === "object" && input.localFilePath
         ? String(input.localFilePath)
         : null;
-    return runAuthed(async ({ client, workspaceDir }) => {
+    return runAuthedForSite(targetSiteUrl, async ({ conn, client }) => {
       const result = await client.archivePost(postId);
+      recordArchivedPostKey(conn.baseUrl, postId);
       if (localFilePath) {
         try {
-          const safePath = assertPathInDir(workspaceDir, localFilePath);
+          const safePath = await assertPathInWorkspaceRoot(localFilePath);
           await removeLocalPostFile(safePath);
         } catch {
           // Local mirror may already be absent
@@ -2054,38 +6120,74 @@ function registerIpcHandlers() {
     });
   });
 
-  ipcMain.handle("posts:translate", async (_event, id) => {
-    return runAuthed(async ({ client }) =>
-      enrichPost(await client.translatePost(String(id))),
-    );
+  ipcMain.handle("posts:translate", async (_event, input) => {
+    const id = typeof input === "string" ? input : String(input?.id ?? "");
+    const siteUrl =
+      input && typeof input === "object" && input.siteUrl
+        ? String(input.siteUrl)
+        : undefined;
+    return runAuthedForSite(siteUrl, async ({ conn, client }) => {
+      const enriched = enrichPost(await client.translatePost(id));
+      return {
+        ...enriched,
+        siteUrl: conn.baseUrl,
+        targetSites: [conn.baseUrl],
+        siteBindings: [
+          buildSiteBindingFromRemote(
+            { url: conn.baseUrl, alias: conn.siteAlias ?? null },
+            enriched,
+            "synced",
+            false,
+          ),
+        ],
+      };
+    });
   });
 
-  ipcMain.handle("posts:summarize", async (_event, id) => {
-    return runAuthed(async ({ client }) =>
-      enrichPost(await client.summarizePost(String(id))),
-    );
+  ipcMain.handle("posts:summarize", async (_event, input) => {
+    const id = typeof input === "string" ? input : String(input?.id ?? "");
+    const siteUrl =
+      input && typeof input === "object" && input.siteUrl
+        ? String(input.siteUrl)
+        : undefined;
+    return runAuthedForSite(siteUrl, async ({ conn, client }) => {
+      const enriched = enrichPost(await client.summarizePost(id));
+      return {
+        ...enriched,
+        siteUrl: conn.baseUrl,
+        targetSites: [conn.baseUrl],
+        siteBindings: [
+          buildSiteBindingFromRemote(
+            { url: conn.baseUrl, alias: conn.siteAlias ?? null },
+            enriched,
+            "synced",
+            false,
+          ),
+        ],
+      };
+    });
   });
 
   ipcMain.handle("posts:readLocal", async (_event, filePath) => {
-    const { workspaceDir } = await requireStudioAccount();
-    const safePath = assertPathInDir(workspaceDir, filePath);
+    const safePath = await assertPathInWorkspaceRoot(filePath);
     const extracted = await readLocalPostFile(safePath);
     return { filePath: safePath, ...extracted };
   });
 
   ipcMain.handle("posts:saveLocal", async (_event, input) => {
-    const { workspaceDir } = await requireStudioAccount();
+    const localWorkspaceDir = await getLocalWorkspaceDir();
+    await mkdir(localWorkspaceDir, { recursive: true });
     const post = input?.post ?? {};
     const targetPath = input?.filePath
-      ? assertPathInDir(workspaceDir, input.filePath)
+      ? await assertPathInWorkspaceRoot(input.filePath)
       : buildSafePullPath(
-          workspaceDir,
+          localWorkspaceDir,
           {
             id: post.id,
             slug: post.slug,
             title: post.title || "draft",
           },
-          await listUsedFilenames(workspaceDir),
+          await listUsedFilenames(localWorkspaceDir),
         );
     let nextPost = post;
     if (!post.id && input?.filePath) {
@@ -2093,7 +6195,9 @@ function registerIpcHandlers() {
       // the editor still thought the post was local-only: losing it would make
       // the next sync create a duplicate post.
       try {
-        const onDisk = extractPostFromMarkdown(await readFile(targetPath, "utf8"));
+        const onDisk = extractPostFromMarkdown(
+          await readFile(targetPath, "utf8"),
+        );
         if (onDisk.id) {
           nextPost = { ...post, id: onDisk.id, slug: post.slug || onDisk.slug };
         }
@@ -2103,69 +6207,300 @@ function registerIpcHandlers() {
     }
     bumpLocalEditGeneration(targetPath);
     await writeLocalPostFile(targetPath, nextPost);
-    return { filePath: targetPath, id: nextPost.id ?? null };
+    await startWorkspaceWatcherForDir(path.dirname(targetPath));
+
+    let docId = input?.docId ? String(input.docId) : null;
+    const targetSites = Array.isArray(input?.targetSites)
+      ? input.targetSites
+      : null;
+    const inputExistingBindings = Array.isArray(input?.existingBindings)
+      ? [...input.existingBindings]
+      : [];
+    const ownerSiteUrl = await findOwnerSiteForLocalPath(targetPath);
+    if (
+      ownerSiteUrl &&
+      nextPost.id &&
+      !inputExistingBindings.some(
+        (b) => normalizeBaseUrlSafe(b?.siteUrl) === ownerSiteUrl,
+      )
+    ) {
+      inputExistingBindings.push({
+        siteUrl: ownerSiteUrl,
+        postId: String(nextPost.id),
+        slug: nextPost.slug,
+        status: nextPost.status,
+        publishedAt: nextPost.publishedAt ?? null,
+        updatedAt: nextPost.updatedAt,
+      });
+    }
+
+    const normalizedTargetSites = (targetSites ?? [])
+      .map((u) => normalizeBaseUrlSafe(u))
+      .filter(Boolean);
+    const hasExtraSiteTarget = ownerSiteUrl
+      ? normalizedTargetSites.some((u) => u !== ownerSiteUrl)
+      : normalizedTargetSites.length > 0;
+
+    if (docId || normalizedTargetSites.length > 0 || inputExistingBindings.length > 0) {
+      const linksPath = defaultPostLinksPath(process.env);
+      const updatedDocId = await mutatePostLinks((linksStore, markDirty) => {
+        const existingRec =
+          findPostLinkByDocId(linksStore, docId) ??
+          findPostLinkByLocalPath(linksStore, targetPath);
+        if (!existingRec && !docId && !hasExtraSiteTarget) {
+          // Single-site post inside its own site workspace: do not spawn an empty-binding link record
+          return null;
+        }
+        const rec = findOrCreatePostLinkRecord(linksStore, {
+          docId,
+          localFilePath: targetPath,
+          existingBindings: inputExistingBindings,
+        });
+        rec.localFilePath = path.resolve(targetPath);
+        seedExistingBindingsIntoRecord(linksStore, rec, inputExistingBindings);
+        if (targetSites !== null) {
+          setPostLinkTargets(linksStore, {
+            docId: rec.docId,
+            localFilePath: targetPath,
+            targetSites: normalizedTargetSites,
+            preserveBoundSites: true,
+          });
+        }
+        markDirty();
+        return rec.docId;
+      }, linksPath);
+      if (updatedDocId) {
+        docId = updatedDocId;
+      }
+    }
+
+    return { filePath: targetPath, id: nextPost.id ?? null, docId };
   });
 
   ipcMain.handle("posts:deleteLocal", async (_event, filePath) => {
-    const { workspaceDir } = await requireStudioAccount();
-    const safePath = assertPathInDir(workspaceDir, filePath);
+    const safePath = await assertPathInWorkspaceRoot(filePath);
     await removeLocalPostFile(safePath);
+    const linksPath = defaultPostLinksPath(process.env);
+    await mutatePostLinks((linksStore, markDirty) => {
+      if (deletePostLinkRecord(linksStore, { localFilePath: safePath })) {
+        markDirty();
+      }
+    }, linksPath);
     return { ok: true };
   });
 
   ipcMain.handle("posts:uploadImageBytes", async (_event, payload) => {
-    return runAuthed(async ({ client, workspaceDir }) => {
-      const filename = String(payload?.filename || "image.png");
-      const rawBytes = payload?.bytes;
-      const inputBytes =
-        rawBytes instanceof Uint8Array ||
-        rawBytes instanceof ArrayBuffer ||
-        ArrayBuffer.isView(rawBytes)
-          ? rawBytes
-          : new Uint8Array(0);
-      const { buffer } = validateImageBytes(inputBytes);
-      try {
-        const uploaded = await client.uploadImage(filename, {
-          buffer,
-          filename,
-        });
-        return { url: uploaded.url, offline: false };
-      } catch (error) {
-        if (isAuthFailure(error)) throw error;
-        if (isNetworkFailure(error)) {
-          const staged = await stageOfflineImage(
-            workspaceDir,
-            buffer,
-            filename,
-          );
-          return { url: staged.url, offline: true };
-        }
-        throw error;
-      }
+    const filename = String(payload?.filename || "image.png");
+    const rawBytes = payload?.bytes;
+    const inputBytes =
+      rawBytes instanceof Uint8Array ||
+      rawBytes instanceof ArrayBuffer ||
+      ArrayBuffer.isView(rawBytes)
+        ? rawBytes
+        : new Uint8Array(0);
+    const { buffer } = validateImageBytes(inputBytes);
+
+    const scope = await resolveDocScope({
+      localFilePath: payload?.localFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
     });
+    const stageDir = scope.scopeDir;
+
+    const targetSiteUrl =
+      typeof payload?.siteUrl === "string" && payload.siteUrl.trim()
+        ? normalizeBaseUrl(payload.siteUrl)
+        : null;
+
+    if (targetSiteUrl) {
+      try {
+        const { conn, client } = await getSiteClientContext(targetSiteUrl);
+        if (isAuthConnection(conn)) {
+          try {
+            const uploaded = await client.uploadImage(filename, {
+              buffer,
+              filename,
+            });
+            return { url: uploaded.url, offline: false, stagedLocal: false };
+          } catch (error) {
+            if (isAuthFailure(error)) {
+              await invalidateExpiredAuthForSite(targetSiteUrl);
+            } else if (!isNetworkFailure(error)) {
+              throw error;
+            }
+            const staged = await stageOfflineImage(stageDir, buffer, filename);
+            return { url: staged.url, offline: true, stagedLocal: true };
+          }
+        }
+      } catch (error) {
+        if (!isNetworkFailure(error)) {
+          // If unauthenticated or connection unusable, stage locally for multi-site/offline
+          if (isAuthFailure(error)) {
+            await invalidateExpiredAuthForSite(targetSiteUrl);
+          } else {
+            throw error;
+          }
+        }
+      }
+    }
+
+    const staged = await stageOfflineImage(stageDir, buffer, filename);
+    return { url: staged.url, offline: false, stagedLocal: true };
   });
 
-  // Comments
+  // Comments (aggregated across all connected comments-enabled sites)
   ipcMain.handle("comments:list", async (_event, query) => {
-    return runAuthed(({ client }) => client.listComments(query ?? {}));
+    const sites = await listAllStudioSites();
+    const filterSiteUrl =
+      typeof query?.siteUrl === "string" && query.siteUrl.trim()
+        ? normalizeBaseUrl(query.siteUrl)
+        : null;
+    const commentSites = sites.filter(
+      (s) =>
+        s.authType !== "none" &&
+        s.features.comments !== false &&
+        (!filterSiteUrl || s.url === filterSiteUrl),
+    );
+
+    if (commentSites.length === 0) {
+      return {
+        items: [],
+        mode: "pending",
+        pendingCount: 0,
+        page: query?.page ?? 1,
+        pageSize: 20,
+        total: 0,
+        totalPages: 1,
+        siteErrors: [],
+      };
+    }
+
+    const pageQuery = {
+      page: query?.page ?? 1,
+      ...(typeof query?.status === "string" && query.status.trim()
+        ? { status: query.status.trim() }
+        : {}),
+    };
+
+    const siteErrors = [];
+    const perSiteResults = await Promise.all(
+      commentSites.map(async (site) => {
+        const siteName = siteDisplayName(site.url, site.alias);
+        try {
+          const { client } = await getSiteClientContext(site.url);
+          const res = await client.listComments(pageQuery);
+          return { site, siteName, res };
+        } catch (error) {
+          const authInvalid = isAuthFailure(error);
+          if (authInvalid) {
+            await invalidateExpiredAuthForSite(site.url);
+          }
+          siteErrors.push({
+            siteUrl: site.url,
+            siteName,
+            error: formatSiteConnectionError(error),
+            authInvalid,
+          });
+          return null;
+        }
+      }),
+    );
+
+    const items = [];
+    let total = 0;
+    let totalPages = 1;
+    let pendingCount = 0;
+    let pageSize = 20;
+    let hasPendingExplicit = false;
+
+    for (const entry of perSiteResults) {
+      if (!entry) continue;
+      const { site, siteName, res } = entry;
+      total += Number(res.total ?? res.items?.length ?? 0);
+      totalPages = Math.max(totalPages, Number(res.totalPages ?? 1));
+      pageSize = Math.max(pageSize, Number(res.pageSize ?? 20));
+      if (typeof res.pendingCount === "number") {
+        pendingCount += res.pendingCount;
+        hasPendingExplicit = true;
+      } else {
+        pendingCount += (res.items ?? []).filter(
+          (c) => c.status === "pending",
+        ).length;
+      }
+      for (const c of res.items ?? []) {
+        items.push({
+          ...c,
+          key: `${site.url}::${String(c.id)}`,
+          siteUrl: site.url,
+          siteAlias: site.alias ?? null,
+          siteName,
+        });
+      }
+    }
+
+    items.sort((a, b) => {
+      const rank = (s) => (s === "pending" ? 0 : 1);
+      const diff = rank(a.status) - rank(b.status);
+      if (diff !== 0) return diff;
+      return (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+    });
+
+    return {
+      items,
+      mode: "pending",
+      pendingCount: hasPendingExplicit ? pendingCount : items.filter((c) => c.status === "pending").length,
+      page: query?.page ?? 1,
+      pageSize,
+      total,
+      totalPages,
+      siteErrors,
+    };
   });
+
   ipcMain.handle("comments:moderate", async (_event, { id, payload }) => {
-    return runAuthed(({ client }) =>
-      client.moderateComment(String(id), payload),
+    const siteUrl = payload?.siteUrl ? String(payload.siteUrl) : undefined;
+    const { siteUrl: _ignored, ...bodyPayload } = payload ?? {};
+    return runAuthedForSite(siteUrl, ({ client }) =>
+      client.moderateComment(String(id), bodyPayload),
     );
   });
 
-  // Links
-  ipcMain.handle("links:list", async () => {
-    return runAuthed(({ client }) => client.listLinks());
+  // Links (site-targeted)
+  ipcMain.handle("links:list", async (_event, siteUrl) => {
+    try {
+      const items = await runAuthedForSite(
+        siteUrl ? String(siteUrl) : undefined,
+        ({ client }) => client.listLinks(),
+      );
+      return { ok: true, items };
+    } catch (error) {
+      const authRequired =
+        isAuthFailure(error) ||
+        (error instanceof Error && error.message.includes("AUTH_REQUIRED"));
+      return {
+        ok: false,
+        items: [],
+        ...(authRequired ? { authRequired: true } : { offline: true }),
+        error: authRequired
+          ? "站点登录已失效，请重新登录"
+          : formatSiteConnectionError(error),
+      };
+    }
   });
-  ipcMain.handle("links:save", async (_event, { id, payload }) => {
-    return runAuthed(({ client }) =>
+  ipcMain.handle("links:save", async (_event, input) => {
+    const siteUrl = input?.siteUrl ? String(input.siteUrl) : undefined;
+    const id = input?.id;
+    const payload = input?.payload;
+    return runAuthedForSite(siteUrl, ({ client }) =>
       id ? client.updateLink(String(id), payload) : client.createLink(payload),
     );
   });
-  ipcMain.handle("links:delete", async (_event, id) => {
-    return runAuthed(({ client }) => client.deleteLink(String(id)));
+  ipcMain.handle("links:delete", async (_event, input) => {
+    const id = typeof input === "string" ? input : String(input?.id ?? "");
+    const siteUrl =
+      input && typeof input === "object" && input.siteUrl
+        ? String(input.siteUrl)
+        : undefined;
+    return runAuthedForSite(siteUrl, ({ client }) => client.deleteLink(id));
   });
 
   // Zotero local port integration
@@ -2188,24 +6523,22 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("zotero:getBinding", async (_event, payload) => {
-    const { conn, workspaceDir } = await requireStudioAccount();
-    const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
-    const safeLocalPath = payload?.localFilePath
-      ? assertPathInDir(workspaceDir, payload.localFilePath)
-      : null;
+    const scope = await resolveDocScope({
+      localFilePath: payload?.localFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
+    });
     return getPostZoteroBinding({
-      accountKey,
+      accountKey: scope.accountKey,
       postId: payload?.postId ? String(payload.postId) : null,
-      localFilePath: safeLocalPath,
+      localFilePath: scope.localFilePath,
     });
   });
 
   ipcMain.handle("zotero:setBinding", async (_event, payload) => {
-    const { conn, workspaceDir } = await requireStudioAccount();
-    const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
-    const safeLocalPath = payload?.localFilePath
-      ? assertPathInDir(workspaceDir, payload.localFilePath)
-      : null;
+    const scope = await resolveDocScope({
+      localFilePath: payload?.localFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
+    });
     const rawBinding = payload?.binding ?? {};
     const binding = {
       port: normalizeZoteroPort(rawBinding.port),
@@ -2222,91 +6555,253 @@ function registerIpcHandlers() {
         : {}),
     };
     return setPostZoteroBinding({
-      accountKey,
+      accountKey: scope.accountKey,
       postId: payload?.postId ? String(payload.postId) : null,
-      localFilePath: safeLocalPath,
+      localFilePath: scope.localFilePath,
       binding,
     });
   });
 
   ipcMain.handle("zotero:clearBinding", async (_event, payload) => {
-    const { conn, workspaceDir } = await requireStudioAccount();
-    const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
-    const safeLocalPath = payload?.localFilePath
-      ? assertPathInDir(workspaceDir, payload.localFilePath)
-      : null;
+    const scope = await resolveDocScope({
+      localFilePath: payload?.localFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
+    });
     return clearPostZoteroBinding({
-      accountKey,
+      accountKey: scope.accountKey,
       postId: payload?.postId ? String(payload.postId) : null,
-      localFilePath: safeLocalPath,
+      localFilePath: scope.localFilePath,
     });
   });
 
   ipcMain.handle("zotero:migrateBinding", async (_event, payload) => {
-    const { conn, workspaceDir } = await requireStudioAccount();
-    const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
-    const safeLocalPath = payload?.fromLocalFilePath
-      ? assertPathInDir(workspaceDir, payload.fromLocalFilePath)
-      : null;
+    const scope = await resolveDocScope({
+      localFilePath: payload?.fromLocalFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
+    });
     return migratePostZoteroBinding({
-      accountKey,
-      fromLocalFilePath: safeLocalPath,
+      accountKey: scope.accountKey,
+      fromLocalFilePath: scope.localFilePath,
       toPostId: payload?.toPostId ? String(payload.toPostId) : null,
     });
   });
 
   // Local-only candidate bibliography pools (never synced to site)
   ipcMain.handle("bib:getPool", async (_event, payload) => {
-    const { conn, workspaceDir } = await requireStudioAccount();
-    const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
-    const safeLocalPath = payload?.localFilePath
-      ? assertPathInDir(workspaceDir, payload.localFilePath)
-      : null;
+    const scope = await resolveDocScope({
+      localFilePath: payload?.localFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
+    });
     return readPostBibPool({
-      accountKey,
+      accountKey: scope.accountKey,
       postId: payload?.postId ? String(payload.postId) : null,
-      localFilePath: safeLocalPath,
+      localFilePath: scope.localFilePath,
     });
   });
 
   ipcMain.handle("bib:setPool", async (_event, payload) => {
-    const { conn, workspaceDir } = await requireStudioAccount();
-    const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
-    const safeLocalPath = payload?.localFilePath
-      ? assertPathInDir(workspaceDir, payload.localFilePath)
-      : null;
+    const scope = await resolveDocScope({
+      localFilePath: payload?.localFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
+    });
     await writePostBibPool({
-      accountKey,
+      accountKey: scope.accountKey,
       postId: payload?.postId ? String(payload.postId) : null,
-      localFilePath: safeLocalPath,
+      localFilePath: scope.localFilePath,
       bibtex: typeof payload?.bibtex === "string" ? payload.bibtex : "",
     });
   });
 
   ipcMain.handle("bib:clearPool", async (_event, payload) => {
-    const { conn, workspaceDir } = await requireStudioAccount();
-    const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
-    const safeLocalPath = payload?.localFilePath
-      ? assertPathInDir(workspaceDir, payload.localFilePath)
-      : null;
+    const scope = await resolveDocScope({
+      localFilePath: payload?.localFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
+    });
     return clearPostBibPool({
-      accountKey,
+      accountKey: scope.accountKey,
       postId: payload?.postId ? String(payload.postId) : null,
-      localFilePath: safeLocalPath,
+      localFilePath: scope.localFilePath,
     });
   });
 
   ipcMain.handle("bib:migratePool", async (_event, payload) => {
-    const { conn, workspaceDir } = await requireStudioAccount();
-    const accountKey = accountWorkspaceKey(conn.baseUrl, conn.username);
-    const safeLocalPath = payload?.fromLocalFilePath
-      ? assertPathInDir(workspaceDir, payload.fromLocalFilePath)
-      : null;
+    const scope = await resolveDocScope({
+      localFilePath: payload?.fromLocalFilePath ?? null,
+      siteUrl: payload?.siteUrl ?? null,
+    });
     return migratePostBibPool({
-      accountKey,
-      fromLocalFilePath: safeLocalPath,
+      accountKey: scope.accountKey,
+      fromLocalFilePath: scope.localFilePath,
       toPostId: payload?.toPostId ? String(payload.toPostId) : null,
     });
+  });
+
+  // Built-in Pi Writing Agent (local SQLite memory/notes/sessions + 0o600 settings)
+  writingAgent = createWritingAgentCoordinator({
+    dbPath: path.join(app.getPath("userData"), "writing-agent.db"),
+    settingsPath: defaultAgentSettingsPath(process.env),
+    piAgentDir: defaultPiAgentDir(process.env),
+    env: process.env,
+    readBibPool: async (doc) => {
+      try {
+        const scope = await resolveDocScope({
+          localFilePath: doc?.localFilePath ?? null,
+          siteUrl: doc?.siteUrl ?? null,
+        });
+        return await readPostBibPool({
+          accountKey: scope.accountKey,
+          postId: doc?.postId ? String(doc.postId) : null,
+          localFilePath: scope.localFilePath,
+        });
+      } catch {
+        return "";
+      }
+    },
+    onEvent: (event) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("agent:event", event);
+      }
+    },
+  });
+
+  ipcMain.handle("agent:getSettings", async () => {
+    return writingAgent.getSettings();
+  });
+
+  ipcMain.handle("agent:saveSettings", async (_event, payload) => {
+    return writingAgent.saveSettings(payload ?? {});
+  });
+
+  ipcMain.handle("agent:testSettings", async (_event, payload) => {
+    return writingAgent.testSettings(payload);
+  });
+
+  ipcMain.handle("agent:listComments", async (_event, payload) => {
+    return writingAgent.listComments(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      typeof payload?.currentMarkdown === "string"
+        ? payload.currentMarkdown
+        : undefined,
+    );
+  });
+
+  ipcMain.handle("agent:getComment", async (_event, payload) => {
+    return writingAgent.getComment(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      String(payload?.commentId ?? ""),
+      typeof payload?.currentMarkdown === "string"
+        ? payload.currentMarkdown
+        : undefined,
+    );
+  });
+
+  ipcMain.handle("agent:createComment", async (_event, payload) => {
+    return writingAgent.createComment(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      {
+        scopeType: payload?.scopeType,
+        anchor: payload?.anchor ?? null,
+        editPermission: payload?.editPermission,
+        prompt: payload?.prompt ?? "",
+        clientRequestId: payload?.clientRequestId ?? null,
+        document: payload?.document ?? {},
+      },
+    );
+  });
+
+  ipcMain.handle("agent:replyComment", async (_event, payload) => {
+    return writingAgent.replyComment(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      {
+        commentId: payload?.commentId ?? "",
+        prompt: payload?.prompt ?? "",
+        document: payload?.document ?? {},
+      },
+    );
+  });
+
+  ipcMain.handle("agent:steerComment", async (_event, payload) => {
+    return writingAgent.steerComment(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      {
+        commentId: payload?.commentId ?? "",
+        prompt: payload?.prompt ?? "",
+        document: payload?.document ?? {},
+      },
+    );
+  });
+
+  ipcMain.handle("agent:abortTurn", async (_event, payload) => {
+    return writingAgent.abortTurn(String(payload?.commentId ?? ""));
+  });
+
+  ipcMain.handle("agent:resolveComment", async (_event, payload) => {
+    return writingAgent.resolveComment(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      String(payload?.commentId ?? ""),
+      {
+        resolved: payload?.resolved !== false,
+        document: payload?.document,
+      },
+    );
+  });
+
+  ipcMain.handle("agent:updateCommentPermission", async (_event, payload) => {
+    return writingAgent.updateCommentPermission(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      String(payload?.commentId ?? ""),
+      payload?.editPermission,
+    );
+  });
+
+  ipcMain.handle("agent:deleteComment", async (_event, payload) => {
+    return writingAgent.deleteComment(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      String(payload?.commentId ?? ""),
+    );
+  });
+
+  ipcMain.handle("agent:updateProposalStatus", async (_event, payload) => {
+    return writingAgent.updateProposalStatus(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      String(payload?.commentId ?? ""),
+      String(payload?.proposalId ?? ""),
+      String(payload?.status ?? "pending"),
+      payload?.appliedEdit,
+    );
+  });
+
+  ipcMain.handle("agent:updateCommentAnchors", async (_event, payload) => {
+    return writingAgent.updateCommentAnchors(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      Array.isArray(payload?.updates) ? payload.updates : [],
+    );
+  });
+
+  ipcMain.handle("agent:respondEditApproval", async (_event, payload) => {
+    return writingAgent.respondEditApproval(String(payload?.requestId ?? ""), {
+      approved: Boolean(payload?.approved),
+      alwaysAllow: Boolean(payload?.alwaysAllow),
+      reason: typeof payload?.reason === "string" ? payload.reason : undefined,
+    });
+  });
+
+  ipcMain.handle("agent:migrateDoc", async (_event, payload) => {
+    return writingAgent.migrateDoc(
+      await historyScope(payload),
+      String(payload?.fromKey ?? ""),
+      String(payload?.toKey ?? ""),
+    );
   });
 }
 
@@ -2380,8 +6875,8 @@ async function createMainWindow() {
       path.join(STUDIO_ROOT, "dist", "renderer", "index.html"),
     );
   }
-  void resolveStudioConnection()
-    .then((conn) => updateWindowTitle(conn))
+  void listAllStudioSites()
+    .then((sites) => updateWindowTitle(sites))
     .catch(() => {});
 }
 
@@ -2412,61 +6907,85 @@ app.whenReady().then(async () => {
   registerAppMenu();
   registerIpcHandlers();
   protocol.handle("studio-asset", async (request) => {
-    let workspaceDir = currentWorkspaceDir;
-    if (!workspaceDir) {
-      const conn = await resolveStudioConnection().catch(() => null);
-      if (conn && isAuthConnection(conn)) {
-        workspaceDir = await resolveAccountWorkspaceDir({
-          baseUrl: conn.baseUrl,
-          username: conn.username,
-          env: process.env,
-        }).catch(() => "");
+    const workspaceRoot = await getWorkspaceRoot().catch(() => "");
+    const localDir = await getLocalWorkspaceDir().catch(() => "");
+    /** @type {string[]} */
+    const candidateDirs = [];
+    const seen = new Set();
+    const addCandidate = (dir) => {
+      if (!dir) return;
+      const resolved = path.resolve(dir);
+      if (seen.has(resolved)) return;
+      seen.add(resolved);
+      candidateDirs.push(resolved);
+    };
+
+    if (
+      typeof activeDraft?.localFilePath === "string" &&
+      activeDraft.localFilePath.trim() &&
+      workspaceRoot
+    ) {
+      const activePath = path.resolve(activeDraft.localFilePath.trim());
+      if (isPathInsideDir(workspaceRoot, activePath)) {
+        addCandidate(path.dirname(activePath));
       }
     }
-    if (!workspaceDir) {
+    addCandidate(localDir);
+    for (const dir of workspaceWatchers.keys()) {
+      addCandidate(dir);
+    }
+
+    if (candidateDirs.length === 0) {
       return new Response("Forbidden", { status: 403 });
     }
-    const resolvedPath = resolveStudioAssetPath(workspaceDir, request.url);
-    if (!resolvedPath) {
-      return new Response("Forbidden", { status: 403 });
-    }
-    try {
-      const buf = await readFile(resolvedPath);
-      const mime = detectImageMime(buf);
-      if (!mime) {
-        return new Response("Unsupported Media Type", { status: 415 });
+
+    let anyValidPath = false;
+    for (const dir of candidateDirs) {
+      const resolvedPath = resolveStudioAssetPath(dir, request.url);
+      if (!resolvedPath) continue;
+      anyValidPath = true;
+      try {
+        const buf = await readFile(resolvedPath);
+        const mime = detectImageMime(buf);
+        if (!mime) {
+          return new Response("Unsupported Media Type", { status: 415 });
+        }
+        return new Response(new Uint8Array(buf), {
+          status: 200,
+          headers: {
+            "Content-Type": mime,
+            "Cache-Control": "no-store",
+          },
+        });
+      } catch {
+        // Continue checking remaining candidate dirs
       }
-      return new Response(new Uint8Array(buf), {
-        status: 200,
-        headers: {
-          "Content-Type": mime,
-          "Cache-Control": "no-store",
-        },
-      });
-    } catch {
-      return new Response("Not Found", { status: 404 });
     }
+
+    return anyValidPath
+      ? new Response("Not Found", { status: 404 })
+      : new Response("Forbidden", { status: 403 });
   });
   startupInstallSyncPromise = syncLocalBundleInstall({
     assetsRoot: ASSETS_ROOT,
     env: process.env,
   }).catch(() => {});
 
-  const initialConn = await resolveStudioConnection();
+  const { conn: initialConn, sites: initialSites } = await loadConfigViewAndConn();
   lastActiveBaseUrl = initialConn.baseUrl;
-  await syncWorkspaceWatcherForConnection(initialConn);
+  await syncAllWorkspaceWatchers(initialSites);
   await startConfigWatcher();
 
   studioBridge = createStudioBridge({
     bridgeFilePath: defaultBridgeFilePath(process.env),
     getState: async () => {
-      const conn = await resolveStudioConnection();
+      const { conn, view } = await loadConfigViewAndConn();
       return {
         baseUrl: conn.baseUrl,
         siteAlias: conn.siteAlias ?? null,
         username: conn.username ?? null,
         workspaceDir: currentWorkspaceDir,
-        sites: serializeConfigView(conn).sites,
+        sites: view.sites,
         activeDraft,
       };
     },
@@ -2538,7 +7057,7 @@ app.whenReady().then(async () => {
   });
 
   await createMainWindow();
-  updateWindowTitle(initialConn);
+  updateWindowTitle(initialSites);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -2554,7 +7073,8 @@ app.on("before-quit", () => {
     configWatchTimer = null;
   }
   configWatcher?.close();
-  workspaceWatcher?.close();
+  stopAllWorkspaceWatchers();
+  writingAgent?.close();
   void studioBridge?.close();
 });
 

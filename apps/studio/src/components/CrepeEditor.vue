@@ -102,6 +102,7 @@
         </div>
       </div>
     </div>
+
   </Teleport>
 </template>
 
@@ -131,7 +132,15 @@ import {
   type CitationChipEditPayload,
   type CitationFeatureActions,
 } from "../editor/citation-feature";
-import type { CitationStyle } from "../types/studio";
+import {
+  buildSelectionAnchorFromView,
+  createCommentAnchorFeature,
+  STUDIO_COMMENT_ICON_SVG,
+  type CommentAnchorFeatureActions,
+  type CommentAnchorUpdate,
+  type CommentHighlightInput,
+} from "../editor/comment-anchor-feature";
+import type { CitationStyle, SelectionAnchor } from "../types/studio";
 import {
   HTML_EMBED_LANGUAGE,
   renderHtmlEmbedPreview,
@@ -172,8 +181,12 @@ const props = defineProps<{
   modelValue: string;
   docKey: string | number;
   baseUrl: string;
+  uploadSiteUrl?: string | null;
+  localFilePath?: string | null;
   bibliography?: string;
   citationStyle?: CitationStyle;
+  commentAnchors?: CommentHighlightInput[];
+  activeCommentId?: string | null;
   /** Read-only viewer (e.g. history preview): no editing, no inspectors. */
   readonly?: boolean;
 }>();
@@ -182,8 +195,13 @@ const emit = defineEmits<{
   "update:modelValue": [value: string];
   headings: [items: HeadingItem[]];
   "citation-stats": [payload: CitationStatsPayload];
-  "image-uploaded": [payload: { url: string; offline: boolean }];
+  "image-uploaded": [
+    payload: { url: string; offline: boolean; stagedLocal?: boolean },
+  ];
   "image-upload-error": [error: unknown];
+  "create-selection-comment": [anchor: SelectionAnchor, viewportTop?: number];
+  "select-comment": [commentId: string];
+  "comment-anchors-changed": [updates: CommentAnchorUpdate[]];
 }>();
 
 const hostRef = ref<HTMLElement | null>(null);
@@ -192,6 +210,7 @@ let crepe: Crepe | null = null;
 let lastEmittedMarkdown = props.modelValue;
 let mountCounter = 0;
 let citationActions: CitationFeatureActions | null = null;
+let commentAnchorActions: CommentAnchorFeatureActions | null = null;
 // Identity of the document the live Crepe instance was built for. Anything
 // reading editor content must check it: between a parent-side document switch
 // and the (async) remount, `crepe` still holds the previous document.
@@ -253,6 +272,14 @@ const editOnlyTrailingPlugin = $prose(() => {
 const autocomplete = ref<CitationAutocompleteState | null>(null);
 const autocompleteIndex = ref(0);
 const editingChip = ref<CitationChipEditPayload | null>(null);
+
+function hideCrepeToolbar(view: EditorView | null | undefined) {
+  const toolbarEl =
+    view?.dom.parentElement?.querySelector<HTMLElement>(".milkdown-toolbar");
+  if (toolbarEl) {
+    toolbarEl.dataset.show = "false";
+  }
+}
 
 const parsedBib = computed(() => parseBibtexEntries(props.bibliography ?? ""));
 
@@ -470,8 +497,14 @@ async function uploadImageFile(file: File): Promise<string> {
     const res = await window.studio.uploadImageBytes({
       bytes,
       filename: file.name || "pasted-image.png",
+      siteUrl: props.uploadSiteUrl ?? null,
+      localFilePath: props.localFilePath ?? null,
     });
-    emit("image-uploaded", { url: res.url, offline: Boolean(res.offline) });
+    emit("image-uploaded", {
+      url: res.url,
+      offline: Boolean(res.offline),
+      stagedLocal: Boolean(res.stagedLocal),
+    });
     return res.url;
   } catch (err) {
     emit("image-upload-error", err);
@@ -523,6 +556,7 @@ async function destroyEditor() {
   autocomplete.value = null;
   editingChip.value = null;
   citationActions = null;
+  commentAnchorActions = null;
   mountedDocKey = null;
   mountedModelValue = null;
   hasUserEdited = false;
@@ -563,6 +597,10 @@ function swapContent(): boolean {
   initialSerializedMarkdown = instance.getMarkdown();
   emitHeadings(markdown);
   citationActions?.refresh();
+  commentAnchorActions?.refreshHighlights(
+    props.commentAnchors ?? [],
+    props.activeCommentId ?? null,
+  );
   return true;
 }
 
@@ -674,6 +712,45 @@ async function mountEditor() {
         inlineUploadPlaceholderText: "粘贴图片 URL 或上传本地图片...",
         blockUploadPlaceholderText: "粘贴图片 URL 或拖拽/选择本地图片上传...",
       },
+      [CrepeFeature.BlockEdit]: {
+        blockHandle: {
+          floatingUIOptions: {
+            middleware: [
+              {
+                name: "fixedLeftOffset",
+                fn: ({ x, y }) => ({ x: x - 12, y }),
+              },
+            ],
+          },
+        },
+      },
+      [CrepeFeature.Toolbar]: {
+        buildToolbar: (builder) => {
+          const isMac =
+            typeof navigator !== "undefined" &&
+            /mac/i.test(navigator.platform || navigator.userAgent);
+          builder.addGroup("comment", "批注").addItem("comment", {
+            icon: STUDIO_COMMENT_ICON_SVG,
+            label: "添加批注",
+            shortcut: isMac ? "⌘⇧M" : "Ctrl+Shift+M",
+            active: () => false,
+            onRun: (ctx) => {
+              if (props.readonly) return;
+              const view = ctx.get(editorViewCtx);
+              const anchor = buildSelectionAnchorFromView(view);
+              if (!anchor) return;
+              let topCoord: number | undefined;
+              try {
+                topCoord = view.coordsAtPos(view.state.selection.from).top;
+              } catch {
+                topCoord = undefined;
+              }
+              hideCrepeToolbar(view);
+              emit("create-selection-comment", anchor, topCoord);
+            },
+          });
+        },
+      },
     },
   });
 
@@ -740,6 +817,24 @@ async function mountEditor() {
       },
       setActionsCallback: (actions) => {
         citationActions = actions;
+      },
+    }),
+  );
+
+  instance.addFeature(
+    createCommentAnchorFeature({
+      onSelectComment: (commentId) => {
+        emit("select-comment", commentId);
+      },
+      onCreateBlockComment: (anchor, viewportTop) => {
+        emit("create-selection-comment", anchor, viewportTop);
+      },
+      onAnchorsChanged: (updates) => {
+        emit("comment-anchors-changed", updates);
+      },
+      isReadonly: () => Boolean(props.readonly),
+      setActionsCallback: (actions) => {
+        commentAnchorActions = actions;
       },
     }),
   );
@@ -835,6 +930,10 @@ async function mountEditor() {
   ready = true;
   emitHeadings(modelValueAtMount);
   citationActions?.refresh();
+  commentAnchorActions?.refreshHighlights(
+    props.commentAnchors ?? [],
+    props.activeCommentId ?? null,
+  );
 }
 
 watch(
@@ -860,8 +959,40 @@ watch([() => props.bibliography, () => props.citationStyle], () => {
   citationActions?.refresh();
 });
 
+watch(
+  [() => props.commentAnchors, () => props.activeCommentId],
+  () => {
+    commentAnchorActions?.refreshHighlights(
+      props.commentAnchors ?? [],
+      props.activeCommentId ?? null,
+    );
+  },
+  { deep: true },
+);
+
+function onEditorKeydown(event: KeyboardEvent) {
+  if (props.readonly) return;
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m") {
+    const view = liveView();
+    if (!view || !view.hasFocus()) return;
+    const anchor = commentAnchorActions?.getCurrentSelectionAnchor();
+    if (anchor) {
+      event.preventDefault();
+      hideCrepeToolbar(view);
+      let topCoord: number | undefined;
+      try {
+        topCoord = view.coordsAtPos(view.state.selection.from).top;
+      } catch {
+        topCoord = undefined;
+      }
+      emit("create-selection-comment", anchor, topCoord);
+    }
+  }
+}
+
 onMounted(() => {
   window.addEventListener("pointerdown", onGlobalPointerDown);
+  window.addEventListener("keydown", onEditorKeydown);
   lastThemeDark = isStudioDark();
   themeObserver = new MutationObserver(() => {
     const nextDark = isStudioDark();
@@ -883,6 +1014,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("pointerdown", onGlobalPointerDown);
+  window.removeEventListener("keydown", onEditorKeydown);
   themeObserver?.disconnect();
   themeObserver = null;
   themeRefreshSeq += 1;
@@ -929,6 +1061,10 @@ function takePendingMarkdown(expected: {
 defineExpose({
   takePendingMarkdown,
   scrollToHeading,
+  scrollToComment: (commentId: string) =>
+    commentAnchorActions?.scrollToComment(commentId) ?? false,
+  getCurrentSelectionAnchor: () =>
+    commentAnchorActions?.getCurrentSelectionAnchor() ?? null,
   insertCitation: (key: string) => {
     if (!crepe) return;
     citationActions?.flushActiveEdit();

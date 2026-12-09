@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildPostContextMenuSections,
   hasPendingDraftItems,
   hasStagedLocalImagesInMarkdown,
   isStagedAssetTarget,
+  itemMatchesStatusFilter,
+  resolveSiteChipVisualState,
   resolveZoteroSyncDecision,
   shouldSyncActiveDocOnFlush,
 } from "../src/utils/post-sync";
@@ -185,6 +188,20 @@ describe("shouldSyncActiveDocOnFlush", () => {
         activeItemHasPendingLocalImages: true,
       }),
     ).toBe(true);
+
+    expect(
+      shouldSyncActiveDocOnFlush({
+        hasActiveDoc: true,
+        status: "draft",
+        id: "",
+        body: "![staged](./.assets/temp.png)",
+        localFilePath: "/tmp/unbound-draft.md",
+        syncPending: true,
+        hasRemoteBinding: false,
+        activeItemSyncState: "local-only",
+        activeItemHasPendingLocalImages: true,
+      }),
+    ).toBe(false);
   });
 });
 
@@ -246,6 +263,22 @@ describe("hasPendingDraftItems", () => {
         ],
       }),
     ).toBe(true);
+
+    expect(
+      hasPendingDraftItems({
+        hasActiveDoc: true,
+        activeBody: "![staged](./.assets/temp.png)",
+        activeHasRemoteBinding: false,
+        posts: [
+          {
+            status: "draft",
+            syncState: "local-only",
+            hasRemoteBinding: false,
+            hasPendingLocalImages: true,
+          },
+        ],
+      }),
+    ).toBe(false);
   });
 });
 
@@ -344,5 +377,294 @@ describe("resolveZoteroSyncDecision", () => {
         bibChanged: true,
       }),
     ).toEqual({ applyInMemory: true, markDirty: true });
+  });
+});
+
+describe("resolveSiteChipVisualState", () => {
+  it("maps every site state to solid/dashed and gray/yellow/green/purple tones", () => {
+    expect(resolveSiteChipVisualState({ localOnly: true })).toEqual({
+      tone: "draft",
+      dashed: true,
+    });
+    expect(resolveSiteChipVisualState({ bound: false })).toEqual({
+      tone: "pending",
+      dashed: true,
+    });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "published",
+        hasDraft: false,
+        syncState: "modified",
+      }),
+    ).toEqual({ tone: "pending", dashed: true });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "draft",
+        pendingSync: true,
+      }),
+    ).toEqual({ tone: "pending", dashed: true });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "draft",
+        syncState: "synced",
+      }),
+    ).toEqual({ tone: "draft", dashed: true });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "published",
+        hasDraft: false,
+        syncState: "synced",
+      }),
+    ).toEqual({ tone: "published", dashed: false });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "published",
+        hasDraft: true,
+        syncState: "synced",
+      }),
+    ).toEqual({ tone: "published", dashed: true });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "hidden",
+        hasDraft: false,
+        syncState: "synced",
+      }),
+    ).toEqual({ tone: "hidden", dashed: false });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "hidden",
+        hasDraft: true,
+        syncState: "synced",
+      }),
+    ).toEqual({ tone: "hidden", dashed: true });
+  });
+});
+
+describe("itemMatchesStatusFilter", () => {
+  it("keeps multi-site items visible in every matching per-site status filter", () => {
+    const publishedPlusDraft = {
+      status: "published" as const,
+      hasDraft: false,
+      targetSites: ["https://a.example.com", "https://b.example.com"],
+      siteBindings: [
+        {
+          siteUrl: "https://a.example.com",
+          status: "published" as const,
+          hasDraft: false,
+          syncState: "synced" as const,
+        },
+        {
+          siteUrl: "https://b.example.com",
+          status: "draft" as const,
+          hasDraft: false,
+          syncState: "synced" as const,
+        },
+      ],
+    };
+    expect(itemMatchesStatusFilter(publishedPlusDraft, null)).toBe(true);
+    expect(itemMatchesStatusFilter(publishedPlusDraft, "draft")).toBe(true);
+    expect(itemMatchesStatusFilter(publishedPlusDraft, "published")).toBe(true);
+    expect(itemMatchesStatusFilter(publishedPlusDraft, "hidden")).toBe(false);
+
+    const publishedPlusPendingTarget = {
+      status: "published" as const,
+      hasDraft: false,
+      targetSites: ["https://a.example.com", "https://offline.example.com"],
+      siteBindings: [
+        {
+          siteUrl: "https://a.example.com",
+          status: "published" as const,
+          hasDraft: false,
+          syncState: "synced" as const,
+        },
+      ],
+    };
+    expect(itemMatchesStatusFilter(publishedPlusPendingTarget, "draft")).toBe(
+      true,
+    );
+    expect(
+      itemMatchesStatusFilter(publishedPlusPendingTarget, "published"),
+    ).toBe(true);
+
+    const publishedPlusHidden = {
+      status: "published" as const,
+      hasDraft: false,
+      targetSites: ["https://a.example.com", "https://c.example.com"],
+      siteBindings: [
+        {
+          siteUrl: "https://a.example.com",
+          status: "published" as const,
+          hasDraft: false,
+          syncState: "synced" as const,
+        },
+        {
+          siteUrl: "https://c.example.com",
+          status: "hidden" as const,
+          hasDraft: false,
+          syncState: "synced" as const,
+        },
+      ],
+    };
+    expect(itemMatchesStatusFilter(publishedPlusHidden, "published")).toBe(
+      true,
+    );
+    expect(itemMatchesStatusFilter(publishedPlusHidden, "hidden")).toBe(true);
+    expect(itemMatchesStatusFilter(publishedPlusHidden, "draft")).toBe(false);
+  });
+});
+
+describe("buildPostContextMenuSections", () => {
+  const resolveSiteName = (url: string) =>
+    url.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const isScheduled = (status: string, publishedAt?: string | null) =>
+    (status === "published" || status === "hidden") &&
+    Boolean(publishedAt && Date.parse(publishedAt) > Date.parse("2026-12-09T12:00:00.000Z"));
+
+  it("derives per-site operations for published, published+draft, hidden, scheduled, draft, and pending targets", () => {
+    const sections = buildPostContextMenuSections({
+      item: {
+        status: "published",
+        targetSites: [
+          "https://pub.example.com",
+          "https://pub-draft.example.com",
+          "https://hidden.example.com",
+          "https://sched.example.com",
+          "https://draft.example.com",
+          "http://127.0.0.1:3000",
+        ],
+        siteBindings: [
+          {
+            siteUrl: "https://pub.example.com",
+            postId: "p1",
+            status: "published",
+            publishedAt: "2026-12-09T10:00:00.000Z",
+            publicPath: "/posts/a",
+            hasDraft: false,
+            syncState: "synced",
+          },
+          {
+            siteUrl: "https://pub-draft.example.com",
+            postId: "p2",
+            status: "published",
+            publishedAt: "2026-12-09T10:00:00.000Z",
+            publicPath: "/posts/a",
+            hasDraft: true,
+            syncState: "synced",
+          },
+          {
+            siteUrl: "https://hidden.example.com",
+            postId: "p3",
+            status: "hidden",
+            publishedAt: "2026-12-09T10:00:00.000Z",
+            publicPath: "/posts/a",
+            hasDraft: false,
+            syncState: "synced",
+          },
+          {
+            siteUrl: "https://sched.example.com",
+            postId: "p4",
+            status: "published",
+            publishedAt: "2026-12-10T10:00:00.000Z",
+            publicPath: "/posts/a",
+            hasDraft: false,
+            syncState: "synced",
+          },
+          {
+            siteUrl: "https://draft.example.com",
+            postId: "p5",
+            status: "draft",
+            publishedAt: null,
+            publicPath: "",
+            hasDraft: false,
+            syncState: "synced",
+          },
+        ],
+      },
+      resolveSiteName,
+      isScheduled,
+    });
+
+    expect(sections).toHaveLength(6);
+
+    const [pub, pubDraft, hidden, sched, draftSite, pending] = sections;
+    expect(pub).toMatchObject({
+      siteName: "pub.example.com",
+      statusText: "已发布",
+      canView: true,
+      canPublish: false,
+      canUpdate: true,
+      canDiscardDraft: false,
+      canRevertToDraft: true,
+      canRemoveFromSite: true,
+      canCancelTarget: false,
+      chipState: { tone: "published", dashed: false },
+    });
+    expect(pubDraft).toMatchObject({
+      statusText: "已发布 · 草稿",
+      canView: true,
+      canUpdate: true,
+      canDiscardDraft: true,
+      canRevertToDraft: true,
+      chipState: { tone: "published", dashed: true },
+    });
+    expect(hidden).toMatchObject({
+      statusText: "已隐藏",
+      canView: true,
+      canUpdate: true,
+      canDiscardDraft: false,
+      canRevertToDraft: true,
+      canRemoveFromSite: true,
+      chipState: { tone: "hidden", dashed: false },
+    });
+    expect(sched).toMatchObject({
+      statusText: "定时发布",
+      canView: false,
+      canUpdate: true,
+      canRevertToDraft: true,
+    });
+    expect(draftSite).toMatchObject({
+      statusText: "草稿",
+      canView: false,
+      canPublish: true,
+      canUpdate: false,
+      canDiscardDraft: false,
+      canRevertToDraft: false,
+      canRemoveFromSite: true,
+      chipState: { tone: "draft", dashed: true },
+    });
+    expect(pending).toMatchObject({
+      siteName: "127.0.0.1:3000",
+      bound: false,
+      statusText: "待同步",
+      canView: false,
+      canPublish: false,
+      canUpdate: false,
+      canDiscardDraft: false,
+      canRevertToDraft: false,
+      canRemoveFromSite: false,
+      canCancelTarget: true,
+      chipState: { tone: "pending", dashed: true },
+    });
+  });
+
+  it("returns empty sections for local-only drafts", () => {
+    expect(
+      buildPostContextMenuSections({
+        item: {
+          status: "draft",
+          targetSites: [],
+          siteBindings: [],
+        },
+        resolveSiteName,
+        isScheduled,
+      }),
+    ).toEqual([]);
   });
 });

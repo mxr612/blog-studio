@@ -28,15 +28,16 @@
       </div>
       <button
         v-for="item in filteredComments"
-        :key="item.id"
+        :key="item.key"
         class="post-item"
-        :class="{ active: selected?.id === item.id }"
+        :class="{ active: selected?.key === item.key }"
         type="button"
-        @click="selectedId = item.id"
+        @click="selectedKey = item.key"
       >
         <div class="post-item-title">{{ item.author || "匿名访客" }}</div>
         <div class="post-item-excerpt">{{ item.body }}</div>
         <div class="post-item-meta">
+          <span class="badge badge-site">{{ item.siteName }}</span>
           <span class="badge" :class="statusBadgeClass(item.status)">
             {{ statusLabel(item.status) }}
           </span>
@@ -73,6 +74,7 @@
     <template #topbar-left>
       <template v-if="selected">
         <span class="topbar-title">{{ selected.author || "匿名访客" }}</span>
+        <span class="badge badge-site">{{ selected.siteName }}</span>
         <span class="badge" :class="statusBadgeClass(selected.status)">
           {{ statusLabel(selected.status) }}
         </span>
@@ -115,7 +117,7 @@
         class="btn btn-sm"
         type="button"
         :disabled="saving"
-        @click="restorePending(selected.id)"
+        @click="restorePending(selected)"
       >
         退回待审
       </button>
@@ -169,11 +171,11 @@
 
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { CommentItem } from "../types/studio";
+import type { CommentItem, StudioSiteEntry } from "../types/studio";
 import WorkspaceShell from "./WorkspaceShell.vue";
 
 const props = defineProps<{
-  siteKey: string;
+  sites: StudioSiteEntry[];
 }>();
 
 const emit = defineEmits<{
@@ -187,10 +189,14 @@ const pendingCount = ref(0);
 const page = ref(1);
 const total = ref(0);
 const totalPages = ref(1);
-const selectedId = ref("");
+const selectedKey = ref("");
 const search = ref("");
 const reply = ref("");
 let loadSeq = 0;
+
+const sitesSignature = computed(() =>
+  props.sites.map((s) => `${s.url}\0${s.authType}\0${s.alias ?? ""}`).join("|"),
+);
 
 const filteredComments = computed(() => {
   const q = search.value.trim().toLowerCase();
@@ -198,7 +204,13 @@ const filteredComments = computed(() => {
     .filter((item) => item.status === "pending" || item.status === "approved")
     .filter((item) => {
       if (!q) return true;
-      return [item.author, item.body, item.post?.title, item.url]
+      return [
+        item.author,
+        item.body,
+        item.post?.title,
+        item.url,
+        item.siteName,
+      ]
         .filter(Boolean)
         .join(" ")
         .toLowerCase()
@@ -215,13 +227,13 @@ const filteredComments = computed(() => {
 
 const selected = computed(
   () =>
-    filteredComments.value.find((c) => c.id === selectedId.value) ??
+    filteredComments.value.find((c) => c.key === selectedKey.value) ??
     filteredComments.value[0] ??
     null,
 );
 
 watch(
-  () => selected.value?.id ?? "",
+  () => selected.value?.key ?? "",
   () => {
     reply.value = "";
   },
@@ -258,8 +270,16 @@ function isAuthError(err: unknown) {
 }
 
 async function load(silent = false, allowClamp = true) {
+  if (props.sites.length === 0) {
+    comments.value = [];
+    pendingCount.value = 0;
+    total.value = 0;
+    totalPages.value = 1;
+    loading.value = false;
+    return;
+  }
   const seq = ++loadSeq;
-  const reqSiteKey = props.siteKey;
+  const reqSig = sitesSignature.value;
   if (!silent && comments.value.length === 0) {
     loading.value = true;
   }
@@ -268,7 +288,9 @@ async function load(silent = false, allowClamp = true) {
       page: page.value,
       status: "pending,approved",
     });
-    if (seq !== loadSeq || props.siteKey !== reqSiteKey) return;
+    if (seq !== loadSeq || sitesSignature.value !== reqSig) {
+      return;
+    }
     if (allowClamp && res.totalPages >= 1 && page.value > res.totalPages) {
       page.value = res.totalPages;
       await load(silent, false);
@@ -282,9 +304,9 @@ async function load(silent = false, allowClamp = true) {
     total.value = res.total;
     totalPages.value = res.totalPages;
     if (
-      !filteredComments.value.some((item) => item.id === selectedId.value)
+      !filteredComments.value.some((item) => item.key === selectedKey.value)
     ) {
-      selectedId.value = filteredComments.value[0]?.id ?? "";
+      selectedKey.value = filteredComments.value[0]?.key ?? "";
     }
   } catch (err) {
     if (seq === loadSeq && !silent && !isAuthError(err)) {
@@ -304,6 +326,7 @@ async function process(status: string) {
     const res = await window.studio.moderateComment(selected.value.id, {
       status,
       reply: reply.value,
+      siteUrl: selected.value.siteUrl,
     });
     reply.value = "";
     if (status === "spam") {
@@ -334,10 +357,13 @@ async function process(status: string) {
   }
 }
 
-async function restorePending(id: string) {
+async function restorePending(item: CommentItem) {
   saving.value = true;
   try {
-    await window.studio.moderateComment(id, { status: "pending" });
+    await window.studio.moderateComment(item.id, {
+      status: "pending",
+      siteUrl: item.siteUrl,
+    });
     emit("toast", "已退回待审队列");
     await load();
   } catch (err) {
@@ -366,21 +392,18 @@ onActivated(() => {
   void load();
 });
 
-watch(
-  () => props.siteKey,
-  () => {
-    comments.value = [];
-    pendingCount.value = 0;
-    page.value = 1;
-    total.value = 0;
-    totalPages.value = 1;
-    selectedId.value = "";
-    search.value = "";
-    reply.value = "";
-    loading.value = true;
-    void load(false);
-  },
-);
+watch(sitesSignature, () => {
+  comments.value = [];
+  pendingCount.value = 0;
+  page.value = 1;
+  total.value = 0;
+  totalPages.value = 1;
+  selectedKey.value = "";
+  search.value = "";
+  reply.value = "";
+  loading.value = true;
+  void load(false);
+});
 
 onMounted(() => {
   window.addEventListener("focus", onWindowFocus);
@@ -389,9 +412,8 @@ onMounted(() => {
     window.studio.onBridgeRefresh(() => {
       void load(true);
     }),
-    window.studio.onConfigChanged((next) => {
-      const nextKey = `${next.baseUrl}\0${next.username ?? ""}`;
-      if (nextKey === props.siteKey) {
+    window.studio.onConfigChanged(() => {
+      if (props.sites.length > 0) {
         void load(true);
       }
     }),
