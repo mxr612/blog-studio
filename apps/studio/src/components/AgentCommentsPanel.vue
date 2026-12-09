@@ -951,14 +951,22 @@
               @input="onReplyInput(thread.id, $event)"
               @keydown="onReplyKeydown(thread.id, $event)"
             />
-            <div class="agent-reply-perm-row">
-              <span class="muted" style="font-size: 11px; white-space: nowrap">
-                编辑授权
-              </span>
+            <div
+              v-if="
+                isThreadStreaming(thread.id) &&
+                getQueuedSteers(thread.id).length > 0
+              "
+              class="muted"
+              style="font-size: 11px"
+            >
+              已排队 {{ getQueuedSteers(thread.id).length }} 条插话
+            </div>
+            <div class="agent-composer-footer">
               <div
                 class="segmented agent-perm-segmented"
                 role="group"
                 aria-label="当前会话编辑授权级别"
+                title="编辑授权级别"
               >
                 <button
                   type="button"
@@ -987,24 +995,6 @@
                   自动
                 </button>
               </div>
-              <span
-                v-if="
-                  isThreadStreaming(thread.id)
-                    ? getQueuedSteers(thread.id).length > 0
-                    : Boolean(formatUsageHint(getDetail(thread.id) ?? thread))
-                "
-                class="muted truncate"
-                style="font-size: 11px; margin-left: auto"
-              >
-                <template v-if="isThreadStreaming(thread.id)">
-                  已排队 {{ getQueuedSteers(thread.id).length }} 条
-                </template>
-                <template v-else>
-                  {{ formatUsageHint(getDetail(thread.id) ?? thread) }}
-                </template>
-              </span>
-            </div>
-            <div class="agent-composer-footer">
               <div class="agent-reply-actions">
                 <button
                   v-if="isThreadStreaming(thread.id)"
@@ -1637,15 +1627,6 @@ function truncateText(text: string, maxLen: number) {
 function formatDuration(ms: number) {
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function formatUsageHint(summary: AgentCommentThreadSummary) {
-  const turns = summary.usageStats?.turns ?? 0;
-  const cached = summary.usageStats?.cacheReadTokens ?? 0;
-  if (cached > 0) {
-    return `${turns} 轮 · 缓存 ${cached.toLocaleString()} tokens`;
-  }
-  return turns > 0 ? `${turns} 轮` : "";
 }
 
 function proposalStatusLabel(status: AgentEditProposal["status"]) {
