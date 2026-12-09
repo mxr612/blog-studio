@@ -3,9 +3,11 @@ packages:
   - "packages/*"
   - "sdks/*"
 allowBuilds:
+  "@google/genai": false
   electron: true
   electron-winstaller: false
   esbuild: true
+  protobufjs: false
 minimumReleaseAgeExclude:
   - "@vue/language-core@3.4.0"
   - "vue-tsc@3.4.0"

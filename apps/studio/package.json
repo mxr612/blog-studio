@@ -21,6 +21,8 @@
     "dist:linux": "vite build && electron-builder --linux AppImage deb"
   },
   "dependencies": {
+    "@mariozechner/pi-agent-core": "^0.73.1",
+    "@mariozechner/pi-ai": "^0.73.1",
     "@mxr612/blog-cli": "workspace:*"
   },
   "devDependencies": {

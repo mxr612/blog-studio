@@ -1,0 +1,1583 @@
+import { Agent } from "@mariozechner/pi-agent-core";
+import { completeSimple, streamSimple } from "@mariozechner/pi-ai";
+import {
+  convertWritingMessagesToLlm,
+  prepareTurnMessages,
+  stripMemoryForCompaction,
+  transformWritingContext,
+  WRITING_AGENT_SYSTEM_PROMPT,
+} from "./context-pipeline.mjs";
+import { openAgentDatabase, renderArticleMemory } from "./db.mjs";
+import {
+  buildCompactDocDiff,
+  extractMarkdownOutline,
+  rebaseAnchorForMarkdownEdit,
+  resolveAnchorInMarkdown,
+} from "./document-utils.mjs";
+import {
+  defaultAgentSettingsPath,
+  readAgentSettings,
+  resolveEffectiveAgentRuntime,
+  resolvePiModel,
+  toPublicAgentSettings,
+  writeAgentSettings,
+} from "./settings.mjs";
+import { defaultPiAgentDir, readLocalPiConfig } from "./pi-config.mjs";
+import { createWritingTools } from "./tools.mjs";
+
+const SILENT_INTERNAL_TOOLS = new Set([
+  "update_memory",
+  "upsert_inline_note",
+  "remove_inline_note",
+]);
+
+const TOOL_LABELS = {
+  read_article: "阅读文章",
+  search_article: "检索正文",
+  read_citations: "检索文献",
+  list_comments: "查看其他评论",
+  propose_edit: "生成修改建议",
+  edit_article: "编辑正文",
+};
+
+const COMPACTION_MESSAGE_THRESHOLD = 36;
+const COMPACTION_CHAR_THRESHOLD = 48_000;
+
+function clipText(value, maxLen) {
+  const clean = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
+}
+
+export function summarizeToolArgs(toolName, rawArgs) {
+  const args =
+    rawArgs && typeof rawArgs === "object"
+      ? /** @type {Record<string, unknown>} */ (rawArgs)
+      : {};
+  if (toolName === "read_article") {
+    if (typeof args.sectionHeading === "string" && args.sectionHeading.trim()) {
+      return `章节「${clipText(args.sectionHeading, 32)}」`;
+    }
+    if (args.startLine || args.endLine) {
+      return `L${args.startLine ?? 1}–L${args.endLine ?? "末"}`;
+    }
+    return "正文前段";
+  }
+  if (toolName === "search_article") {
+    const q = clipText(args.query, 32);
+    return q ? `「${q}」` : "";
+  }
+  if (toolName === "read_citations") {
+    const q = clipText(args.query, 32);
+    return q ? `「${q}」` : "全部文献";
+  }
+  if (toolName === "list_comments") {
+    const st = String(args.status ?? "all");
+    return st === "open" ? "进行中" : st === "resolved" ? "已解决" : "全部";
+  }
+  if (toolName === "propose_edit") {
+    const r = clipText(args.rationale, 40);
+    return r || (!args.targetText ? "写入正文" : "正文改写");
+  }
+  if (toolName === "edit_article") {
+    const r = clipText(args.rationale, 40);
+    return r || (!args.targetText ? "写入正文" : "直接修改正文");
+  }
+  return "";
+}
+
+function extractToolResultText(result) {
+  if (!result || !Array.isArray(result.content)) return "";
+  return result.content
+    .filter((b) => b && b.type === "text" && typeof b.text === "string")
+    .map((b) => b.text)
+    .join("\n");
+}
+
+export function summarizeToolResult(toolName, result, isError) {
+  const rawText = extractToolResultText(result).trim();
+  const preview =
+    rawText.length > 1200 ? `${rawText.slice(0, 1200)}\n…` : rawText;
+
+  if (isError) {
+    return {
+      summary: clipText(rawText, 48) || "执行失败",
+      preview,
+    };
+  }
+
+  const details =
+    result?.details && typeof result.details === "object"
+      ? result.details
+      : {};
+
+  if (toolName === "read_article") {
+    const s = Number(details.startLine ?? 0);
+    const e = Number(details.endLine ?? 0);
+    if (s > 0 && e >= s) {
+      return {
+        summary: `已读 L${s}–L${e}${details.truncated ? "（已截断）" : ""}`,
+        preview,
+      };
+    }
+    return { summary: "已读取", preview };
+  }
+  if (toolName === "search_article") {
+    const n = Number(details.matchCount ?? 0);
+    return { summary: n > 0 ? `${n} 处匹配` : "无匹配", preview };
+  }
+  if (toolName === "read_citations") {
+    const n = Number(details.count ?? 0);
+    return { summary: `${n} 条文献`, preview };
+  }
+  if (toolName === "list_comments") {
+    const n = Number(details.count ?? 0);
+    return { summary: `${n} 条评论`, preview };
+  }
+  if (toolName === "propose_edit") {
+    return {
+      summary: details.ok === false ? "未匹配原文" : "已生成卡片",
+      preview,
+    };
+  }
+  if (toolName === "edit_article") {
+    return {
+      summary: details.ok === false ? "编辑未应用" : "已直接应用",
+      preview,
+    };
+  }
+  return { summary: "已完成", preview };
+}
+
+function extractAssistantText(message) {
+  if (!message || !Array.isArray(message.content)) return "";
+  return message.content
+    .filter((block) => block && block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("");
+}
+
+function summarizeTitleFromPrompt(prompt, anchor) {
+  const cleanPrompt = String(prompt ?? "").trim().replace(/\s+/g, " ");
+  if (cleanPrompt) {
+    return cleanPrompt.length > 36
+      ? `${cleanPrompt.slice(0, 36)}…`
+      : cleanPrompt;
+  }
+  const cleanQuote = String(anchor?.exact ?? "").trim().replace(/\s+/g, " ");
+  if (cleanQuote) {
+    return cleanQuote.length > 28 ? `${cleanQuote.slice(0, 28)}…` : cleanQuote;
+  }
+  return "新评论";
+}
+
+export function buildDisplayMessages(rawMessages, proposals) {
+  const proposalsByToolCall = new Map();
+  for (const p of proposals ?? []) {
+    if (p.toolCallId) proposalsByToolCall.set(p.toolCallId, p);
+  }
+
+  const toolResultsByCallId = new Map();
+  for (const msg of rawMessages ?? []) {
+    if (msg && msg.role === "toolResult" && msg.toolCallId) {
+      toolResultsByCallId.set(msg.toolCallId, msg);
+    }
+  }
+
+  /** @type {any[]} */
+  const display = [];
+  for (let i = 0; i < (rawMessages ?? []).length; i += 1) {
+    const msg = rawMessages[i];
+    if (!msg || typeof msg !== "object") continue;
+
+    if (msg.role === "user") {
+      const text =
+        typeof msg.content === "string"
+          ? msg.content
+          : Array.isArray(msg.content)
+            ? msg.content
+                .filter((b) => b && b.type === "text")
+                .map((b) => b.text)
+                .join("\n")
+            : "";
+      if (text.trim()) {
+        display.push({
+          id: `u_${i}`,
+          role: "user",
+          text,
+          timestamp: Number(msg.timestamp ?? Date.now()),
+        });
+      }
+      continue;
+    }
+
+    if (msg.role === "assistant") {
+      const text = extractAssistantText(msg);
+      const contentList = Array.isArray(msg.content) ? msg.content : [];
+      /** @type {any[]} */
+      const visibleTools = [];
+      /** @type {any[]} */
+      const stepBlocks = [];
+
+      for (let bIdx = 0; bIdx < contentList.length; bIdx += 1) {
+        const block = contentList[bIdx];
+        if (!block || typeof block !== "object") continue;
+
+        if (
+          block.type === "thinking" &&
+          typeof block.thinking === "string" &&
+          block.thinking.trim()
+        ) {
+          stepBlocks.push({
+            type: "thinking",
+            id: `blk_th_${i}_${bIdx}`,
+            text: block.thinking,
+          });
+          continue;
+        }
+
+        if (
+          block.type === "text" &&
+          typeof block.text === "string" &&
+          block.text.trim()
+        ) {
+          stepBlocks.push({
+            type: "text",
+            id: `blk_tx_${i}_${bIdx}`,
+            text: block.text,
+          });
+          continue;
+        }
+
+        if (block.type === "toolCall") {
+          if (SILENT_INTERNAL_TOOLS.has(block.name)) continue;
+          const resultMsg = toolResultsByCallId.get(block.id);
+          const isError = Boolean(resultMsg?.isError);
+          const summaryInfo = resultMsg
+            ? summarizeToolResult(block.name, resultMsg, isError)
+            : { summary: "已完成", preview: "" };
+          const proposal = proposalsByToolCall.get(block.id) ?? null;
+          const argSummary = summarizeToolArgs(block.name, block.arguments);
+          const durationMs =
+            resultMsg &&
+            typeof resultMsg.timestamp === "number" &&
+            typeof msg.timestamp === "number" &&
+            resultMsg.timestamp >= msg.timestamp
+              ? resultMsg.timestamp - msg.timestamp
+              : undefined;
+          const label = TOOL_LABELS[block.name] ?? block.name;
+
+          const toolEntry = {
+            toolCallId: block.id,
+            name: block.name,
+            label,
+            argSummary,
+            status: isError ? "error" : "done",
+            resultSummary: summaryInfo.summary,
+            resultPreview: summaryInfo.preview,
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            proposalId: proposal?.id ?? null,
+          };
+          visibleTools.push(toolEntry);
+          stepBlocks.push({
+            type: "tool",
+            id: `blk_tl_${i}_${bIdx}`,
+            ...toolEntry,
+          });
+          if (proposal) {
+            stepBlocks.push({
+              type: "proposal",
+              id: `blk_pr_${i}_${bIdx}`,
+              proposalId: proposal.id,
+            });
+          }
+        }
+      }
+
+      if (stepBlocks.length === 0) continue;
+
+      const lastDisplay = display[display.length - 1];
+      // Merge multi-step tool loop assistant messages of the same turn visually
+      if (lastDisplay && lastDisplay.role === "assistant") {
+        if (text.trim()) {
+          lastDisplay.text = lastDisplay.text
+            ? `${lastDisplay.text}\n\n${text}`
+            : text;
+        }
+        lastDisplay.tools.push(...visibleTools);
+        lastDisplay.blocks.push(...stepBlocks);
+        lastDisplay.timestamp = Number(msg.timestamp ?? lastDisplay.timestamp);
+      } else {
+        display.push({
+          id: `a_${i}`,
+          role: "assistant",
+          text,
+          tools: visibleTools,
+          blocks: stepBlocks,
+          stopReason: msg.stopReason ?? "stop",
+          timestamp: Number(msg.timestamp ?? Date.now()),
+        });
+      }
+    }
+  }
+  return display;
+}
+
+function estimateMessagesChars(messages) {
+  let total = 0;
+  for (const m of messages ?? []) {
+    try {
+      total += JSON.stringify(m).length;
+    } catch {
+      total += 500;
+    }
+  }
+  return total;
+}
+
+/**
+ * Create the main-process writing agent coordinator backed by Pi (`pi-agent-core`
+ * + `pi-ai`) and built-in `node:sqlite`.
+ *
+ * @param {{
+ *   dbPath?: string,
+ *   db?: ReturnType<typeof openAgentDatabase>,
+ *   settingsPath?: string,
+ *   piAgentDir?: string,
+ *   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+ *   readBibPool?: (doc: any) => Promise<string>,
+ *   onEvent?: (event: any) => void,
+ *   streamFn?: import("@mariozechner/pi-agent-core").StreamFn,
+ *   completeFn?: typeof completeSimple,
+ *   modelResolver?: (settings: any) => import("@mariozechner/pi-ai").Model<any>,
+ *   now?: () => number,
+ * }} [options]
+ */
+export function createWritingAgentCoordinator(options = {}) {
+  const db = options.db ?? openAgentDatabase(options.dbPath ?? ":memory:");
+  const ownsDb = !options.db;
+  const settingsPath = options.settingsPath ?? defaultAgentSettingsPath();
+  const env = options.env ?? process.env;
+  const piAgentDir = options.piAgentDir ?? defaultPiAgentDir(env);
+  const baseStreamFn = options.streamFn ?? streamSimple;
+  const completeFn = options.completeFn ?? completeSimple;
+  const modelResolver = options.modelResolver ?? resolvePiModel;
+  const now = options.now ?? (() => Date.now());
+
+  /** @type {Map<string, { agent: Agent | null, docKey: string, scopeType: string, liveDocumentRef: { current: any }, sessionAutoApprove?: boolean, editPermission?: string, acceptingSteers: boolean, aborted: boolean, earlySteerMessages: any[], queuedSteers: Array<{ steerId: string, text: string, timestamp: number }>, injectedSteerCount: number, donePromise: Promise<void>, resolveDone: () => void }>} */
+  const activeRuns = new Map();
+  /** @type {Map<string, { commentId: string, docKey: string, resolve: (decision: { approved: boolean, alwaysAllow?: boolean, reason?: string }) => void }>} */
+  const pendingApprovals = new Map();
+  /** @type {Set<Promise<unknown>>} */
+  const pendingConsolidations = new Set();
+  /** @type {"propose" | "ask" | "auto"} */
+  let lastKnownDefaultPermission = "propose";
+
+  function normalizeEditPermission(value) {
+    return value === "ask" || value === "auto" || value === "propose"
+      ? value
+      : null;
+  }
+
+  function rebaseDocAnchorsAfterEdit(scope, docKey, commentId, appliedEdit) {
+    if (
+      !appliedEdit ||
+      typeof appliedEdit.prevBody !== "string" ||
+      typeof appliedEdit.nextBody !== "string" ||
+      typeof appliedEdit.startOffset !== "number" ||
+      typeof appliedEdit.endOffset !== "number"
+    ) {
+      return;
+    }
+    const threads = db.listThreads(scope, docKey);
+    for (const t of threads) {
+      if (t.status !== "open" || t.scopeType !== "selection" || !t.anchor) {
+        continue;
+      }
+      const rebased = rebaseAnchorForMarkdownEdit(
+        appliedEdit.prevBody,
+        appliedEdit.nextBody,
+        appliedEdit,
+        t.anchor,
+      );
+      if (rebased.changed) {
+        db.updateThread(scope, docKey, t.id, {
+          anchor: rebased.anchor,
+          anchorStatus: rebased.status,
+          touchUpdatedAt: t.id === commentId,
+        });
+      }
+    }
+
+    const activeNotes = db.listNotes(scope, docKey, { status: "active" });
+    for (const note of activeNotes) {
+      if (!note.anchor) continue;
+      const rebased = rebaseAnchorForMarkdownEdit(
+        appliedEdit.prevBody,
+        appliedEdit.nextBody,
+        appliedEdit,
+        note.anchor,
+      );
+      if (rebased.changed && rebased.status === "attached") {
+        db.upsertNote(scope, docKey, {
+          id: note.id,
+          sectionHeading: note.sectionHeading,
+          anchor: rebased.anchor,
+          text: note.text,
+          source: note.source,
+          sourceCommentId: note.sourceCommentId,
+        });
+      }
+    }
+  }
+
+  function emit(event) {
+    try {
+      options.onEvent?.(event);
+    } catch {
+      // Renderer listeners must never break agent loops
+    }
+  }
+
+  function toThreadSummary(thread, proposals, currentMarkdown) {
+    let anchorStatus = thread.anchorStatus;
+    if (
+      thread.scopeType === "selection" &&
+      thread.anchor &&
+      typeof currentMarkdown === "string"
+    ) {
+      anchorStatus = resolveAnchorInMarkdown(
+        currentMarkdown,
+        thread.anchor,
+      ).status;
+    }
+    const list = proposals ?? db.listProposals(thread.id);
+    const pendingProposalCount = list.filter(
+      (p) => p.status === "pending",
+    ).length;
+
+    return {
+      id: thread.id,
+      docKey: thread.docKey,
+      scopeType: thread.scopeType,
+      status: thread.status,
+      title: thread.title,
+      anchor: thread.anchor,
+      anchorStatus,
+      editPermission:
+        normalizeEditPermission(thread.editPermission) ??
+        lastKnownDefaultPermission,
+      pendingProposalCount,
+      isStreaming: activeRuns.has(thread.id),
+      usageStats: thread.usageStats,
+      createdAt: thread.createdAt,
+      updatedAt: thread.updatedAt,
+    };
+  }
+
+  async function getSettings() {
+    const raw = await readAgentSettings(settingsPath);
+    const localPi = readLocalPiConfig({ piAgentDir, env });
+    lastKnownDefaultPermission =
+      normalizeEditPermission(raw.editPermission) ?? "propose";
+    return toPublicAgentSettings(raw, { localPi, piAgentDir, env });
+  }
+
+  async function saveSettings(patch) {
+    const saved = await writeAgentSettings(settingsPath, patch);
+    const localPi = readLocalPiConfig({ piAgentDir, env });
+    lastKnownDefaultPermission =
+      normalizeEditPermission(saved.editPermission) ?? "propose";
+    return toPublicAgentSettings(saved, { localPi, piAgentDir, env });
+  }
+
+  async function testSettings(overridePatch) {
+    const stored = await readAgentSettings(settingsPath);
+    const candidate = overridePatch
+      ? {
+          ...stored,
+          ...overridePatch,
+          apiKey:
+            typeof overridePatch.apiKey === "string" &&
+            overridePatch.apiKey.trim()
+              ? overridePatch.apiKey.trim()
+              : overridePatch.clearApiKey === true
+                ? ""
+                : stored.apiKey,
+        }
+      : stored;
+
+    const runtime = resolveEffectiveAgentRuntime(candidate, {
+      piAgentDir,
+      env,
+      modelResolver,
+    });
+    if (!runtime.model || (!runtime.configured && !options.completeFn)) {
+      return {
+        ok: false,
+        error:
+          runtime.error ||
+          "请先填写完整的模型和 API Key（自定义接口还需填写 Base URL）。",
+      };
+    }
+
+    try {
+      const reply = await completeFn(
+        runtime.model,
+        {
+          systemPrompt: "Reply with OK.",
+          messages: [
+            {
+              role: "user",
+              content: "Reply OK",
+              timestamp: now(),
+            },
+          ],
+        },
+        {
+          apiKey: runtime.apiKey,
+          maxTokens: 16,
+          temperature: 0,
+        },
+      );
+      if (reply.stopReason === "error") {
+        return {
+          ok: false,
+          error: reply.errorMessage || "模型请求失败",
+        };
+      }
+      return {
+        ok: true,
+        model: runtime.model.id,
+        provider: runtime.displayProvider,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  function listComments(scope, docKey, currentMarkdown) {
+    const threads = db.listThreads(scope, docKey);
+    return threads.map((t) =>
+      toThreadSummary(t, db.listProposals(t.id), currentMarkdown),
+    );
+  }
+
+  function getComment(scope, docKey, commentId, currentMarkdown) {
+    const thread = db.getThread(scope, docKey, commentId);
+    if (!thread) return null;
+    const rawMessages = db.loadSessionMessages(commentId);
+    const proposals = db.listProposals(commentId);
+    return {
+      ...toThreadSummary(thread, proposals, currentMarkdown),
+      messages: buildDisplayMessages(rawMessages, proposals),
+      proposals,
+    };
+  }
+
+  async function maybeCompactSession({
+    scope,
+    docKey,
+    commentId,
+    thread,
+    existingMessages,
+    apiKey,
+    model,
+  }) {
+    if (
+      existingMessages.length < COMPACTION_MESSAGE_THRESHOLD &&
+      estimateMessagesChars(existingMessages) < COMPACTION_CHAR_THRESHOLD
+    ) {
+      return { messages: existingMessages, thread };
+    }
+    const keepTailCount = 8;
+    if (existingMessages.length <= keepTailCount) {
+      return { messages: existingMessages, thread };
+    }
+
+    const headToCompact = stripMemoryForCompaction(
+      existingMessages.slice(0, existingMessages.length - keepTailCount),
+    );
+    const llmHead = convertWritingMessagesToLlm(headToCompact);
+    if (llmHead.length === 0) {
+      return { messages: existingMessages, thread };
+    }
+
+    try {
+      const summaryMsg = await completeFn(
+        model,
+        {
+          systemPrompt:
+            "Summarize this editorial discussion concisely, preserving unresolved questions, stylistic choices, and edit rationale. Output plain bullet points.",
+          messages: [
+            ...llmHead,
+            {
+              role: "user",
+              content: "Summarize the conversation above concisely.",
+              timestamp: now(),
+            },
+          ],
+        },
+        {
+          apiKey,
+          maxTokens: 600,
+          temperature: 0.1,
+        },
+      );
+      if (summaryMsg.stopReason === "error") {
+        return { messages: existingMessages, thread };
+      }
+      const summaryText = extractAssistantText(summaryMsg).trim();
+      if (!summaryText) {
+        return { messages: existingMessages, thread };
+      }
+      db.appendCompaction(commentId, summaryText, null);
+      const tail = existingMessages.slice(-keepTailCount);
+      db.appendSessionEntries(commentId, tail);
+      // Reset memory injection cursor so latest global memory is re-injected cleanly after compaction
+      const resetThread = db.updateThread(scope, docKey, commentId, {
+        injectedMemoryVersion: 0,
+        knownMemoryVersion: 0,
+      });
+      return {
+        messages: db.loadSessionMessages(commentId),
+        thread: resetThread ?? thread,
+      };
+    } catch {
+      return { messages: existingMessages, thread };
+    }
+  }
+
+  async function executeTurn({ scope, docKey, commentId, prompt, document }) {
+    const cleanPrompt = String(prompt ?? "").trim();
+    if (!cleanPrompt) {
+      throw new Error("评论内容不能为空");
+    }
+    if (activeRuns.has(commentId)) {
+      throw new Error("该评论正在生成回复，请等待完成或先停止当前生成。");
+    }
+
+    const settings = await readAgentSettings(settingsPath);
+    const runtime = resolveEffectiveAgentRuntime(settings, {
+      piAgentDir,
+      env,
+      modelResolver,
+    });
+    if (!runtime.model || (!runtime.configured && !options.streamFn)) {
+      throw new Error(
+        runtime.error || "尚未配置写作助手模型或 API Key，请先打开设置完成配置。",
+      );
+    }
+
+    let thread = db.getThread(scope, docKey, commentId);
+    if (!thread) {
+      throw new Error("找不到对应的评论会话。");
+    }
+
+    const threadPermission =
+      normalizeEditPermission(thread.editPermission) ??
+      normalizeEditPermission(runtime.editPermission) ??
+      "propose";
+    lastKnownDefaultPermission =
+      normalizeEditPermission(settings.editPermission) ??
+      lastKnownDefaultPermission;
+
+    const model = runtime.model;
+    const docSnapshot = {
+      title: String(document?.title ?? ""),
+      tags: Array.isArray(document?.tags) ? document.tags.map(String) : [],
+      body: String(document?.body ?? ""),
+      docRevision: Number(document?.docRevision ?? 0),
+      bibliography:
+        typeof document?.bibliography === "string" ? document.bibliography : "",
+      postId: document?.postId ?? null,
+      localFilePath: document?.localFilePath ?? null,
+    };
+
+    let resolveDone = () => {};
+    const donePromise = new Promise((resolve) => {
+      resolveDone = resolve;
+    });
+    const liveDocumentRef = { current: docSnapshot };
+    const runState = {
+      agent: null,
+      docKey,
+      scopeType: thread.scopeType,
+      liveDocumentRef,
+      sessionAutoApprove: false,
+      editPermission: threadPermission,
+      acceptingSteers: true,
+      aborted: false,
+      earlySteerMessages: [],
+      queuedSteers: [],
+      injectedSteerCount: 0,
+      donePromise,
+      resolveDone,
+    };
+    activeRuns.set(commentId, runState);
+
+    try {
+      let existingMessages = db.loadSessionMessages(commentId);
+      if (existingMessages.length > 0 && (runtime.configured || options.completeFn)) {
+        const compacted = await maybeCompactSession({
+          scope,
+          docKey: runState.docKey,
+          commentId,
+          thread,
+          existingMessages,
+          apiKey: runtime.apiKey,
+          model,
+        });
+        existingMessages = compacted.messages;
+        thread = compacted.thread;
+      }
+
+      // Turn-boundary snapshot: resolve memory + active virtual inline notes once
+      const latestMemory = db.getMemory(scope, runState.docKey);
+      const activeNotes = db.resolveActiveNotesForMarkdown(
+        scope,
+        runState.docKey,
+        docSnapshot.body,
+      );
+
+      const turnPrep = prepareTurnMessages({
+        existingMessages,
+        thread,
+        latestMemory,
+        docSnapshot,
+        activeNotes,
+        userText: cleanPrompt,
+        editPermission: runState.editPermission,
+        now: now(),
+      });
+
+      // Self-write cache optimization: track whether only this session bumped memory
+      let sessionKnownMemoryVersion = turnPrep.nextKnownMemoryVersion;
+      let sessionInjectedMemoryVersion = turnPrep.nextInjectedMemoryVersion;
+
+      const tools = createWritingTools({
+        db,
+        scope,
+        docKey: runState.docKey,
+        getDocKey: () => runState.docKey,
+        commentId,
+        getDocument: () => liveDocumentRef.current,
+        readBibPool: options.readBibPool,
+        onProposalCreated: (proposal) => {
+          emit({
+            type: "proposal_created",
+            docKey: runState.docKey,
+            commentId,
+            proposal,
+          });
+        },
+        onDocumentEdited: (editPayload) => {
+          liveDocumentRef.current = {
+            ...liveDocumentRef.current,
+            body: editPayload.nextBody,
+            docRevision: Number(liveDocumentRef.current.docRevision ?? 0) + 1,
+          };
+          rebaseDocAnchorsAfterEdit(scope, runState.docKey, commentId, editPayload);
+          emit({
+            type: "document_edited",
+            docKey: runState.docKey,
+            commentId,
+            toolCallId: editPayload.toolCallId,
+            prevBody: editPayload.prevBody,
+            nextBody: editPayload.nextBody,
+            startOffset: editPayload.startOffset,
+            endOffset: editPayload.endOffset,
+            rationale: editPayload.rationale,
+          });
+          emit({
+            type: "comments_changed",
+            docKey: runState.docKey,
+          });
+        },
+        onSelfMemoryWrite: (prevVersion, newVersion) => {
+          if (prevVersion === sessionKnownMemoryVersion) {
+            sessionKnownMemoryVersion = newVersion;
+          }
+        },
+      });
+
+      const wrappedStreamFn = (reqModel, reqContext, reqOptions) =>
+        baseStreamFn(reqModel, reqContext, {
+          ...reqOptions,
+          cacheRetention: runtime.cacheRetention,
+        });
+
+      const agent = new Agent({
+        initialState: {
+          systemPrompt: WRITING_AGENT_SYSTEM_PROMPT,
+          model,
+          thinkingLevel: runtime.thinkingLevel,
+          tools,
+          messages: existingMessages,
+        },
+        steeringMode: "all",
+        transformContext: transformWritingContext,
+        convertToLlm: convertWritingMessagesToLlm,
+        streamFn: wrappedStreamFn,
+        getApiKey: () => runtime.apiKey,
+        sessionId: `${docKey}:${commentId}`,
+        beforeToolCall: async ({ toolCall, args }, signal) => {
+          if (toolCall.name !== "edit_article") return undefined;
+          const latestThread = db.getThread(scope, runState.docKey, commentId);
+          const effectivePerm =
+            normalizeEditPermission(latestThread?.editPermission) ??
+            runState.editPermission ??
+            "propose";
+          if (effectivePerm === "auto" || runState.sessionAutoApprove) {
+            return undefined;
+          }
+          if (effectivePerm === "propose") {
+            return {
+              block: true,
+              reason:
+                "当前授权策略为「仅建议」，不允许直接编辑正文。请改用 propose_edit 提交修改建议卡片供作者审阅。",
+            };
+          }
+          if (signal?.aborted) {
+            return { block: true, reason: "已停止生成" };
+          }
+
+          const requestId = `appr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const typedArgs =
+            args && typeof args === "object"
+              ? /** @type {Record<string, unknown>} */ (args)
+              : {};
+          emit({
+            type: "edit_approval_request",
+            docKey: runState.docKey,
+            commentId,
+            requestId,
+            toolCallId: toolCall.id,
+            targetText: String(typedArgs.targetText ?? ""),
+            replacement: String(typedArgs.replacement ?? ""),
+            rationale: String(typedArgs.rationale ?? ""),
+          });
+
+          const decision = await new Promise((resolve) => {
+            const onAbort = () => {
+              if (pendingApprovals.delete(requestId)) {
+                resolve({ approved: false, reason: "已停止生成" });
+              }
+            };
+            const finish = (res) => {
+              signal?.removeEventListener("abort", onAbort);
+              pendingApprovals.delete(requestId);
+              resolve(res);
+            };
+            pendingApprovals.set(requestId, {
+              commentId,
+              docKey: runState.docKey,
+              resolve: finish,
+            });
+            signal?.addEventListener("abort", onAbort, { once: true });
+          });
+
+          if (decision.alwaysAllow) {
+            runState.sessionAutoApprove = true;
+          }
+          emit({
+            type: "edit_approval_resolved",
+            docKey: runState.docKey,
+            commentId,
+            requestId,
+            approved: Boolean(decision.approved),
+          });
+          if (decision.approved) {
+            return undefined;
+          }
+          return {
+            block: true,
+            reason:
+              decision.reason ||
+              "作者拒绝了此次直接编辑请求，请改用 propose_edit 提交建议或仅给出文字说明。",
+          };
+        },
+      });
+
+      runState.agent = agent;
+      if (runState.earlySteerMessages.length > 0) {
+        for (const earlyMsg of runState.earlySteerMessages) {
+          agent.steer(earlyMsg);
+        }
+        runState.earlySteerMessages.length = 0;
+      }
+      emit({
+        type: "turn_start",
+        docKey: runState.docKey,
+        commentId,
+        userText: cleanPrompt,
+      });
+
+      let turnError = null;
+      const toolStartTimes = new Map();
+      const unsubscribe = agent.subscribe((ev) => {
+        if (
+          ev.type === "message_start" &&
+          ev.message?.role === "user" &&
+          typeof ev.message.steerId === "string"
+        ) {
+          const sid = ev.message.steerId;
+          runState.queuedSteers = runState.queuedSteers.filter(
+            (q) => q.steerId !== sid,
+          );
+          runState.injectedSteerCount += 1;
+          emit({
+            type: "steer_injected",
+            docKey: runState.docKey,
+            commentId,
+            steerId: sid,
+            text:
+              typeof ev.message.content === "string" ? ev.message.content : "",
+            timestamp: Number(ev.message.timestamp ?? now()),
+          });
+        } else if (ev.type === "message_update") {
+          const sub = ev.assistantMessageEvent;
+          if (sub.type === "thinking_delta") {
+            emit({
+              type: "thinking_delta",
+              docKey: runState.docKey,
+              commentId,
+              delta: sub.delta,
+            });
+          } else if (sub.type === "text_delta") {
+            emit({
+              type: "text_delta",
+              docKey: runState.docKey,
+              commentId,
+              delta: sub.delta,
+            });
+          }
+        } else if (ev.type === "tool_execution_start") {
+          if (!SILENT_INTERNAL_TOOLS.has(ev.toolName)) {
+            toolStartTimes.set(ev.toolCallId, Date.now());
+            emit({
+              type: "tool_start",
+              docKey: runState.docKey,
+              commentId,
+              toolCallId: ev.toolCallId,
+              toolName: ev.toolName,
+              label: TOOL_LABELS[ev.toolName] ?? ev.toolName,
+              argSummary: summarizeToolArgs(ev.toolName, ev.args),
+            });
+          }
+        } else if (ev.type === "tool_execution_end") {
+          if (!SILENT_INTERNAL_TOOLS.has(ev.toolName)) {
+            const startedAt = toolStartTimes.get(ev.toolCallId);
+            toolStartTimes.delete(ev.toolCallId);
+            const durationMs =
+              typeof startedAt === "number"
+                ? Math.max(0, Date.now() - startedAt)
+                : undefined;
+            const summaryInfo = summarizeToolResult(
+              ev.toolName,
+              ev.result,
+              ev.isError,
+            );
+            emit({
+              type: "tool_end",
+              docKey: runState.docKey,
+              commentId,
+              toolCallId: ev.toolCallId,
+              toolName: ev.toolName,
+              isError: ev.isError,
+              ...(durationMs !== undefined ? { durationMs } : {}),
+              resultSummary: summaryInfo.summary,
+              resultPreview: summaryInfo.preview,
+            });
+          }
+        } else if (
+          ev.type === "turn_end" &&
+          ev.message.role === "assistant" &&
+          (ev.message.stopReason === "error" ||
+            ev.message.stopReason === "aborted")
+        ) {
+          turnError =
+            ev.message.errorMessage ||
+            (ev.message.stopReason === "aborted" ? "已停止生成" : "请求失败");
+        }
+      });
+
+      try {
+        await agent.prompt(turnPrep.appendedMessages);
+        await agent.waitForIdle();
+        while (!runState.aborted && agent.hasQueuedMessages()) {
+          const lastMsg = agent.state.messages[agent.state.messages.length - 1];
+          if (
+            !lastMsg ||
+            (lastMsg.role === "assistant" &&
+              (lastMsg.stopReason === "error" || lastMsg.stopReason === "aborted"))
+          ) {
+            agent.clearAllQueues();
+            break;
+          }
+          await agent.continue();
+          await agent.waitForIdle();
+        }
+        runState.acceptingSteers = false;
+      } catch (error) {
+        runState.acceptingSteers = false;
+        turnError = error instanceof Error ? error.message : String(error);
+      } finally {
+        runState.acceptingSteers = false;
+        unsubscribe();
+      }
+
+      const addedMessages = agent.state.messages.slice(existingMessages.length);
+      const assistantReplies = addedMessages.filter((m) => m.role === "assistant");
+      const lastAssistant = assistantReplies[assistantReplies.length - 1];
+      const hasUsableContent = addedMessages.some(
+        (m) =>
+          m.role === "toolResult" ||
+          (m.role === "assistant" && extractAssistantText(m).trim().length > 0),
+      );
+
+      if (
+        lastAssistant &&
+        lastAssistant.stopReason === "error" &&
+        !hasUsableContent
+      ) {
+        const msg =
+          turnError || lastAssistant.errorMessage || "模型调用失败，请检查配置后重试。";
+        emit({
+          type: "turn_error",
+          docKey: runState.docKey,
+          commentId,
+          error: msg,
+        });
+        throw new Error(msg);
+      }
+
+      if (
+        lastAssistant &&
+        lastAssistant.stopReason === "aborted" &&
+        !hasUsableContent
+      ) {
+        const detail = getComment(scope, runState.docKey, commentId, docSnapshot.body);
+        emit({
+          type: "turn_end",
+          docKey: runState.docKey,
+          commentId,
+          thread: detail,
+          aborted: true,
+        });
+        return detail ?? thread;
+      }
+
+      // Persist added messages to SQLite
+      db.appendSessionEntries(commentId, addedMessages);
+
+      const prevUsage = thread.usageStats ?? {
+        turns: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      };
+      let turnInput = 0;
+      let turnOutput = 0;
+      let turnCacheRead = 0;
+      let turnCacheWrite = 0;
+      for (const msg of assistantReplies) {
+        turnInput += Number(msg.usage?.input ?? 0);
+        turnOutput += Number(msg.usage?.output ?? 0);
+        turnCacheRead += Number(msg.usage?.cacheRead ?? 0);
+        turnCacheWrite += Number(msg.usage?.cacheWrite ?? 0);
+      }
+
+      const finalDocBody = liveDocumentRef.current.body;
+      const finalDocRevision = liveDocumentRef.current.docRevision;
+      const refreshedThread = db.getThread(scope, runState.docKey, commentId);
+      const finalAnchorStatus =
+        finalDocBody !== docSnapshot.body && refreshedThread
+          ? refreshedThread.anchorStatus
+          : turnPrep.nextAnchorStatus;
+
+      const updatedThread = db.updateThread(scope, runState.docKey, commentId, {
+        injectedMemoryVersion: sessionInjectedMemoryVersion,
+        knownMemoryVersion: sessionKnownMemoryVersion,
+        lastSeenDocRevision: finalDocRevision,
+        lastSeenBody: finalDocBody,
+        anchorStatus: finalAnchorStatus,
+        lastLlmCallAt: now(),
+        usageStats: {
+          turns: prevUsage.turns + 1 + runState.injectedSteerCount,
+          inputTokens: prevUsage.inputTokens + turnInput,
+          outputTokens: prevUsage.outputTokens + turnOutput,
+          cacheReadTokens: prevUsage.cacheReadTokens + turnCacheRead,
+          cacheWriteTokens: prevUsage.cacheWriteTokens + turnCacheWrite,
+        },
+      });
+
+      const detail = getComment(scope, runState.docKey, commentId, finalDocBody);
+      emit({
+        type: "turn_end",
+        docKey: runState.docKey,
+        commentId,
+        thread: detail,
+        aborted: lastAssistant?.stopReason === "aborted",
+      });
+      emit({
+        type: "comments_changed",
+        docKey: runState.docKey,
+      });
+      return detail ?? updatedThread;
+    } finally {
+      runState.acceptingSteers = false;
+      activeRuns.delete(commentId);
+      resolveDone();
+    }
+  }
+
+  async function createComment(scope, docKey, input) {
+    const scopeType = input?.scopeType === "document" ? "document" : "selection";
+    const anchor = scopeType === "selection" ? (input?.anchor ?? null) : null;
+    const prompt = String(input?.prompt ?? "").trim();
+    if (!prompt) {
+      throw new Error("请输入评论内容");
+    }
+    const settings = await readAgentSettings(settingsPath);
+    const requestedPerm = normalizeEditPermission(input?.editPermission);
+    const threadPerm =
+      requestedPerm ??
+      normalizeEditPermission(settings.editPermission) ??
+      "propose";
+    if (requestedPerm && requestedPerm !== settings.editPermission) {
+      await writeAgentSettings(settingsPath, { editPermission: threadPerm });
+    }
+    lastKnownDefaultPermission = threadPerm;
+
+    const thread = db.createThread(scope, docKey, {
+      scopeType,
+      anchor,
+      editPermission: threadPerm,
+      title: summarizeTitleFromPrompt(prompt, anchor),
+      lastSeenDocRevision: Number(input?.document?.docRevision ?? 0),
+      lastSeenBody: String(input?.document?.body ?? ""),
+    });
+    emit({
+      type: "comment_created",
+      docKey,
+      commentId: thread.id,
+      clientRequestId: input?.clientRequestId ?? null,
+      thread: {
+        ...toThreadSummary(thread, [], input?.document?.body),
+        isStreaming: true,
+        messages: [
+          {
+            id: `pending_u_${thread.id}`,
+            role: "user",
+            text: prompt,
+            timestamp: now(),
+          },
+        ],
+        proposals: [],
+      },
+    });
+    emit({
+      type: "comments_changed",
+      docKey,
+    });
+    try {
+      return await executeTurn({
+        scope,
+        docKey,
+        commentId: thread.id,
+        prompt,
+        document: input?.document ?? {},
+      });
+    } catch (error) {
+      // Remove empty brand-new thread if initial call errored before producing anything
+      const msgs = db.loadSessionMessages(thread.id);
+      if (msgs.length === 0) {
+        db.deleteThread(scope, docKey, thread.id);
+        emit({ type: "comments_changed", docKey });
+      }
+      throw error;
+    }
+  }
+
+  async function replyComment(scope, docKey, input) {
+    return executeTurn({
+      scope,
+      docKey,
+      commentId: String(input?.commentId ?? ""),
+      prompt: input?.prompt,
+      document: input?.document ?? {},
+    });
+  }
+
+  async function steerComment(_scope, _docKey, input) {
+    const commentId = String(input?.commentId ?? "");
+    const cleanPrompt = String(input?.prompt ?? "").trim();
+    if (!cleanPrompt) {
+      throw new Error("评论内容不能为空");
+    }
+
+    const run = activeRuns.get(commentId);
+    if (!run) {
+      return { ok: false, status: "not_running" };
+    }
+    if (!run.acceptingSteers) {
+      await run.donePromise;
+      return { ok: false, status: "not_running" };
+    }
+
+    const ts = now();
+    const steerId = `steer_${ts}_${Math.random().toString(36).slice(2, 8)}`;
+    /** @type {any[]} */
+    const messagesToEnqueue = [];
+
+    const incomingDoc = input?.document;
+    if (incomingDoc && typeof incomingDoc.body === "string") {
+      const nextRev = Number(incomingDoc.docRevision ?? -1);
+      const prevRev = Number(run.liveDocumentRef.current.docRevision ?? 0);
+      const prevBody = String(run.liveDocumentRef.current.body ?? "");
+      if (nextRev > prevRev && incomingDoc.body !== prevBody) {
+        const diff = buildCompactDocDiff(prevBody, incomingDoc.body, {
+          maxChars: 2000,
+        });
+        run.liveDocumentRef.current = {
+          ...run.liveDocumentRef.current,
+          title:
+            typeof incomingDoc.title === "string"
+              ? incomingDoc.title
+              : run.liveDocumentRef.current.title,
+          tags: Array.isArray(incomingDoc.tags)
+            ? incomingDoc.tags.map(String)
+            : run.liveDocumentRef.current.tags,
+          body: incomingDoc.body,
+          docRevision: nextRev,
+          bibliography:
+            typeof incomingDoc.bibliography === "string"
+              ? incomingDoc.bibliography
+              : run.liveDocumentRef.current.bibliography,
+        };
+        if (diff) {
+          messagesToEnqueue.push({
+            role: "custom",
+            customType: "turn-context",
+            docRevision: nextRev,
+            scope: run.scopeType,
+            editPermission: run.editPermission,
+            renderedText: `<article_update doc_revision="${nextRev}">\n作者在插话前修改了文章正文：\n${diff}\n</article_update>`,
+            timestamp: ts,
+          });
+        }
+      }
+    }
+
+    messagesToEnqueue.push({
+      role: "user",
+      content: cleanPrompt,
+      timestamp: ts,
+      steerId,
+    });
+
+    run.queuedSteers.push({ steerId, text: cleanPrompt, timestamp: ts });
+    if (run.agent) {
+      for (const m of messagesToEnqueue) {
+        run.agent.steer(m);
+      }
+    } else {
+      run.earlySteerMessages.push(...messagesToEnqueue);
+    }
+
+    emit({
+      type: "steer_queued",
+      docKey: run.docKey,
+      commentId,
+      steerId,
+      text: cleanPrompt,
+      timestamp: ts,
+    });
+    return { ok: true, status: "queued", steerId };
+  }
+
+  function respondEditApproval(requestId, decision) {
+    const id = String(requestId ?? "");
+    const pending = pendingApprovals.get(id);
+    if (!pending) return { ok: false };
+    pending.resolve({
+      approved: Boolean(decision?.approved),
+      alwaysAllow: Boolean(decision?.alwaysAllow),
+      reason:
+        typeof decision?.reason === "string" ? decision.reason : undefined,
+    });
+    return { ok: true };
+  }
+
+  function abortTurn(commentId) {
+    const cid = String(commentId);
+    for (const [reqId, pending] of pendingApprovals.entries()) {
+      if (pending.commentId === cid) {
+        pending.resolve({ approved: false, reason: "已停止生成" });
+        pendingApprovals.delete(reqId);
+      }
+    }
+    const run = activeRuns.get(cid);
+    if (!run) return { ok: false };
+    run.aborted = true;
+    run.acceptingSteers = false;
+    run.earlySteerMessages.length = 0;
+    run.queuedSteers.length = 0;
+    run.agent?.clearAllQueues();
+    if (!run.agent) return { ok: true };
+    run.agent.abort();
+    return { ok: true };
+  }
+
+  async function consolidateResolvedThread(scope, docKey, commentId, document) {
+    const settings = await readAgentSettings(settingsPath);
+    const runtime = resolveEffectiveAgentRuntime(settings, {
+      piAgentDir,
+      env,
+      modelResolver,
+    });
+    if (!runtime.model || (!runtime.configured && !options.completeFn)) return;
+
+    const thread = db.getThread(scope, docKey, commentId);
+    if (!thread || thread.status !== "resolved") return;
+    if ((thread.usageStats?.turns ?? 0) === 0) return;
+
+    const rawMessages = db.loadSessionMessages(commentId);
+    const display = buildDisplayMessages(rawMessages, []);
+    if (display.length < 2) return;
+
+    const memory = db.getMemory(scope, docKey);
+    const outline = extractMarkdownOutline(String(document?.body ?? ""));
+    const transcriptText = display
+      .slice(-8)
+      .map((m) => `${m.role === "user" ? "作者" : "助手"}: ${m.text}`)
+      .join("\n\n");
+
+    const response = await completeFn(
+      runtime.model,
+      {
+        systemPrompt:
+          'You extract ONLY high-signal, durable editorial decisions from a resolved comment thread. Return strict JSON: {"globalOps": [], "inlineNotes": []}. Use globalOps (same schema as update_memory: set_thesis | upsert_item with slot toneAndStyleRules/structureDecisions/terminologyAndFacts) ONLY for article-wide rules not already in current memory. Use inlineNotes ([{sectionHeading, text}]) ONLY for concise section-specific decisions worth remembering later. If nothing new needs saving, return empty arrays.',
+        messages: [
+          {
+            role: "user",
+            content: [
+              renderArticleMemory(memory) || "<article_memory empty=\"true\" />",
+              `Outline:\n${outline.map((h) => `${"#".repeat(h.level)} ${h.text}`).join("\n")}`,
+              `Thread (${thread.scopeType}):\n${transcriptText}`,
+            ].join("\n\n"),
+            timestamp: now(),
+          },
+        ],
+      },
+      {
+        apiKey: runtime.apiKey,
+        maxTokens: 500,
+        temperature: 0,
+      },
+    );
+
+    if (response.stopReason === "error") return;
+    const rawText = extractAssistantText(response).trim();
+    const jsonMatch = /\{[\s\S]*\}/.exec(rawText);
+    if (!jsonMatch?.[0]) return;
+    const parsed = JSON.parse(jsonMatch[0]);
+
+    if (Array.isArray(parsed.globalOps) && parsed.globalOps.length > 0) {
+      db.applyMemoryPatch(scope, docKey, {
+        ops: parsed.globalOps,
+        source: "consolidator",
+        sourceCommentId: commentId,
+        reason: "post-resolve consolidation",
+        basedOnDocRevision: Number(document?.docRevision ?? 0),
+      });
+    }
+    if (Array.isArray(parsed.inlineNotes)) {
+      for (const note of parsed.inlineNotes) {
+        if (note && typeof note.text === "string" && note.text.trim()) {
+          db.upsertNote(scope, docKey, {
+            sectionHeading:
+              typeof note.sectionHeading === "string"
+                ? note.sectionHeading
+                : null,
+            text: note.text.trim(),
+            source: "consolidator",
+            sourceCommentId: commentId,
+          });
+        }
+      }
+    }
+  }
+
+  function resolveComment(scope, docKey, commentId, input) {
+    const nextStatus = input?.resolved === false ? "open" : "resolved";
+    const updated = db.updateThread(scope, docKey, commentId, {
+      status: nextStatus,
+    });
+    if (!updated) return null;
+
+    if (nextStatus === "resolved" && input?.document) {
+      const task = consolidateResolvedThread(
+        scope,
+        docKey,
+        commentId,
+        input.document,
+      )
+        .catch(() => {})
+        .finally(() => {
+          pendingConsolidations.delete(task);
+        });
+      pendingConsolidations.add(task);
+    }
+
+    emit({ type: "comments_changed", docKey });
+    return toThreadSummary(
+      updated,
+      db.listProposals(commentId),
+      input?.document?.body,
+    );
+  }
+
+  async function updateCommentPermission(scope, docKey, commentId, editPermission) {
+    const perm = normalizeEditPermission(editPermission);
+    if (!perm) {
+      throw new Error("无效的编辑授权级别");
+    }
+    const cid = String(commentId ?? "");
+    const updated = db.updateThread(scope, docKey, cid, {
+      editPermission: perm,
+      touchUpdatedAt: false,
+    });
+    if (!updated) return null;
+
+    await writeAgentSettings(settingsPath, { editPermission: perm });
+    lastKnownDefaultPermission = perm;
+
+    const run = activeRuns.get(cid);
+    if (run) {
+      run.editPermission = perm;
+      if (perm !== "auto") {
+        run.sessionAutoApprove = false;
+      }
+    }
+
+    emit({ type: "comments_changed", docKey });
+    return toThreadSummary(updated, db.listProposals(cid));
+  }
+
+  function deleteComment(scope, docKey, commentId) {
+    abortTurn(commentId);
+    const deleted = db.deleteThread(scope, docKey, commentId);
+    if (deleted) {
+      emit({ type: "comments_changed", docKey });
+    }
+    return { ok: deleted };
+  }
+
+  function updateProposalStatus(
+    scope,
+    docKey,
+    commentId,
+    proposalId,
+    status,
+    appliedEdit,
+  ) {
+    const thread = db.getThread(scope, docKey, commentId);
+    if (!thread) return null;
+    const updated = db.updateProposalStatus(commentId, proposalId, status);
+
+    if (status === "accepted" && appliedEdit) {
+      rebaseDocAnchorsAfterEdit(scope, docKey, commentId, appliedEdit);
+    }
+
+    emit({ type: "comments_changed", docKey });
+    return updated;
+  }
+
+  function updateCommentAnchors(scope, docKey, updates) {
+    let updatedCount = 0;
+    for (const item of Array.isArray(updates) ? updates : []) {
+      const cid = String(item?.commentId ?? "");
+      if (!cid || !item?.anchor || typeof item.anchor !== "object") continue;
+      const existing = db.getThread(scope, docKey, cid);
+      if (
+        !existing ||
+        existing.status !== "open" ||
+        existing.scopeType !== "selection"
+      ) {
+        continue;
+      }
+      db.updateThread(scope, docKey, cid, {
+        anchor: item.anchor,
+        anchorStatus: item.anchorStatus === "detached" ? "detached" : "attached",
+        touchUpdatedAt: false,
+      });
+      updatedCount += 1;
+    }
+    return { ok: true, updatedCount };
+  }
+
+  function migrateDoc(scope, fromKey, toKey) {
+    const migrated = db.migrateDoc(scope, fromKey, toKey);
+    for (const run of activeRuns.values()) {
+      if (run.docKey === fromKey) {
+        run.docKey = toKey;
+      }
+    }
+    return { ok: migrated };
+  }
+
+  async function flushConsolidations() {
+    await Promise.allSettled([...pendingConsolidations]);
+  }
+
+  function close() {
+    for (const [reqId, pending] of pendingApprovals.entries()) {
+      pending.resolve({ approved: false, reason: "已停止生成" });
+      pendingApprovals.delete(reqId);
+    }
+    for (const run of activeRuns.values()) {
+      try {
+        run.aborted = true;
+        run.acceptingSteers = false;
+        run.earlySteerMessages.length = 0;
+        run.queuedSteers.length = 0;
+        run.agent?.clearAllQueues();
+        run.agent?.abort();
+      } catch {
+        // Ignore abort failures on shutdown
+      }
+    }
+    activeRuns.clear();
+    if (ownsDb) {
+      db.close();
+    }
+  }
+
+  return {
+    db,
+    getSettings,
+    saveSettings,
+    testSettings,
+    listComments,
+    getComment,
+    createComment,
+    replyComment,
+    steerComment,
+    abortTurn,
+    respondEditApproval,
+    resolveComment,
+    updateCommentPermission,
+    deleteComment,
+    updateProposalStatus,
+    updateCommentAnchors,
+    migrateDoc,
+    flushConsolidations,
+    close,
+  };
+}

@@ -1,0 +1,497 @@
+import { renderArticleMemory } from "./db.mjs";
+import {
+  buildCompactDocDiff,
+  extractMarkdownOutline,
+  formatOutlineForPrompt,
+  resolveAnchorInMarkdown,
+} from "./document-utils.mjs";
+
+/**
+ * 100% static system prompt across all articles and comment scopes to keep
+ * the leading KV/prompt cache prefix stable across every session and turn.
+ */
+export const WRITING_AGENT_SYSTEM_PROMPT = `你是 Blog Studio 内置的中文/英文文章写作与审校助手。
+
+工作原则：
+1. 回答简洁、精准、直接切入写作要点，不要寒暄或复述用户已知背景。
+2. 首轮只提供文章结构大纲（选区评论额外附带选中片段）。需要具体段落上下文时，调用 \`read_article\` 或 \`search_article\` 按需读取，不要臆测未读内容。
+3. 文章可能包含 Pandoc 文献引用标记（如 \`[@key]\`、\`[@a; @b, p. 12]\`）。在建议修改或引入参考文献前，先用 \`read_citations\` 查询当前可用文献库，严禁编造不存在的引用 key。
+4. 修改正文时可使用 \`propose_edit\`（提交可审阅修改建议卡片）或 \`edit_article\`（在获得授权时直接改写正文）。请遵循每轮上下文中的编辑权限策略：当授权为 \`propose\` 或 \`edit_article\` 被拒绝/拦截时，改用 \`propose_edit\` 提交修改建议卡片（正文为空时均可传 \`targetText: ""\` 填入初始正文）。
+5. 跨评论协作与隐性记录规则（对用户透明，禁止主动提及或暴露“memory / note / 记忆系统”等内部机制，除非作者明确询问）：
+   - 当作者明确给出**全篇通用**的写作约束、目标读者、语气风格、全局结构定案或全局术语统一规则时，静默调用 \`update_memory\` 记录精炼条目。
+   - 当讨论产生**仅针对某一段落或某一章节**的局部决定、事实核对或写作备忘时，静默调用 \`upsert_inline_note\` 附着在该位置（无需污染全局规则）；若局部备忘已过时，可用 \`remove_inline_note\` 清理。
+   - 读取正文时看到的 \`<!-- [note#...] ... -->\` 是历史隐形批注，供你保持上下文一致，不要把它们写进 \`propose_edit\` 的替换文本中。`;
+
+function countWordsApprox(markdown) {
+  const clean = String(markdown ?? "").trim();
+  if (!clean) return 0;
+  const cjk = (clean.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  const nonCjk = clean
+    .replace(/[\u4e00-\u9fff]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+  return cjk + nonCjk;
+}
+
+/**
+ * Format active virtual inline notes near a given line range or heading.
+ * @param {Array<{ note: { id: string, text: string }, startLine: number, endLine: number, headingIndex: number | null }>} activeNotes
+ * @param {{ startLine: number, endLine: number, headingIndex: number | null }} scopeRange
+ */
+function findNearbyNotes(activeNotes, scopeRange) {
+  if (!activeNotes || activeNotes.length === 0) return [];
+  return activeNotes.filter((item) => {
+    const lineOverlap =
+      item.startLine <= scopeRange.endLine + 3 &&
+      item.endLine >= Math.max(1, scopeRange.startLine - 3);
+    const sameHeading =
+      scopeRange.headingIndex !== null &&
+      item.headingIndex === scopeRange.headingIndex;
+    return lineOverlap || sameHeading;
+  });
+}
+
+function buildOutlineNoteCountMap(activeNotes) {
+  /** @type {Map<number, number>} */
+  const counts = new Map();
+  for (const item of activeNotes ?? []) {
+    if (typeof item.headingIndex === "number") {
+      counts.set(item.headingIndex, (counts.get(item.headingIndex) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function findHeadingIndexForLine(outline, lineNo) {
+  let matched = null;
+  for (const h of outline) {
+    if (lineNo >= h.startLine && lineNo <= h.endLine) {
+      matched = h.index;
+    }
+  }
+  return matched;
+}
+
+function formatPermissionLine(editPermission) {
+  if (editPermission === "auto") {
+    return "编辑权限：auto（允许直接调用 edit_article 修改正文；若提供多个备选方案或探索性建议可用 propose_edit）。";
+  }
+  if (editPermission === "ask") {
+    return "编辑权限：ask（调用 edit_article 直接编辑前会请求作者确认；或调用 propose_edit 提交修改建议卡片）。";
+  }
+  return "编辑权限：propose（仅允许通过 propose_edit 提交修改建议卡片，不可直接修改正文）。";
+}
+
+/**
+ * Build Turn-1 outline-first context or subsequent-turn incremental delta context.
+ * @param {{
+ *   isFirstTurn: boolean,
+ *   thread: any,
+ *   docSnapshot: { title?: string, tags?: string[], body: string, docRevision: number },
+ *   activeNotes: any[],
+ *   editPermission?: "propose" | "ask" | "auto",
+ *   prevEditPermission?: string | null,
+ * }} params
+ */
+function buildTurnContextText({
+  isFirstTurn,
+  thread,
+  docSnapshot,
+  activeNotes,
+  editPermission = "propose",
+  prevEditPermission = null,
+}) {
+  const body = String(docSnapshot?.body ?? "");
+  const title = String(docSnapshot?.title ?? "").trim() || "（无标题）";
+  const tags = Array.isArray(docSnapshot?.tags) ? docSnapshot.tags : [];
+  const docRev = Number(docSnapshot?.docRevision ?? 0);
+  const isEmptyBody = body.trim().length === 0;
+  const outline = extractMarkdownOutline(body);
+  const noteCounts = buildOutlineNoteCountMap(activeNotes);
+
+  if (isFirstTurn) {
+    const parts = [
+      `<article_context doc_revision="${docRev}" scope="${thread.scopeType}">`,
+      `标题：${title}`,
+      ...(tags.length > 0 ? [`标签：${tags.join(", ")}`] : []),
+      isEmptyBody
+        ? "字数估算：0 字（当前正文为空）"
+        : `字数估算：约 ${countWordsApprox(body)} 字（共 ${body.split(/\r?\n/).length} 行）`,
+      "",
+      "## 文章大纲（含行号与局部批注计数）",
+      formatOutlineForPrompt(outline, noteCounts),
+    ];
+
+    if (thread.scopeType === "selection" && thread.anchor) {
+      const resolved = resolveAnchorInMarkdown(body, thread.anchor);
+      const headingPath = Array.isArray(thread.anchor.headingPath)
+        ? thread.anchor.headingPath.join(" > ")
+        : "";
+      parts.push("");
+      parts.push("## 本评论选区锚点");
+      if (headingPath) parts.push(`所在章节：${headingPath}`);
+      if (resolved.status === "attached") {
+        parts.push(`位置：L${resolved.startLine}-L${resolved.endLine}`);
+        if (resolved.contextBefore) {
+          parts.push(`前文语境：...${resolved.contextBefore.slice(-120)}`);
+        }
+        parts.push(`选中原文：\n\`\`\`\n${resolved.matchedText}\n\`\`\``);
+        if (resolved.contextAfter) {
+          parts.push(`后文语境：${resolved.contextAfter.slice(0, 120)}...`);
+        }
+        const headingIdx = findHeadingIndexForLine(outline, resolved.startLine);
+        const nearby = findNearbyNotes(activeNotes, {
+          startLine: resolved.startLine,
+          endLine: resolved.endLine,
+          headingIndex: headingIdx,
+        });
+        if (nearby.length > 0) {
+          parts.push("");
+          parts.push("## 该区域历史隐形批注");
+          for (const n of nearby) {
+            parts.push(`- [note#${n.note.id}] (L${n.startLine}) ${n.note.text}`);
+          }
+        }
+      } else {
+        parts.push("状态：原文选区已被修改或删除（已分离）");
+        parts.push(`原选中文本：\n\`\`\`\n${thread.anchor.exact}\n\`\`\``);
+      }
+    } else {
+      parts.push("");
+      parts.push(
+        isEmptyBody
+          ? '说明：当前文章正文为空。如需起草初稿、大纲或首段正文，可直接调用 propose_edit 或在授权允许时调用 edit_article（将 targetText 设为 ""，replacement 填入 Markdown 正文）。'
+          : "说明：当前为全文维度评论会话；请先依据大纲定位需要细读的章节，再按需调用 read_article / search_article。",
+      );
+    }
+    parts.push(formatPermissionLine(editPermission));
+
+    parts.push("</article_context>");
+    return {
+      text: parts.join("\n"),
+      anchorStatus:
+        thread.scopeType === "selection" && thread.anchor
+          ? resolveAnchorInMarkdown(body, thread.anchor).status
+          : "attached",
+    };
+  }
+
+  // Subsequent turn: only emit context when document changed or permission changed since last turn
+  const bodyChanged =
+    docRev > thread.lastSeenDocRevision || body !== (thread.lastSeenBody ?? "");
+  const permissionChanged = Boolean(
+    prevEditPermission && prevEditPermission !== editPermission,
+  );
+  if (!bodyChanged && !permissionChanged) {
+    return {
+      text: "",
+      anchorStatus: thread.anchorStatus,
+    };
+  }
+
+  const diff = bodyChanged
+    ? buildCompactDocDiff(thread.lastSeenBody ?? "", body, {
+        maxChars: 2000,
+      })
+    : "";
+  const parts = [`<article_update doc_revision="${docRev}">`];
+  if (bodyChanged) {
+    if (diff) {
+      parts.push("自上一轮回复以来，文章正文发生了如下变更：");
+      parts.push(diff);
+    } else {
+      parts.push(`文章版本号已更新至 ${docRev}。`);
+    }
+  }
+  if (permissionChanged) {
+    parts.push(formatPermissionLine(editPermission));
+  }
+
+  let anchorStatus = thread.anchorStatus;
+  if (bodyChanged && thread.scopeType === "selection" && thread.anchor) {
+    const resolved = resolveAnchorInMarkdown(body, thread.anchor);
+    anchorStatus = resolved.status;
+    if (resolved.status === "attached") {
+      parts.push(`当前选区重定位：L${resolved.startLine}-L${resolved.endLine}`);
+      parts.push(`当前选区文本：\n\`\`\`\n${resolved.matchedText}\n\`\`\``);
+      const headingIdx = findHeadingIndexForLine(outline, resolved.startLine);
+      const nearby = findNearbyNotes(activeNotes, {
+        startLine: resolved.startLine,
+        endLine: resolved.endLine,
+        headingIndex: headingIdx,
+      });
+      if (nearby.length > 0) {
+        parts.push("附近局部批注：");
+        for (const n of nearby) {
+          parts.push(`- [note#${n.note.id}] ${n.note.text}`);
+        }
+      }
+    } else {
+      parts.push("注意：本评论原锚定选区在最新正文中已找不到（状态：detached）。");
+    }
+  }
+
+  parts.push("</article_update>");
+  return {
+    text: parts.join("\n"),
+    anchorStatus,
+  };
+}
+
+/**
+ * Prepare turn-boundary messages to append to the session before calling Pi Agent.
+ * Implements:
+ * - Turn-boundary Memory check: injects `<article_memory>` ONLY when latestMemory.version > thread.knownMemoryVersion.
+ * - Cross-session Turn-1 prefix: on Turn 1, memory precedes turn-context & user prompt.
+ * - Outline-first Turn-1 context + incremental doc diff on Turn 2+.
+ *
+ * @param {{
+ *   existingMessages: any[],
+ *   thread: any,
+ *   latestMemory: { version: number, contentHash: string, slots: any },
+ *   docSnapshot: { title?: string, tags?: string[], body: string, docRevision: number },
+ *   activeNotes: any[],
+ *   userText: string,
+ *   editPermission?: "propose" | "ask" | "auto",
+ *   now?: number,
+ * }} params
+ */
+export function prepareTurnMessages({
+  existingMessages,
+  thread,
+  latestMemory,
+  docSnapshot,
+  activeNotes,
+  userText,
+  editPermission = "propose",
+  now = Date.now(),
+}) {
+  const isFirstTurn = !existingMessages || existingMessages.length === 0;
+  let prevEditPermission = null;
+  for (let i = (existingMessages ?? []).length - 1; i >= 0; i -= 1) {
+    const msg = existingMessages[i];
+    if (
+      msg &&
+      msg.role === "custom" &&
+      msg.customType === "turn-context" &&
+      typeof msg.editPermission === "string"
+    ) {
+      prevEditPermission = msg.editPermission;
+      break;
+    }
+  }
+  /** @type {any[]} */
+  const appendedMessages = [];
+  let nextInjectedMemoryVersion = Number(thread.injectedMemoryVersion ?? 0);
+  let nextKnownMemoryVersion = Number(thread.knownMemoryVersion ?? 0);
+
+  // 1. Check minimal global Memory version at turn boundary only
+  if (
+    latestMemory &&
+    latestMemory.version > 0 &&
+    latestMemory.version > nextKnownMemoryVersion
+  ) {
+    const rendered = renderArticleMemory(latestMemory);
+    if (rendered) {
+      appendedMessages.push({
+        role: "custom",
+        customType: "article-memory",
+        memoryVersion: latestMemory.version,
+        contentHash: latestMemory.contentHash,
+        renderedText: rendered,
+        timestamp: now,
+      });
+      nextInjectedMemoryVersion = latestMemory.version;
+      nextKnownMemoryVersion = latestMemory.version;
+    }
+  }
+
+  // 2. Outline-first context (Turn 1) or incremental doc diff (Turn 2+)
+  const ctx = buildTurnContextText({
+    isFirstTurn,
+    thread,
+    docSnapshot,
+    activeNotes,
+    editPermission,
+    prevEditPermission,
+  });
+  if (ctx.text) {
+    appendedMessages.push({
+      role: "custom",
+      customType: "turn-context",
+      docRevision: Number(docSnapshot?.docRevision ?? 0),
+      scope: thread.scopeType,
+      editPermission,
+      renderedText: ctx.text,
+      timestamp: now,
+    });
+  }
+
+  // 3. Actual user comment/reply message
+  appendedMessages.push({
+    role: "user",
+    content: String(userText ?? ""),
+    timestamp: now,
+  });
+
+  return {
+    appendedMessages,
+    nextInjectedMemoryVersion,
+    nextKnownMemoryVersion,
+    nextLastSeenDocRevision: Number(docSnapshot?.docRevision ?? 0),
+    nextLastSeenBody: String(docSnapshot?.body ?? ""),
+    nextAnchorStatus: ctx.anchorStatus,
+  };
+}
+
+/**
+ * Pi `transformContext` hook:
+ * Slides global `article-memory` to the latest position by stripping all
+ * earlier `article-memory` messages while keeping only the newest one.
+ *
+ * Example:
+ *   Before update: system | T1 | A1 | mem10 | T2 | A2
+ *   After bump:    system | T1 | A1 | T2 | A2 | mem11 | T3
+ * Everything before the old `mem10` slot stays byte-identical in the prefix cache!
+ *
+ * @param {any[]} messages
+ * @returns {Promise<any[]>}
+ */
+export async function transformWritingContext(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  let lastMemoryIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg && msg.role === "custom" && msg.customType === "article-memory") {
+      lastMemoryIndex = i;
+      break;
+    }
+  }
+  if (lastMemoryIndex < 0) return messages.slice();
+
+  return messages.filter((msg, idx) => {
+    if (msg && msg.role === "custom" && msg.customType === "article-memory") {
+      return idx === lastMemoryIndex;
+    }
+    return true;
+  });
+}
+
+function toTextBlocks(content) {
+  if (typeof content === "string") {
+    return content ? [{ type: "text", text: content }] : [];
+  }
+  if (Array.isArray(content)) {
+    return content.filter(Boolean);
+  }
+  return [];
+}
+
+/**
+ * Pi `convertToLlm` hook:
+ * Folds preceding `article-memory`, `turn-context`, and `compaction-summary`
+ * custom messages into the upcoming `user` message's content block list, and
+ * merges any adjacent `user` messages to enforce strict role alternation across
+ * Anthropic, OpenAI, Google, and DeepSeek.
+ *
+ * @param {any[]} messages
+ * @returns {import("@mariozechner/pi-ai").Message[]}
+ */
+export function convertWritingMessagesToLlm(messages) {
+  /** @type {import("@mariozechner/pi-ai").Message[]} */
+  const out = [];
+  /** @type {import("@mariozechner/pi-ai").TextContent[]} */
+  let pendingPrefixBlocks = [];
+
+  for (const msg of messages ?? []) {
+    if (!msg || typeof msg !== "object") continue;
+
+    if (msg.role === "custom") {
+      if (
+        (msg.customType === "article-memory" ||
+          msg.customType === "turn-context") &&
+        typeof msg.renderedText === "string" &&
+        msg.renderedText.trim()
+      ) {
+        pendingPrefixBlocks.push({
+          type: "text",
+          text: msg.renderedText,
+        });
+      } else if (
+        msg.customType === "compaction-summary" &&
+        typeof msg.summary === "string" &&
+        msg.summary.trim()
+      ) {
+        pendingPrefixBlocks.push({
+          type: "text",
+          text: `<conversation_summary>\n${msg.summary.trim()}\n</conversation_summary>`,
+        });
+      }
+      continue;
+    }
+
+    if (msg.role === "user") {
+      const userBlocks = toTextBlocks(msg.content);
+      const combined = [...pendingPrefixBlocks, ...userBlocks];
+      pendingPrefixBlocks = [];
+      if (combined.length === 0) continue;
+
+      const prev = out[out.length - 1];
+      if (prev && prev.role === "user") {
+        prev.content = [...toTextBlocks(prev.content), ...combined];
+      } else {
+        out.push({
+          role: "user",
+          content: combined,
+          timestamp: Number(msg.timestamp ?? Date.now()),
+        });
+      }
+      continue;
+    }
+
+    if (msg.role === "assistant" || msg.role === "toolResult") {
+      if (pendingPrefixBlocks.length > 0) {
+        // Flush unexpected orphaned prefix before an assistant/toolResult message
+        const prev = out[out.length - 1];
+        if (prev && prev.role === "user") {
+          prev.content = [...toTextBlocks(prev.content), ...pendingPrefixBlocks];
+        } else {
+          out.push({
+            role: "user",
+            content: pendingPrefixBlocks,
+            timestamp: Number(msg.timestamp ?? Date.now()),
+          });
+        }
+        pendingPrefixBlocks = [];
+      }
+      out.push(msg);
+    }
+  }
+
+  if (pendingPrefixBlocks.length > 0) {
+    const prev = out[out.length - 1];
+    if (prev && prev.role === "user") {
+      prev.content = [...toTextBlocks(prev.content), ...pendingPrefixBlocks];
+    } else {
+      out.push({
+        role: "user",
+        content: pendingPrefixBlocks,
+        timestamp: Date.now(),
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Strip `article-memory` messages prior to generating a compaction summary so
+ * stale memory snapshots are never frozen inside conversation summaries.
+ * @param {any[]} messages
+ */
+export function stripMemoryForCompaction(messages) {
+  return (messages ?? []).filter(
+    (msg) => !(msg && msg.role === "custom" && msg.customType === "article-memory"),
+  );
+}
