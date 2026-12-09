@@ -1007,20 +1007,20 @@
             <div class="agent-composer-footer">
               <div class="agent-reply-actions">
                 <button
-                  type="button"
-                  class="btn btn-quiet btn-xs"
-                  :disabled="isThreadStreaming(thread.id)"
-                  @click="resolveThread(thread.id)"
-                >
-                  已解决
-                </button>
-                <button
                   v-if="isThreadStreaming(thread.id)"
                   type="button"
                   class="btn btn-danger btn-xs"
                   @click="stopCurrentTurn(thread.id)"
                 >
                   停止生成
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="btn btn-xs"
+                  @click="resolveThread(thread.id)"
+                >
+                  已解决
                 </button>
                 <button
                   type="submit"
