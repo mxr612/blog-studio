@@ -18,9 +18,6 @@
         aria-hidden="true"
       />
       <span class="rail-trigger-host">{{ triggerLabel }}</span>
-      <span v-if="config.sites.length > 1" class="rail-site-count">
-        {{ triggerCountBadge }}
-      </span>
       <span
         v-if="needsInstall"
         class="rail-badge-dot"
@@ -365,12 +362,10 @@ const triggerLabel = computed(() => {
     return siteDisplayName(only.url, only.alias);
   }
   if (anyChecking.value && connectedCount.value === 0) {
-    return `${props.config.sites.length} 站点`;
+    return `…/${props.config.sites.length}`;
   }
-  return `${connectedCount.value}/${props.config.sites.length} 站点`;
+  return `${connectedCount.value}/${props.config.sites.length}`;
 });
-
-const triggerCountBadge = computed(() => `${props.config.sites.length}`);
 
 const triggerTitle = computed(() => {
   if (props.config.sites.length === 0) {

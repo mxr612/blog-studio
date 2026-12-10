@@ -540,7 +540,7 @@ describe("App offline and multi-site mount flows", () => {
     await flushPromises();
 
     expect(activeWrapper.find(".site-filter-pills").exists()).toBe(false);
-    expect(activeWrapper.find(".rail-trigger-host").text()).toBe("1/2 站点");
+    expect(activeWrapper.find(".rail-trigger-host").text()).toBe("1/2");
 
     const newBtn = activeWrapper
       .findAll("button")

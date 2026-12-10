@@ -199,13 +199,6 @@ textarea {
   color: var(--muted);
 }
 
-.rail-site-count {
-  font-size: 9.5px;
-  line-height: 1.2;
-  color: var(--muted);
-  opacity: 0.85;
-}
-
 .rail-status-dot {
   width: 7px;
   height: 7px;
