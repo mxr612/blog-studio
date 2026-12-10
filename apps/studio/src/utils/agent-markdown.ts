@@ -22,7 +22,7 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
-function renderInline(raw: string): string {
+function renderInline(raw: string, options: { allowBr?: boolean } = {}): string {
   // 1. Protect inline code spans first so markers inside backticks are never parsed
   const codeTokens: string[] = [];
   let text = raw.replace(/`([^`\n]+)`/g, (_m, code: string) => {
@@ -60,6 +60,16 @@ function renderInline(raw: string): string {
     },
   );
 
+  // 3.5 Protect explicit <br> / <br /> inside table cells while keeping backtick `<br>` literal
+  const brTokens: string[] = [];
+  if (options.allowBr) {
+    text = text.replace(/<br\s*\/?>/gi, () => {
+      const idx = brTokens.length;
+      brTokens.push("<br />");
+      return `\u0000BR${idx}\u0000`;
+    });
+  }
+
   // 4. Escape all remaining HTML text
   text = escapeHtml(text);
 
@@ -70,6 +80,7 @@ function renderInline(raw: string): string {
   text = text.replace(/(^|[\s(（【「『、，。；：！？])\*([^\n*]+?)\*(?=[\s.,!?;:）】，。！？；：、」』]|$)/g, "$1<em>$2</em>");
 
   // 6. Restore protected tokens
+  text = text.replace(/\u0000BR(\d+)\u0000/g, (_m, idx) => brTokens[Number(idx)] ?? "");
   text = text.replace(/\u0000CITE(\d+)\u0000/g, (_m, idx) => citeTokens[Number(idx)] ?? "");
   text = text.replace(/\u0000LINK(\d+)\u0000/g, (_m, idx) => linkTokens[Number(idx)] ?? "");
   text = text.replace(/\u0000CODE(\d+)\u0000/g, (_m, idx) => codeTokens[Number(idx)] ?? "");
@@ -93,6 +104,133 @@ function renderCodeBlock(lang: string, code: string, withCaret: boolean): string
   ].join("");
 }
 
+type TableAlign = "left" | "center" | "right" | null;
+
+function splitTableRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith("|")) {
+    s = s.slice(1);
+  }
+  if (s.endsWith("|")) {
+    let backslashes = 0;
+    for (let k = s.length - 2; k >= 0 && s[k] === "\\"; k -= 1) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 0) {
+      s = s.slice(0, -1);
+    }
+  }
+
+  const cells: string[] = [];
+  let cell = "";
+  let codeTickLen = 0;
+
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i] ?? "";
+    if (ch === "`") {
+      let run = 1;
+      while (i + run < s.length && s[i + run] === "`") {
+        run += 1;
+      }
+      if (codeTickLen === 0) {
+        codeTickLen = run;
+      } else if (run === codeTickLen) {
+        codeTickLen = 0;
+      }
+      cell += s.slice(i, i + run);
+      i += run - 1;
+      continue;
+    }
+    if (ch === "\\" && codeTickLen === 0 && i + 1 < s.length && s[i + 1] === "|") {
+      cell += "|";
+      i += 1;
+      continue;
+    }
+    if (ch === "|" && codeTickLen === 0) {
+      cells.push(cell.trim());
+      cell = "";
+      continue;
+    }
+    cell += ch;
+  }
+
+  cells.push(cell.trim());
+  return cells;
+}
+
+function parseTableDelimiterRow(line: string): TableAlign[] | null {
+  if (!line.includes("|")) return null;
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return null;
+  const alignments: TableAlign[] = [];
+  for (const rawCell of cells) {
+    const cell = rawCell.trim();
+    if (!/^:?-{1,}:?$/.test(cell)) return null;
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) alignments.push("center");
+    else if (right) alignments.push("right");
+    else if (left) alignments.push("left");
+    else alignments.push(null);
+  }
+  return alignments;
+}
+
+function isTableStart(
+  lines: ReadonlyArray<string>,
+  idx: number,
+): { headers: string[]; alignments: TableAlign[] } | null {
+  if (idx + 1 >= lines.length) return null;
+  const headerLine = lines[idx] ?? "";
+  if (!headerLine.includes("|")) return null;
+  const alignments = parseTableDelimiterRow(lines[idx + 1] ?? "");
+  if (!alignments) return null;
+  const headers = splitTableRow(headerLine);
+  if (
+    headers.length === 0 ||
+    headers.length !== alignments.length ||
+    !headers.some((h) => h.length > 0)
+  ) {
+    return null;
+  }
+  return { headers, alignments };
+}
+
+function alignAttr(align: TableAlign): string {
+  if (align === "center") return ' class="align-center"';
+  if (align === "right") return ' class="align-right"';
+  if (align === "left") return ' class="align-left"';
+  return "";
+}
+
+function renderTable(
+  headers: ReadonlyArray<string>,
+  alignments: ReadonlyArray<TableAlign>,
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+): string {
+  const headHtml = headers
+    .map(
+      (cell, idx) =>
+        `<th${alignAttr(alignments[idx] ?? null)}>${renderInline(cell, { allowBr: true })}</th>`,
+    )
+    .join("");
+  const bodyHtml =
+    rows.length > 0
+      ? `<tbody>${rows
+          .map(
+            (row) =>
+              `<tr>${headers
+                .map(
+                  (_h, idx) =>
+                    `<td${alignAttr(alignments[idx] ?? null)}>${renderInline(row[idx] ?? "", { allowBr: true })}</td>`,
+                )
+                .join("")}</tr>`,
+          )
+          .join("")}</tbody>`
+      : "";
+  return `<div class="agent-table-wrap"><table class="agent-table"><thead><tr>${headHtml}</tr></thead>${bodyHtml}</table></div>`;
+}
+
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HR_RE = /^ {0,3}(?:[-*_]\s*){3,}$/;
 const HEADING_RE = /^(#{1,6})\s+(\S.*)$/;
@@ -100,7 +238,7 @@ const BLOCKQUOTE_RE = /^>\s?/;
 const UL_RE = /^\s*[-*+]\s+/;
 const OL_RE = /^\s*\d+[.)]\s+/;
 
-function isBlockStart(line: string): boolean {
+function isBlockStart(line: string, nextLine?: string): boolean {
   return (
     !line.trim() ||
     FENCE_OPEN_RE.test(line) ||
@@ -108,7 +246,8 @@ function isBlockStart(line: string): boolean {
     HEADING_RE.test(line) ||
     BLOCKQUOTE_RE.test(line) ||
     UL_RE.test(line) ||
-    OL_RE.test(line)
+    OL_RE.test(line) ||
+    (nextLine !== undefined && isTableStart([line, nextLine], 0) !== null)
   );
 }
 
@@ -117,7 +256,10 @@ function appendCaretToLastBlock(htmlBlocks: string[]): string[] {
   const out = [...htmlBlocks];
   const lastIdx = out.length - 1;
   const last = out[lastIdx] ?? "";
-  const closingMatch = /(<\/(?:p|h[1-6]|li|blockquote)>)(<\/(?:ul|ol)>)?$/.exec(last);
+  const closingMatch =
+    /(<\/(?:p|h[1-6]|li|blockquote|td|th)>)(<\/(?:ul|ol)>|<\/tr><\/(?:tbody|thead)><\/table><\/div>)?$/.exec(
+      last,
+    );
   if (closingMatch) {
     const insertAt = last.length - closingMatch[0].length;
     out[lastIdx] = `${last.slice(0, insertAt)}${CARET_HTML}${closingMatch[0]}`;
@@ -214,17 +356,47 @@ export function renderAgentMarkdown(
         `<ol>${items.map((item) => `<li>${renderInline(item)}</li>`).join("")}</ol>`,
       );
     } else {
-      // Paragraph (coalesce contiguous non-special lines; always consume at least one line)
-      const paraLines: string[] = [];
-      while (i < lines.length) {
-        const cur = lines[i] ?? "";
-        if (paraLines.length > 0 && isBlockStart(cur)) {
-          break;
+      const tableStart = isTableStart(lines, i);
+      if (tableStart) {
+        i += 2;
+        const bodyRows: string[][] = [];
+        while (i < lines.length) {
+          const rowLine = lines[i] ?? "";
+          if (
+            !rowLine.trim() ||
+            !rowLine.includes("|") ||
+            FENCE_OPEN_RE.test(rowLine) ||
+            HR_RE.test(rowLine) ||
+            HEADING_RE.test(rowLine) ||
+            BLOCKQUOTE_RE.test(rowLine) ||
+            (!rowLine.trimStart().startsWith("|") &&
+              (UL_RE.test(rowLine) || OL_RE.test(rowLine)))
+          ) {
+            break;
+          }
+          const rawCells = splitTableRow(rowLine);
+          const padded = tableStart.headers.map(
+            (_h, idx) => rawCells[idx] ?? "",
+          );
+          bodyRows.push(padded);
+          i += 1;
         }
-        paraLines.push(cur);
-        i += 1;
+        blocks.push(
+          renderTable(tableStart.headers, tableStart.alignments, bodyRows),
+        );
+      } else {
+        // Paragraph (coalesce contiguous non-special lines; always consume at least one line)
+        const paraLines: string[] = [];
+        while (i < lines.length) {
+          const cur = lines[i] ?? "";
+          if (paraLines.length > 0 && isBlockStart(cur, lines[i + 1])) {
+            break;
+          }
+          paraLines.push(cur);
+          i += 1;
+        }
+        blocks.push(`<p>${paraLines.map((l) => renderInline(l)).join("<br />")}</p>`);
       }
-      blocks.push(`<p>${paraLines.map((l) => renderInline(l)).join("<br />")}</p>`);
     }
 
     if (i <= startI) {

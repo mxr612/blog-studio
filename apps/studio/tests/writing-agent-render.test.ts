@@ -124,6 +124,69 @@ describe("agent markdown rendering, typewriter pacing & rich conversation blocks
     expect(Date.now() - startMs).toBeLessThan(500);
   });
 
+  it("renders GFM markdown tables cleanly with alignments, inline formatting, escaped pipes, safe <br>, and streaming caret placement", () => {
+    const html = renderAgentMarkdown(
+      [
+        "对比说明：",
+        "| 能力项 | 状态 | 备注 | 耗时 |",
+        "| :--- | :---: | --- | ---: |",
+        "| **代码分析** | 支持 | 含 `a | b` 与 x \\| y | 12ms |",
+        "| 换行测试 | OK | 第一行<br>第二行 `<br>` <script>alert(1)</script> | 34ms |",
+        "",
+        "只有管道符 | 没有分隔行",
+        "",
+        "---",
+      ].join("\n"),
+    );
+
+    expect(html).toContain("<p>对比说明：</p>");
+    expect(html).toContain('<div class="agent-table-wrap"><table class="agent-table">');
+    expect(html).toContain('<th class="align-left">能力项</th>');
+    expect(html).toContain('<th class="align-center">状态</th>');
+    expect(html).toContain("<th>备注</th>");
+    expect(html).toContain('<th class="align-right">耗时</th>');
+    expect(html).toContain("<strong>代码分析</strong>");
+    expect(html).toContain("含 <code>a | b</code> 与 x | y");
+    expect(html).toContain("第一行<br />第二行 <code>&lt;br&gt;</code> &lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain('<td class="align-right">34ms</td>');
+    expect(html).toContain("<p>只有管道符 | 没有分隔行</p>");
+    expect(html).toContain("<hr />");
+
+    // Streaming table prefixes keep caret inside the last cell & pad partial rows
+    const headerAndDelim = "| A | B |\n| --- | --- |";
+    const headerOnlyHtml = renderAgentMarkdown(headerAndDelim, {
+      streaming: true,
+      caret: true,
+    });
+    expect(headerOnlyHtml).toContain(
+      `<th>B<span class="agent-typing-caret" aria-hidden="true"></span></th></tr></thead></table></div>`,
+    );
+
+    const partialRowHtml = renderAgentMarkdown(`${headerAndDelim}\n| val1 |`, {
+      streaming: true,
+      caret: true,
+    });
+    expect(partialRowHtml).toContain(
+      `<td>val1</td><td><span class="agent-typing-caret" aria-hidden="true"></span></td></tr></tbody></table></div>`,
+    );
+
+    const streamingTable = [
+      "| 列1 | 列2 |",
+      "| :--- | ---: |",
+      "| `code | x` | 100 |",
+      "| 常规 | 200 |",
+    ].join("\n");
+    const startMs = Date.now();
+    for (let len = 0; len <= streamingTable.length; len += 1) {
+      const prefixHtml = renderAgentMarkdown(streamingTable.slice(0, len), {
+        streaming: true,
+        caret: true,
+      });
+      expect(prefixHtml.length).toBeGreaterThan(0);
+    }
+    expect(Date.now() - startMs).toBeLessThan(200);
+  });
+
   it("advances typewriter length smoothly for small trickles and catches up on large bursts", () => {
     expect(stepTypewriterLength(0, 0)).toBe(0);
     expect(stepTypewriterLength(0, 3)).toBe(1);

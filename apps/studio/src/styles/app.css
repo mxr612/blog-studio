@@ -4093,6 +4093,80 @@ textarea {
   background: transparent;
 }
 
+.agent-table-wrap {
+  margin: 8px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.agent-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.agent-table th,
+.agent-table td {
+  padding: 6px 8px;
+  min-width: 56px;
+  max-width: 240px;
+  vertical-align: top;
+  text-align: left;
+  word-break: normal;
+  overflow-wrap: break-word;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+
+.agent-table th:last-child,
+.agent-table td:last-child {
+  border-right: 0;
+}
+
+.agent-table thead th {
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.agent-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.agent-table thead:last-child tr:last-child th {
+  border-bottom: 0;
+}
+
+.agent-table tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--surface), transparent 45%);
+}
+
+.agent-table th.align-left,
+.agent-table td.align-left {
+  text-align: left;
+}
+
+.agent-table th.align-center,
+.agent-table td.align-center {
+  text-align: center;
+}
+
+.agent-table th.align-right,
+.agent-table td.align-right {
+  text-align: right;
+}
+
+.agent-table code {
+  font-size: 11px;
+  padding: 1px 4px;
+}
+
 .agent-cite-chip {
   display: inline-block;
   padding: 0 4px;
