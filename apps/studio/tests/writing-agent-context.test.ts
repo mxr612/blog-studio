@@ -11,6 +11,8 @@ import {
 } from "@mariozechner/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  convertWritingMessagesToLlm,
+  findCompactionSplitIndex,
   stripMemoryForCompaction,
   WRITING_AGENT_SYSTEM_PROMPT,
 } from "../electron/agent/context-pipeline.mjs";
@@ -659,5 +661,255 @@ describe("writing-agent Pi context pipeline & prompt caching invariants", () => 
     expect(turnText).toContain("字数估算：0 字（当前正文为空）");
     expect(turnText).toContain("当前文章正文为空");
     expect(turnText).toContain('targetText 设为 ""');
+  });
+
+  it("picks safe compaction boundaries across tool pairs and sanitizes legacy orphaned toolResults and empty completions", () => {
+    // 1. Reproduce 38-message session where `length - 8` lands inside a 2-toolCall sequence
+    const messages: any[] = [
+      { role: "custom", customType: "turn-context", renderedText: "ctx0", timestamp: 1 },
+      { role: "user", content: "q1", timestamp: 2 },
+    ];
+    for (let k = 0; k < 9; k += 1) {
+      messages.push({
+        role: "assistant",
+        content: [
+          fauxToolCall("read_article", {}, { id: `tc_${k}_a` }),
+          fauxToolCall("read_file", { path: "a" }, { id: `tc_${k}_b` }),
+        ],
+        stopReason: "toolUse",
+        timestamp: 10 + k * 3,
+      });
+      messages.push({
+        role: "toolResult",
+        toolCallId: `tc_${k}_a`,
+        toolName: "read_article",
+        content: [{ type: "text", text: "ok a" }],
+        isError: false,
+        timestamp: 11 + k * 3,
+      });
+      messages.push({
+        role: "toolResult",
+        toolCallId: `tc_${k}_b`,
+        toolName: "read_file",
+        content: [{ type: "text", text: "ok b" }],
+        isError: false,
+        timestamp: 12 + k * 3,
+      });
+    }
+    // Append custom turn-context + user before trailing tool loop to test custom prefix protection too
+    messages.push({
+      role: "custom",
+      customType: "turn-context",
+      renderedText: "ctx_late",
+      timestamp: 90,
+    });
+    messages.push({ role: "user", content: "q2", timestamp: 91 });
+    messages.push({
+      role: "assistant",
+      content: [
+        fauxToolCall("bash", { command: "echo 1" }, { id: "tc_tail_a" }),
+        fauxToolCall("bash", { command: "echo 2" }, { id: "tc_tail_b" }),
+      ],
+      stopReason: "toolUse",
+      timestamp: 92,
+    });
+    messages.push({
+      role: "toolResult",
+      toolCallId: "tc_tail_a",
+      toolName: "bash",
+      content: [{ type: "text", text: "1" }],
+      isError: false,
+      timestamp: 93,
+    });
+    messages.push({
+      role: "toolResult",
+      toolCallId: "tc_tail_b",
+      toolName: "bash",
+      content: [{ type: "text", text: "2" }],
+      isError: false,
+      timestamp: 94,
+    });
+    messages.push({ role: "assistant", content: [{ type: "text", text: "完成" }], stopReason: "stop", timestamp: 95 });
+    messages.push({ role: "user", content: "q3", timestamp: 96 });
+
+    const splitIdx = findCompactionSplitIndex(messages, 8);
+    expect(splitIdx).toBeGreaterThan(0);
+    // Split never lands on a toolResult and never strands a custom message in head
+    expect(messages[splitIdx]?.role).not.toBe("toolResult");
+    expect(messages[splitIdx - 1]?.role).not.toBe("custom");
+    // Every toolCall in tail has its matching toolResult in tail, and vice versa
+    const tail = messages.slice(splitIdx);
+    const tailCallIds = new Set(
+      tail
+        .filter((m) => m.role === "assistant")
+        .flatMap((m) => m.content.filter((b: any) => b.type === "toolCall").map((b: any) => b.id)),
+    );
+    const tailResultIds = new Set(
+      tail.filter((m) => m.role === "toolResult").map((m) => m.toolCallId),
+    );
+    expect(tailCallIds).toEqual(tailResultIds);
+
+    // 2. Sanitize an already-broken compacted sequence matching DB seq 39..54
+    const brokenCompacted: any[] = [
+      { role: "custom", customType: "compaction-summary", summary: "之前总结内容", timestamp: 1 },
+      { role: "toolResult", toolCallId: "orphan_tc", toolName: "bash", content: [{ type: "text", text: "stale tool output" }], isError: false, timestamp: 2 },
+      { role: "assistant", content: [fauxToolCall("read_article", {}, { id: "tc_valid" }), fauxToolCall("bash", {}, { id: "tc_dangling" })], stopReason: "toolUse", timestamp: 3 },
+      { role: "toolResult", toolCallId: "tc_valid", toolName: "read_article", content: [{ type: "text", text: "article" }], isError: false, timestamp: 4 },
+      { role: "assistant", content: [{ type: "text", text: "初版完成。" }], stopReason: "stop", timestamp: 5 },
+      { role: "custom", customType: "turn-context", renderedText: "update ctx", timestamp: 6 },
+      { role: "user", content: "你把这个章节写一下看看", timestamp: 7 },
+      { role: "assistant", content: [], stopReason: "stop", timestamp: 8 },
+      { role: "user", content: "hi？", timestamp: 9 },
+      { role: "assistant", content: [], stopReason: "stop", timestamp: 10 },
+      { role: "user", content: "？", timestamp: 11 },
+    ];
+
+    const sanitized = convertWritingMessagesToLlm(brokenCompacted);
+    expect(sanitized.some((m: any) => m.role === "toolResult" && m.toolCallId === "orphan_tc")).toBe(false);
+    expect(sanitized.map((m) => m.role)).toEqual([
+      "user", // compaction-summary
+      "assistant", // only tc_valid preserved
+      "toolResult", // tc_valid
+      "assistant", // 初版完成
+      "user", // merged turn-context + three stacked user turns
+    ]);
+    const healedToolAssistant = sanitized[1] as AssistantMessage;
+    expect(healedToolAssistant.content.filter((b: any) => b.type === "toolCall").map((b: any) => b.id)).toEqual(["tc_valid"]);
+    expect(textOfMessage(sanitized[0]!)).toContain("之前总结内容");
+    expect(textOfMessage(sanitized[4]!)).toContain("你把这个章节写一下看看");
+    expect(textOfMessage(sanitized[4]!)).toContain("hi？");
+    expect(textOfMessage(sanitized[4]!)).toContain("？");
+  });
+
+  it("surfaces empty stopReason=stop completions as turn_error without persisting failed turns, and pairs tool calls across compaction", async () => {
+    const dir = await makeTempDir();
+    const db = openAgentDatabase(":memory:");
+    const settingsPath = path.join(dir, "agent-settings.json");
+    const capturedCompactInputs: any[] = [];
+    const capturedStreamInputs: any[] = [];
+    const events: any[] = [];
+    let streamCount = 0;
+
+    const coordinator = createWritingAgentCoordinator({
+      db,
+      settingsPath,
+      onEvent: (ev) => events.push(ev),
+      completeFn: async (_model, context) => {
+        capturedCompactInputs.push(context.messages);
+        return fauxAssistantMessage("- 摘要要点");
+      },
+      streamFn: (_model, context, _opts) => {
+        streamCount += 1;
+        capturedStreamInputs.push(context.messages);
+        const stream = createAssistantMessageEventStream();
+        const msg =
+          streamCount === 1
+            ? fauxAssistantMessage("第一轮成功回复。")
+            : streamCount === 2
+              ? fauxAssistantMessage([], { stopReason: "stop" })
+              : fauxAssistantMessage("压缩后的正常回复。");
+        queueMicrotask(() => {
+          stream.push({ type: "start", partial: msg });
+          stream.push({ type: "done", reason: "stop", message: msg });
+          stream.end(msg);
+        });
+        return stream;
+      },
+    });
+    cleanups.push(() => {
+      coordinator.close();
+      db.close();
+    });
+
+    await coordinator.saveSettings({
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      apiKey: "sk-empty-reply-test",
+    });
+
+    const created = await coordinator.createComment("s1", "doc:empty-reply", {
+      scopeType: "document",
+      prompt: "开始检查",
+      document: { title: "T", tags: [], body: SAMPLE_BODY, docRevision: 1 },
+    });
+    expect(created.messages).toHaveLength(2);
+
+    // 1. Model returns content: [] with stopReason: "stop" -> MUST throw + emit turn_error + NOT persist failed turn
+    await expect(
+      coordinator.replyComment("s1", "doc:empty-reply", {
+        commentId: created.id,
+        prompt: "你把这个章节写一下看看",
+        document: { title: "T", tags: [], body: SAMPLE_BODY, docRevision: 1 },
+      }),
+    ).rejects.toThrow("模型未返回有效回复内容");
+
+    expect(events.some((e) => e.type === "turn_error" && e.commentId === created.id)).toBe(true);
+    const afterEmptyFail = coordinator.getComment("s1", "doc:empty-reply", created.id, SAMPLE_BODY);
+    expect(afterEmptyFail?.messages).toHaveLength(2);
+    expect(afterEmptyFail?.messages.some((m: any) => m.text?.includes("你把这个章节写一下看看"))).toBe(false);
+
+    // 2. Seed >= 36 entries with multi-tool calls right around `length - 8` so compaction triggers safely
+    const longEntries: any[] = [];
+    for (let k = 0; k < 12; k += 1) {
+      longEntries.push({ role: "user", content: `追问 ${k}`, timestamp: 100 + k * 4 });
+      longEntries.push({
+        role: "assistant",
+        content: [
+          fauxToolCall("read_article", {}, { id: `batch_${k}_1` }),
+          fauxToolCall("read_citations", {}, { id: `batch_${k}_2` }),
+        ],
+        stopReason: "toolUse",
+        timestamp: 101 + k * 4,
+      });
+      longEntries.push({
+        role: "toolResult",
+        toolCallId: `batch_${k}_1`,
+        toolName: "read_article",
+        content: [{ type: "text", text: "res 1" }],
+        isError: false,
+        timestamp: 102 + k * 4,
+      });
+      longEntries.push({
+        role: "toolResult",
+        toolCallId: `batch_${k}_2`,
+        toolName: "read_citations",
+        content: [{ type: "text", text: "res 2" }],
+        isError: false,
+        timestamp: 103 + k * 4,
+      });
+      longEntries.push({
+        role: "assistant",
+        content: [{ type: "text", text: `完成 ${k}` }],
+        stopReason: "stop",
+        timestamp: 104 + k * 4,
+      });
+    }
+    db.appendSessionEntries(created.id, longEntries);
+
+    const afterCompaction = await coordinator.replyComment("s1", "doc:empty-reply", {
+      commentId: created.id,
+      prompt: "触发压缩后的新回复",
+      document: { title: "T", tags: [], body: SAMPLE_BODY, docRevision: 1 },
+    });
+    expect(afterCompaction?.messages.at(-1)?.text).toBe("压缩后的正常回复。");
+    expect(capturedCompactInputs.length).toBeGreaterThanOrEqual(1);
+
+    // Neither compaction input nor post-compaction LLM call may ever start with or orphan a toolResult
+    for (const seqMsgs of [capturedCompactInputs[0]!, capturedStreamInputs.at(-1)!]) {
+      const seenCallIds = new Set<string>();
+      for (const m of seqMsgs) {
+        if (m.role === "assistant") {
+          seenCallIds.clear();
+          for (const b of m.content ?? []) {
+            if (b?.type === "toolCall" && b.id) seenCallIds.add(b.id);
+          }
+        } else if (m.role === "toolResult") {
+          expect(seenCallIds.has(m.toolCallId)).toBe(true);
+          seenCallIds.delete(m.toolCallId);
+        } else {
+          expect(seenCallIds.size).toBe(0);
+        }
+      }
+    }
   });
 });

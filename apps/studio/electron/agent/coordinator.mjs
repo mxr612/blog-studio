@@ -4,6 +4,7 @@ import { completeSimple, streamSimple } from "@mariozechner/pi-ai";
 import {
   buildWritingSystemPrompt,
   convertWritingMessagesToLlm,
+  findCompactionSplitIndex,
   prepareTurnMessages,
   stripMemoryForCompaction,
   transformWritingContext,
@@ -657,8 +658,13 @@ export function createWritingAgentCoordinator(options = {}) {
       return { messages: existingMessages, thread };
     }
 
+    const splitIdx = findCompactionSplitIndex(existingMessages, keepTailCount);
+    if (splitIdx <= 0 || splitIdx >= existingMessages.length) {
+      return { messages: existingMessages, thread };
+    }
+
     const headToCompact = stripMemoryForCompaction(
-      existingMessages.slice(0, existingMessages.length - keepTailCount),
+      existingMessages.slice(0, splitIdx),
     );
     const llmHead = convertWritingMessagesToLlm(headToCompact);
     if (llmHead.length === 0) {
@@ -694,7 +700,7 @@ export function createWritingAgentCoordinator(options = {}) {
         return { messages: existingMessages, thread };
       }
       db.appendCompaction(commentId, summaryText, null);
-      const tail = existingMessages.slice(-keepTailCount);
+      const tail = existingMessages.slice(splitIdx);
       db.appendSessionEntries(commentId, tail);
       // Reset memory injection cursor so latest global memory is re-injected cleanly after compaction
       const resetThread = db.updateThread(scope, docKey, commentId, {
@@ -1164,14 +1170,11 @@ export function createWritingAgentCoordinator(options = {}) {
         return detail ?? thread;
       }
 
-      if (
-        !hasUsableContent &&
-        (turnError || lastAssistant?.stopReason === "error")
-      ) {
+      if (!hasUsableContent) {
         const msg =
           turnError ||
           lastAssistant?.errorMessage ||
-          "模型调用失败，请检查配置后重试。";
+          "模型未返回有效回复内容（可能因上下文异常或服务端空响应），请重试。";
         runState.acceptingSteers = false;
         activeRuns.delete(commentId);
         emit({

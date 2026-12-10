@@ -402,20 +402,102 @@ function toTextBlocks(content) {
 }
 
 /**
+ * Pick a compaction split index near `messages.length - keepTailCount` that
+ * never separates an assistant message from its `toolResult` messages or leaves
+ * a `custom` context message stranded at the end of the compacted head.
+ * Returns `-1` when no safe split index exists.
+ *
+ * @param {any[]} messages
+ * @param {number} [keepTailCount]
+ * @returns {number}
+ */
+export function findCompactionSplitIndex(messages, keepTailCount = 8) {
+  if (!Array.isArray(messages) || messages.length < 2) return -1;
+  /** @type {Set<string>} */
+  const openToolCallIds = new Set();
+  /** @type {number[]} */
+  const safeIndices = [];
+
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (
+      i > 0 &&
+      openToolCallIds.size === 0 &&
+      msg?.role !== "toolResult" &&
+      messages[i - 1]?.role !== "custom"
+    ) {
+      safeIndices.push(i);
+    }
+
+    if (msg?.role === "user") {
+      openToolCallIds.clear();
+    } else if (msg?.role === "assistant") {
+      openToolCallIds.clear();
+      if (Array.isArray(msg.content)) {
+        for (const block of msg.content) {
+          if (block && block.type === "toolCall" && block.id) {
+            openToolCallIds.add(String(block.id));
+          }
+        }
+      }
+    } else if (msg?.role === "toolResult" && msg.toolCallId) {
+      openToolCallIds.delete(String(msg.toolCallId));
+    }
+  }
+
+  if (safeIndices.length === 0) return -1;
+  const target = Math.max(1, messages.length - Math.max(1, keepTailCount));
+  let bestIdx = safeIndices[0] ?? -1;
+  let bestDist = Infinity;
+  for (const idx of safeIndices) {
+    const dist = Math.abs(idx - target);
+    // On tie, prefer the larger index so tail stays compact
+    if (dist < bestDist || (dist === bestDist && idx > bestIdx)) {
+      bestDist = dist;
+      bestIdx = idx;
+    }
+  }
+  return bestIdx;
+}
+
+/**
  * Pi `convertToLlm` hook:
  * Folds preceding `article-memory`, `turn-context`, and `compaction-summary`
- * custom messages into the upcoming `user` message's content block list, and
- * merges any adjacent `user` messages to enforce strict role alternation across
- * Anthropic, OpenAI, Google, and DeepSeek.
+ * custom messages into the upcoming `user` message's content block list, sanitizes
+ * orphaned `toolResult` / dangling `toolCall` / empty `assistant` records, and
+ * merges adjacent `user` messages to enforce strict alternation across providers.
  *
  * @param {any[]} messages
  * @returns {import("@mariozechner/pi-ai").Message[]}
  */
 export function convertWritingMessagesToLlm(messages) {
   /** @type {import("@mariozechner/pi-ai").Message[]} */
-  const out = [];
+  const pass1 = [];
   /** @type {import("@mariozechner/pi-ai").TextContent[]} */
   let pendingPrefixBlocks = [];
+  /** @type {Set<string>} */
+  const activeToolCallIds = new Set();
+
+  /**
+   * @param {number} [timestamp]
+   * @param {any[]} [userBlocks]
+   */
+  const flushPendingUser = (timestamp, userBlocks = []) => {
+    const combined = [...pendingPrefixBlocks, ...userBlocks];
+    pendingPrefixBlocks = [];
+    if (combined.length === 0) return;
+
+    const prev = pass1[pass1.length - 1];
+    if (prev && prev.role === "user") {
+      prev.content = [...toTextBlocks(prev.content), ...combined];
+    } else {
+      pass1.push({
+        role: "user",
+        content: combined,
+        timestamp: Number(timestamp ?? Date.now()),
+      });
+    }
+  };
 
   for (const msg of messages ?? []) {
     if (!msg || typeof msg !== "object") continue;
@@ -445,53 +527,110 @@ export function convertWritingMessagesToLlm(messages) {
     }
 
     if (msg.role === "user") {
+      activeToolCallIds.clear();
       const userBlocks = toTextBlocks(msg.content);
-      const combined = [...pendingPrefixBlocks, ...userBlocks];
-      pendingPrefixBlocks = [];
-      if (combined.length === 0) continue;
-
-      const prev = out[out.length - 1];
-      if (prev && prev.role === "user") {
-        prev.content = [...toTextBlocks(prev.content), ...combined];
-      } else {
-        out.push({
-          role: "user",
-          content: combined,
-          timestamp: Number(msg.timestamp ?? Date.now()),
-        });
-      }
+      flushPendingUser(msg.timestamp, userBlocks);
       continue;
     }
 
-    if (msg.role === "assistant" || msg.role === "toolResult") {
-      if (pendingPrefixBlocks.length > 0) {
-        // Flush unexpected orphaned prefix before an assistant/toolResult message
-        const prev = out[out.length - 1];
-        if (prev && prev.role === "user") {
-          prev.content = [...toTextBlocks(prev.content), ...pendingPrefixBlocks];
-        } else {
-          out.push({
-            role: "user",
-            content: pendingPrefixBlocks,
-            timestamp: Number(msg.timestamp ?? Date.now()),
-          });
-        }
-        pendingPrefixBlocks = [];
+    if (msg.role === "toolResult") {
+      const callId = typeof msg.toolCallId === "string" ? msg.toolCallId : "";
+      if (!callId || !activeToolCallIds.has(callId)) {
+        // Drop orphaned toolResult without flushing pending prefix blocks
+        continue;
       }
-      out.push(msg);
+      activeToolCallIds.delete(callId);
+      if (pendingPrefixBlocks.length > 0) {
+        flushPendingUser(msg.timestamp);
+      }
+      pass1.push(msg);
+      continue;
+    }
+
+    if (msg.role === "assistant") {
+      const blocks = Array.isArray(msg.content) ? msg.content.filter(Boolean) : [];
+      const hasUsableBlock = blocks.some(
+        (b) =>
+          (b.type === "toolCall" && Boolean(b.id)) ||
+          (b.type === "text" &&
+            typeof b.text === "string" &&
+            b.text.trim().length > 0),
+      );
+      if (!hasUsableBlock) {
+        // Drop empty assistant messages without flushing pending prefix blocks
+        activeToolCallIds.clear();
+        continue;
+      }
+      if (pendingPrefixBlocks.length > 0) {
+        flushPendingUser(msg.timestamp);
+      }
+      activeToolCallIds.clear();
+      for (const b of blocks) {
+        if (b.type === "toolCall" && b.id) {
+          activeToolCallIds.add(String(b.id));
+        }
+      }
+      pass1.push({ ...msg, content: [...blocks] });
     }
   }
 
   if (pendingPrefixBlocks.length > 0) {
-    const prev = out[out.length - 1];
-    if (prev && prev.role === "user") {
-      prev.content = [...toTextBlocks(prev.content), ...pendingPrefixBlocks];
+    flushPendingUser(Date.now());
+  }
+
+  // Pass 2: strip dangling toolCall blocks whose toolResult is missing
+  /** @type {import("@mariozechner/pi-ai").Message[]} */
+  const pass2 = [];
+  for (let i = 0; i < pass1.length; i += 1) {
+    const msg = pass1[i];
+    if (!msg || msg.role !== "assistant") {
+      if (msg) pass2.push(msg);
+      continue;
+    }
+    const contentList = Array.isArray(msg.content) ? msg.content : [];
+    const hasToolCall = contentList.some((b) => b && b.type === "toolCall");
+    if (!hasToolCall) {
+      pass2.push(msg);
+      continue;
+    }
+    /** @type {Set<string>} */
+    const answeredIds = new Set();
+    for (
+      let j = i + 1;
+      j < pass1.length && pass1[j]?.role === "toolResult";
+      j += 1
+    ) {
+      const tr = /** @type {any} */ (pass1[j]);
+      if (tr?.toolCallId) answeredIds.add(String(tr.toolCallId));
+    }
+    const filteredContent = contentList.filter(
+      (b) => b.type !== "toolCall" || answeredIds.has(String(b.id)),
+    );
+    const stillUsable = filteredContent.some(
+      (b) =>
+        b.type === "toolCall" ||
+        (b.type === "text" &&
+          typeof b.text === "string" &&
+          b.text.trim().length > 0),
+    );
+    if (stillUsable) {
+      pass2.push({ ...msg, content: filteredContent });
+    }
+  }
+
+  // Pass 3: merge adjacent user messages exposed by dropping empty/invalid assistant turns
+  /** @type {import("@mariozechner/pi-ai").Message[]} */
+  const out = [];
+  for (const msg of pass2) {
+    if (msg.role === "user") {
+      const prev = out[out.length - 1];
+      if (prev && prev.role === "user") {
+        prev.content = [...toTextBlocks(prev.content), ...toTextBlocks(msg.content)];
+        continue;
+      }
+      out.push({ ...msg, content: [...toTextBlocks(msg.content)] });
     } else {
-      out.push({
-        role: "user",
-        content: pendingPrefixBlocks,
-        timestamp: Date.now(),
-      });
+      out.push(msg);
     }
   }
 
