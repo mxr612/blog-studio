@@ -46,6 +46,7 @@ export type ReferenceListLayout = "numeric" | "hanging" | "plain";
 
 export interface StudioCitationFormatResult {
   labels: string[];
+  labelHtmls: string[];
   tooltips: string[];
   resolved: boolean[];
   referenceHtmls: { key: string; html: string }[];
@@ -669,6 +670,7 @@ export function formatStudioCitations(
   }
 
   const labels: string[] = [];
+  const labelHtmls: string[] = [];
   const tooltips: string[] = [];
   const resolved: boolean[] = [];
 
@@ -676,11 +678,13 @@ export function formatStudioCitations(
     const items = parsedClusters[idx];
     const cpIdx = clusterToCpIdx.get(idx);
     if (!items || cpIdx === undefined) {
-      labels.push(`[${raw}]`);
+      const fallback = `[${raw}]`;
+      labels.push(fallback);
+      labelHtmls.push(escapeHtml(fallback));
       tooltips.push(
         items
           ? `未在当前 .bib 中找到: ${items.map((i) => `@${i.key}`).join(", ")}`
-          : `[${raw}]`,
+          : fallback,
       );
       resolved.push(false);
       return;
@@ -691,12 +695,20 @@ export function formatStudioCitations(
       .filter((item) => !byKey.has(item.key))
       .map((item) => `@${item.key}`);
     const cpHtml = rebuilt[cpIdx]?.[2];
-    const textLabel = cpHtml ? decodeCiteprocHtmlToText(cpHtml) : `[${raw}]`;
-    labels.push(
-      allKnown
-        ? textLabel || `[${raw}]`
-        : `${textLabel || `[${raw}]`} (!${missingInCluster.join(",")})`,
-    );
+    const fallback = `[${raw}]`;
+    const textLabel = cpHtml ? decodeCiteprocHtmlToText(cpHtml) : fallback;
+    const sanitizedHtml = cpHtml ? sanitizePreviewHtml(cpHtml) : "";
+    const resolvedText = textLabel || fallback;
+    const resolvedHtml = sanitizedHtml || escapeHtml(fallback);
+
+    if (allKnown) {
+      labels.push(resolvedText);
+      labelHtmls.push(resolvedHtml);
+    } else {
+      const missingSuffix = ` (!${missingInCluster.join(",")})`;
+      labels.push(`${resolvedText}${missingSuffix}`);
+      labelHtmls.push(`${resolvedHtml}${escapeHtml(missingSuffix)}`);
+    }
 
     const tipParts = items.map((item) => {
       const entry = byKey.get(item.key);
@@ -727,6 +739,7 @@ export function formatStudioCitations(
 
   return {
     labels,
+    labelHtmls,
     tooltips,
     resolved,
     referenceHtmls,
@@ -734,4 +747,56 @@ export function formatStudioCitations(
     citedCounts,
     missingKeys: [...missingSet],
   };
+}
+
+/**
+ * Flatten a citeproc bibliography entry HTML snippet into inline-friendly HTML
+ * suitable for external rich-text clipboards (unwraps `div.csl-entry`, keeps
+ * `div.csl-left-margin` + `div.csl-right-inline` on the same line with a
+ * space, and removes internal `class` attributes).
+ */
+export function flattenReferenceEntryHtml(entryHtml: string): string {
+  let html = String(entryHtml ?? "").trim();
+  if (!html) return "";
+
+  html = html.replace(
+    /^<div\b[^>]*class=["'][^"']*\bcsl-entry\b[^"']*["'][^>]*>\s*([\s\S]*?)\s*<\/div>$/i,
+    "$1",
+  );
+
+  html = html.replace(
+    /<div\b[^>]*class=["'][^"']*\bcsl-left-margin\b[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<div\b[^>]*class=["'][^"']*\bcsl-right-inline\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi,
+    (_m, rawLeft: string, rawRight: string) => {
+      const left = rawLeft.trim();
+      const right = rawRight.trim();
+      if (!left) return right ? `<span>${right}</span>` : "";
+      if (!right) return `<span>${left}</span>`;
+      const needsSpace =
+        !/(?:\s|&nbsp;)$/i.test(rawLeft) && !/^(?:\s|&nbsp;)/i.test(rawRight);
+      return `<span>${left}</span>${needsSpace ? " " : ""}<span>${right}</span>`;
+    },
+  );
+
+  html = html.replace(/<\/?div\b[^>]*>/gi, " ");
+  html = html.replace(
+    /<([a-zA-Z0-9]+)(\s+[^>]*?)>/g,
+    (_m, tag: string, attrs: string) => {
+      const cleanedAttrs = attrs.replace(
+        /\s+class=(?:"[^"]*"|'[^']*')/gi,
+        "",
+      );
+      return `<${tag}${cleanedAttrs}>`;
+    },
+  );
+
+  return html.replace(/\s*\r?\n\s*/g, " ").trim();
+}
+
+/**
+ * Convert a citeproc bibliography entry HTML snippet into readable plain text,
+ * preserving spacing between numeric labels (e.g. `[1]`) and entry text.
+ */
+export function referenceEntryHtmlToPlainText(entryHtml: string): string {
+  const flattened = flattenReferenceEntryHtml(entryHtml);
+  return decodeCiteprocHtmlToText(flattened).replace(/\s+/g, " ").trim();
 }
