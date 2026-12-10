@@ -1,6 +1,6 @@
 {
   "name": "@mxr612/blog-cli",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Zero-dependency CLI, Studio Bridge client, and AI Agent Skill (SKILL.md) for Blog Studio Protocol v2",
   "type": "module",
   "license": "MIT",
