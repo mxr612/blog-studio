@@ -61,7 +61,7 @@
                 :class="{ active: composerEditPermission === 'propose' }"
                 @click="setComposerPermission('propose')"
               >
-                仅建议
+                建议
               </button>
               <button
                 type="button"
@@ -975,7 +975,7 @@
                   }"
                   @click="updateThreadPermission(thread.id, 'propose')"
                 >
-                  仅建议
+                  建议
                 </button>
                 <button
                   type="button"

@@ -329,7 +329,7 @@ describe("writing-agent Pi skills discovery, local harness tools & unified permi
     expect(proposeReadEnd?.isError).toBe(false);
     expect(proposeReadEnd?.resultPreview).toContain("# Guide");
     expect(proposeBashEnd?.isError).toBe(true);
-    expect(proposeBashEnd?.resultPreview).toContain("仅建议");
+    expect(proposeBashEnd?.resultPreview).toContain("「建议」");
 
     // 2. ask mode: emits edit_approval_request with kind="bash" & executes once approved
     const askPromise = coordinator.createComment("s1", "doc:h1", {

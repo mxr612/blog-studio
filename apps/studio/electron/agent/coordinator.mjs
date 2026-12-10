@@ -934,8 +934,8 @@ export function createWritingAgentCoordinator(options = {}) {
               block: true,
               reason:
                 toolCall.name === "bash"
-                  ? "当前授权策略为「仅建议」，不允许执行本地 CLI 命令（bash）。请向作者说明需要运行的命令，或请作者将授权切换为「询问」或「自动」。"
-                  : "当前授权策略为「仅建议」，不允许直接编辑正文。请改用 propose_edit 提交修改建议卡片供作者审阅。",
+                  ? "当前授权策略为「建议」，不允许执行本地 CLI 命令（bash）。请向作者说明需要运行的命令，或请作者将授权切换为「询问」或「自动」。"
+                  : "当前授权策略为「建议」，不允许直接编辑正文。请改用 propose_edit 提交修改建议卡片供作者审阅。",
             };
           }
           if (signal?.aborted) {

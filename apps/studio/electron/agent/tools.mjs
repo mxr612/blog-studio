@@ -438,7 +438,7 @@ export function createWritingTools(ctx) {
       label: "编辑正文",
       executionMode: "sequential",
       description:
-        "在获得授权时直接修改当前文章正文。若授权策略为「仅建议」或被拒绝，请改用 propose_edit 提交修改建议卡片。",
+        "在获得授权时直接修改当前文章正文。若授权策略为「建议」或被拒绝，请改用 propose_edit 提交修改建议卡片。",
       parameters: EditArticleParams,
       execute: async (toolCallId, params) => {
         const doc = ctx.getDocument();

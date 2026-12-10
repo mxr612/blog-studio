@@ -268,7 +268,7 @@
                 :class="{ active: editPermission === 'propose' }"
                 @click="editPermission = 'propose'"
               >
-                仅建议
+                建议
               </button>
               <button
                 type="button"

@@ -93,7 +93,7 @@ function formatPermissionLine(editPermission) {
   if (editPermission === "ask") {
     return "授权策略：ask（调用 edit_article 修改正文或 bash 执行本地 CLI 命令前会请求作者确认；正文也可使用 propose_edit 提交修改建议卡片，读取本地文件与 Skill 可直接使用 read_file）。";
   }
-  return "授权策略：propose（仅建议与只读模式——不可直接调用 edit_article 或 bash，正文修改请使用 propose_edit；如需运行本地 CLI 命令请向作者说明，读取本地文件与 Skill 可直接使用 read_file）。";
+  return "授权策略：propose（建议与只读模式——不可直接调用 edit_article 或 bash，正文修改请使用 propose_edit；如需运行本地 CLI 命令请向作者说明，读取本地文件与 Skill 可直接使用 read_file）。";
 }
 
 /**
