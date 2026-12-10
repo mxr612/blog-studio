@@ -8,6 +8,7 @@ import {
   toPublicPiConfigView,
 } from "../electron/agent/pi-config.mjs";
 import {
+  listUpstreamModels,
   readAgentSettings,
   resolveEffectiveAgentRuntime,
   resolvePiModel,
@@ -274,5 +275,102 @@ describe("writing-agent private settings & Pi model resolution", () => {
 
     const backToApp = await writeAgentSettings(settingsPath, { source: "app" });
     expect(backToApp.apiKey).toBe("sk-app-owned-key");
+  });
+
+  it("defaults to local Pi, treats App vendors as a vendor choice, and keeps a normalized multi-model list", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "blog-studio-vendor-"));
+    tempDirs.push(dir);
+    const settingsPath = path.join(dir, "agent-settings.json");
+
+    // Fresh install defaults to local Pi
+    const fresh = await readAgentSettings(settingsPath);
+    expect(fresh.source).toBe("pi");
+
+    // Choosing an App vendor implies source "app"; list is deduped and contains the default model
+    const saved = await writeAgentSettings(settingsPath, {
+      provider: "openai",
+      models: [" gpt-4.1 ", "o3", "gpt-4.1", ""],
+      model: "o3",
+      apiKey: "sk-openai",
+    });
+    expect(saved.source).toBe("app");
+    expect(saved.models).toEqual(["gpt-4.1", "o3"]);
+    expect(saved.model).toBe("o3");
+    expect(toPublicAgentSettings(saved).models).toEqual(["gpt-4.1", "o3"]);
+
+    // Manually picking a model keeps the list intact
+    const picked = await writeAgentSettings(settingsPath, { model: "gpt-4.1" });
+    expect(picked.models).toEqual(["gpt-4.1", "o3"]);
+    expect(picked.model).toBe("gpt-4.1");
+
+    // Switching vendor without a list drops the stale list
+    const switched = await writeAgentSettings(settingsPath, {
+      provider: "deepseek",
+      model: "deepseek-chat",
+    });
+    expect(switched.models).toEqual(["deepseek-chat"]);
+
+    // Switching to local Pi remembers the App vendor config
+    const toPi = await writeAgentSettings(settingsPath, { source: "pi" });
+    expect(toPi.source).toBe("pi");
+    expect(toPi.provider).toBe("deepseek");
+    expect(toPi.apiKey).toBe("sk-openai");
+  });
+
+  it("lists upstream models for OpenAI-style, Anthropic and Google vendors without throwing", async () => {
+    const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+    const fakeFetch = (async (url: string, init?: { headers?: Record<string, string> }) => {
+      seen.push({ url, headers: init?.headers ?? {} });
+      if (url.includes("generativelanguage")) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              { name: "models/gemini-2.5-pro", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
+            ],
+          }),
+        );
+      }
+      if (url.includes("bad.example")) {
+        return new Response("unauthorized", { status: 401 });
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: "z-model" }, { id: "a-model" }, { id: "a-model" }] }),
+      );
+    }) as unknown as typeof fetch;
+
+    const openai = await listUpstreamModels(
+      { provider: "openai-compatible", baseUrl: "https://relay.example/v1/", apiKey: "sk-1" },
+      { fetchFn: fakeFetch },
+    );
+    expect(openai).toEqual({ ok: true, models: ["a-model", "z-model"] });
+    expect(seen[0]?.url).toBe("https://relay.example/v1/models");
+    expect(seen[0]?.headers.Authorization).toBe("Bearer sk-1");
+
+    const anthropic = await listUpstreamModels(
+      { provider: "anthropic", baseUrl: "https://api.anthropic.com/v1", apiKey: "sk-ant" },
+      { fetchFn: fakeFetch },
+    );
+    expect(anthropic.ok).toBe(true);
+    expect(seen[1]?.url).toBe("https://api.anthropic.com/v1/models?limit=1000");
+    expect(seen[1]?.headers["x-api-key"]).toBe("sk-ant");
+
+    const google = await listUpstreamModels(
+      { provider: "google", apiKey: "g-key" },
+      { fetchFn: fakeFetch },
+    );
+    expect(google).toEqual({ ok: true, models: ["gemini-2.5-pro"] });
+
+    const failed = await listUpstreamModels(
+      { provider: "openai", baseUrl: "https://bad.example/v1", apiKey: "sk-x" },
+      { fetchFn: fakeFetch },
+    );
+    expect(failed.ok).toBe(false);
+
+    const noKey = await listUpstreamModels(
+      { provider: "openai" },
+      { fetchFn: fakeFetch },
+    );
+    expect(noKey).toEqual({ ok: false, error: "请先填写 API Key。" });
   });
 });

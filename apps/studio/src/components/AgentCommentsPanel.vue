@@ -115,7 +115,7 @@
                 <span>{{ thinkingShortLabel(composerThinkingLevel) }}</span>
               </button>
               <button
-                v-if="agentSource === 'pi'"
+                v-if="flatModels.length > 0"
                 type="button"
                 class="agent-footer-control-btn"
                 :class="{
@@ -123,7 +123,7 @@
                     activeFooterPopover?.kind === 'model' &&
                     activeFooterPopover?.targetId === '__composer__',
                 }"
-                :title="piModelTitle(composerPiSelection)"
+                :title="modelTitle(composerModelSelection)"
                 :aria-expanded="
                   activeFooterPopover?.kind === 'model' &&
                   activeFooterPopover?.targetId === '__composer__'
@@ -145,7 +145,7 @@
                   <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" />
                 </svg>
                 <span class="agent-footer-control-model-label">{{
-                  piModelShortLabel(composerPiSelection)
+                  modelShortLabel(composerModelSelection)
                 }}</span>
               </button>
             </div>
@@ -1096,7 +1096,7 @@
                   <span>{{ thinkingShortLabel(getThreadThinkingLevel(thread.id)) }}</span>
                 </button>
                 <button
-                  v-if="agentSource === 'pi'"
+                  v-if="flatModels.length > 0"
                   type="button"
                   class="agent-footer-control-btn"
                   :class="{
@@ -1104,7 +1104,7 @@
                       activeFooterPopover?.kind === 'model' &&
                       activeFooterPopover?.targetId === thread.id,
                   }"
-                  :title="piModelTitle(getThreadPiSelection(thread.id))"
+                  :title="modelTitle(getThreadModelSelection(thread.id))"
                   :aria-expanded="
                     activeFooterPopover?.kind === 'model' &&
                     activeFooterPopover?.targetId === thread.id
@@ -1126,7 +1126,7 @@
                     <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" />
                   </svg>
                   <span class="agent-footer-control-model-label">{{
-                    piModelShortLabel(getThreadPiSelection(thread.id))
+                    modelShortLabel(getThreadModelSelection(thread.id))
                   }}</span>
                 </button>
               </div>
@@ -1189,7 +1189,7 @@
               ? "授权级别"
               : activeFooterPopover.kind === "thinking"
                 ? "深度思考等级"
-                : "选择本机 Pi 模型"
+                : "选择模型"
           }}
         </div>
         <template v-if="activeFooterPopover.kind === 'permission'">
@@ -1257,8 +1257,8 @@
           </button>
         </template>
         <template v-else>
-          <div v-if="flatPiModels.length === 0" class="agent-footer-popover-empty">
-            <span>未发现可用本机 Pi 模型</span>
+          <div v-if="flatModels.length === 0" class="agent-footer-popover-empty">
+            <span>暂无可用模型</span>
             <button
               type="button"
               class="btn btn-quiet btn-xs"
@@ -1271,22 +1271,22 @@
             </button>
           </div>
           <button
-            v-for="opt in flatPiModels"
+            v-for="opt in flatModels"
             :key="opt.key"
             type="button"
             role="menuitemradio"
             class="agent-footer-popover-item"
             :class="{
               active:
-                currentPopoverPiSelection.providerId === opt.providerId &&
-                currentPopoverPiSelection.modelId === opt.modelId,
+                currentPopoverModelSelection.providerId === opt.providerId &&
+                currentPopoverModelSelection.modelId === opt.modelId,
               'is-unauthed': !opt.hasAuth,
             }"
             :aria-checked="
-              currentPopoverPiSelection.providerId === opt.providerId &&
-              currentPopoverPiSelection.modelId === opt.modelId
+              currentPopoverModelSelection.providerId === opt.providerId &&
+              currentPopoverModelSelection.modelId === opt.modelId
             "
-            @click="onSelectPopoverPiModel(opt.providerId, opt.modelId)"
+            @click="onSelectPopoverModel(opt.providerId, opt.modelId)"
           >
             <span class="agent-footer-popover-copy">
               <span class="agent-footer-popover-title">{{ opt.modelName }}</span>
@@ -1296,8 +1296,8 @@
             </span>
             <svg
               v-if="
-                currentPopoverPiSelection.providerId === opt.providerId &&
-                currentPopoverPiSelection.modelId === opt.modelId
+                currentPopoverModelSelection.providerId === opt.providerId &&
+                currentPopoverModelSelection.modelId === opt.modelId
               "
               class="agent-footer-popover-check"
               viewBox="0 0 24 24"
@@ -1457,14 +1457,18 @@ const composerError = ref("");
 const composerEditPermission = ref<AgentEditPermission>(
   props.defaultEditPermission,
 );
-const agentSource = ref<AgentSettingsSource>("app");
+const agentSource = ref<AgentSettingsSource>("pi");
 const localPi = ref<LocalPiConfigView | null>(null);
+const appProvider = ref("");
+const appProviderLabel = ref("");
+const appModels = ref<string[]>([]);
+const appHasApiKey = ref(false);
 const defaultThinkingLevel = ref<AgentThinkingLevel>("off");
-const defaultPiProvider = ref("");
-const defaultPiModel = ref("");
+const defaultModelProvider = ref("");
+const defaultModelId = ref("");
 const composerThinkingLevel = ref<AgentThinkingLevel>("off");
-const composerPiProvider = ref("");
-const composerPiModel = ref("");
+const composerModelProvider = ref("");
+const composerModelId = ref("");
 
 const PERMISSION_OPTIONS: ReadonlyArray<{
   value: AgentEditPermission;
@@ -1534,7 +1538,7 @@ interface FooterPopoverState {
   openUp: boolean;
 }
 
-interface FlatPiModelOption {
+interface FlatModelOption {
   key: string;
   providerId: string;
   providerLabel: string;
@@ -1545,7 +1549,7 @@ interface FlatPiModelOption {
   authSource: string;
 }
 
-interface PiSelectionDisplay {
+interface ModelSelectionDisplay {
   providerId: string;
   providerLabel: string;
   modelId: string;
@@ -1762,13 +1766,25 @@ function getThreadPermission(commentId: string): AgentEditPermission {
   return props.defaultEditPermission;
 }
 
-const flatPiModels = computed<FlatPiModelOption[]>(() => {
+const flatModels = computed<FlatModelOption[]>(() => {
+  if (agentSource.value === "app") {
+    return appModels.value.map((id) => ({
+      key: `${appProvider.value}::${id}`,
+      providerId: appProvider.value,
+      providerLabel: appProviderLabel.value,
+      modelId: id,
+      modelName: id,
+      reasoning: false,
+      hasAuth: appHasApiKey.value,
+      authSource: "app",
+    }));
+  }
   const providers = localPi.value?.providers ?? [];
   const ordered = [
     ...providers.filter((p) => p.hasAuth),
     ...providers.filter((p) => !p.hasAuth),
   ];
-  const items: FlatPiModelOption[] = [];
+  const items: FlatModelOption[] = [];
   for (const p of ordered) {
     for (const m of p.models ?? []) {
       items.push({
@@ -1786,20 +1802,22 @@ const flatPiModels = computed<FlatPiModelOption[]>(() => {
   return items;
 });
 
-function resolveDefaultPiSelection(): PiSelectionDisplay {
-  const list = flatPiModels.value;
+function resolveDefaultModelSelection(): ModelSelectionDisplay {
+  const list = flatModels.value;
   if (list.length === 0) {
     return {
       providerId: "",
-      providerLabel: "本机 Pi",
+      providerLabel: agentSource.value === "pi" ? "本机 Pi" : appProviderLabel.value,
       modelId: "",
       modelName: "",
     };
   }
-  const defProv = defaultPiProvider.value.trim();
-  const defMod = defaultPiModel.value.trim();
-  const piDefProv = localPi.value?.defaultProvider?.trim() ?? "";
-  const piDefMod = localPi.value?.defaultModel?.trim() ?? "";
+  const defProv = defaultModelProvider.value.trim();
+  const defMod = defaultModelId.value.trim();
+  const piDefProv =
+    agentSource.value === "pi" ? (localPi.value?.defaultProvider?.trim() ?? "") : "";
+  const piDefMod =
+    agentSource.value === "pi" ? (localPi.value?.defaultModel?.trim() ?? "") : "";
 
   const picked =
     (defProv &&
@@ -1821,16 +1839,16 @@ function resolveDefaultPiSelection(): PiSelectionDisplay {
   };
 }
 
-const composerPiSelection = computed<PiSelectionDisplay>(() => {
-  const reqProvider = composerPiProvider.value.trim();
-  const reqModel = composerPiModel.value.trim();
+const composerModelSelection = computed<ModelSelectionDisplay>(() => {
+  const reqProvider = composerModelProvider.value.trim();
+  const reqModel = composerModelId.value.trim();
   if (reqProvider && reqModel) {
-    const matched = flatPiModels.value.find(
+    const matched = flatModels.value.find(
       (item) => item.providerId === reqProvider && item.modelId === reqModel,
     );
     if (matched) return matched;
   }
-  return resolveDefaultPiSelection();
+  return resolveDefaultModelSelection();
 });
 
 function getThreadThinkingLevel(commentId: string): AgentThinkingLevel {
@@ -1841,13 +1859,18 @@ function getThreadThinkingLevel(commentId: string): AgentThinkingLevel {
   return defaultThinkingLevel.value;
 }
 
-function getThreadPiSelection(commentId: string): PiSelectionDisplay {
+function getThreadModelSelection(commentId: string): ModelSelectionDisplay {
   const detail = detailsMap.value[commentId];
   const summary = threads.value.find((t) => t.id === commentId);
-  const reqProvider = (detail?.piProvider || summary?.piProvider || "").trim();
-  const reqModel = (detail?.piModel || summary?.piModel || "").trim();
-  if (reqProvider && reqModel) {
-    const matched = flatPiModels.value.find(
+  const source = detail?.modelSource || summary?.modelSource || "";
+  const reqProvider = (detail?.modelProvider || summary?.modelProvider || "").trim();
+  const reqModel = (detail?.modelId || summary?.modelId || "").trim();
+  // Mirrors the backend rule: a thread keeps its model only within the same vendor
+  const sameVendor =
+    source === agentSource.value &&
+    (agentSource.value === "pi" || reqProvider === appProvider.value);
+  if (sameVendor && reqProvider && reqModel) {
+    const matched = flatModels.value.find(
       (item) => item.providerId === reqProvider && item.modelId === reqModel,
     );
     if (matched) return matched;
@@ -1856,12 +1879,15 @@ function getThreadPiSelection(commentId: string): PiSelectionDisplay {
     );
     return {
       providerId: reqProvider,
-      providerLabel: providerMeta?.label || reqProvider,
+      providerLabel:
+        agentSource.value === "app"
+          ? appProviderLabel.value
+          : providerMeta?.label || reqProvider,
       modelId: reqModel,
       modelName: reqModel,
     };
   }
-  return resolveDefaultPiSelection();
+  return resolveDefaultModelSelection();
 }
 
 function isThreadStreaming(commentId: string): boolean {
@@ -2169,8 +2195,9 @@ async function syncOpenDetails() {
       cached.pendingProposalCount !== t.pendingProposalCount ||
       cached.editPermission !== t.editPermission ||
       cached.thinkingLevel !== t.thinkingLevel ||
-      (cached.piProvider ?? "") !== (t.piProvider ?? "") ||
-      (cached.piModel ?? "") !== (t.piModel ?? "") ||
+      (cached.modelSource ?? "") !== (t.modelSource ?? "") ||
+      (cached.modelProvider ?? "") !== (t.modelProvider ?? "") ||
+      (cached.modelId ?? "") !== (t.modelId ?? "") ||
       cached.anchorStatus !== t.anchorStatus ||
       (cached.anchor?.exact ?? "") !== (t.anchor?.exact ?? "")
     );
@@ -2267,13 +2294,13 @@ function thinkingFullLabel(level: AgentThinkingLevel): string {
   return THINKING_OPTIONS.find((item) => item.value === level)?.label ?? "关闭";
 }
 
-function piModelShortLabel(selection: PiSelectionDisplay): string {
+function modelShortLabel(selection: ModelSelectionDisplay): string {
   return selection.modelName || selection.modelId || "选择模型";
 }
 
-function piModelTitle(selection: PiSelectionDisplay): string {
-  if (!selection.modelId) return "选择本机 Pi 模型";
-  return `本机 Pi 模型：${selection.providerLabel} · ${selection.modelName}`;
+function modelTitle(selection: ModelSelectionDisplay): string {
+  if (!selection.modelId) return "选择模型";
+  return `模型：${selection.providerLabel} · ${selection.modelName}`;
 }
 
 const currentPopoverPermission = computed<AgentEditPermission>(() => {
@@ -2292,12 +2319,12 @@ const currentPopoverThinking = computed<AgentThinkingLevel>(() => {
     : getThreadThinkingLevel(pop.targetId);
 });
 
-const currentPopoverPiSelection = computed<PiSelectionDisplay>(() => {
+const currentPopoverModelSelection = computed<ModelSelectionDisplay>(() => {
   const pop = activeFooterPopover.value;
-  if (!pop) return resolveDefaultPiSelection();
+  if (!pop) return resolveDefaultModelSelection();
   return pop.targetId === "__composer__"
-    ? composerPiSelection.value
-    : getThreadPiSelection(pop.targetId);
+    ? composerModelSelection.value
+    : getThreadModelSelection(pop.targetId);
 });
 
 function toggleFooterPopover(
@@ -2350,34 +2377,41 @@ function onSelectPopoverThinking(level: AgentThinkingLevel) {
   }
 }
 
-function onSelectPopoverPiModel(providerId: string, modelId: string) {
+function onSelectPopoverModel(providerId: string, modelId: string) {
   const pop = activeFooterPopover.value;
   activeFooterPopover.value = null;
   if (!pop) return;
   if (pop.targetId === "__composer__") {
-    void setComposerPiModel(providerId, modelId);
+    void setComposerModel(providerId, modelId);
   } else {
     void updateThreadSettings(pop.targetId, {
-      piProvider: providerId,
-      piModel: modelId,
+      modelProvider: providerId,
+      modelId,
     });
   }
 }
 
 function applySettingsView(view: AgentSettingsView) {
-  agentSource.value = view.source ?? "app";
+  agentSource.value = view.source ?? "pi";
   localPi.value = view.localPi ?? null;
+  appProvider.value = view.provider;
+  appProviderLabel.value =
+    view.presets?.find((p) => p.id === view.provider)?.label ?? view.provider;
+  appModels.value = view.models?.length ? [...view.models] : [view.model];
+  appHasApiKey.value = view.hasApiKey;
   defaultThinkingLevel.value = view.thinkingLevel ?? "off";
-  defaultPiProvider.value = view.piProvider ?? "";
-  defaultPiModel.value = view.piModel ?? "";
-  const defPi = resolveDefaultPiSelection();
+  defaultModelProvider.value =
+    view.source === "pi" ? (view.piProvider ?? "") : view.provider;
+  defaultModelId.value =
+    view.source === "pi" ? (view.piModel ?? "") : view.model;
+  const defSel = resolveDefaultModelSelection();
   if (!composerVisible.value) {
     composerThinkingLevel.value = defaultThinkingLevel.value;
-    composerPiProvider.value = defPi.providerId;
-    composerPiModel.value = defPi.modelId;
-  } else if (!composerPiProvider.value || !composerPiModel.value) {
-    composerPiProvider.value = defPi.providerId;
-    composerPiModel.value = defPi.modelId;
+    composerModelProvider.value = defSel.providerId;
+    composerModelId.value = defSel.modelId;
+  } else if (!composerModelProvider.value || !composerModelId.value) {
+    composerModelProvider.value = defSel.providerId;
+    composerModelId.value = defSel.modelId;
   }
 }
 
@@ -2409,29 +2443,30 @@ async function setComposerThinkingLevel(level: AgentThinkingLevel) {
   }
 }
 
-async function setComposerPiModel(providerId: string, modelId: string) {
-  const prevProvider = composerPiProvider.value;
-  const prevModel = composerPiModel.value;
-  const prevDefProvider = defaultPiProvider.value;
-  const prevDefModel = defaultPiModel.value;
-  composerPiProvider.value = providerId;
-  composerPiModel.value = modelId;
-  defaultPiProvider.value = providerId;
-  defaultPiModel.value = modelId;
+async function setComposerModel(providerId: string, modelId: string) {
+  const prevProvider = composerModelProvider.value;
+  const prevModel = composerModelId.value;
+  const prevDefProvider = defaultModelProvider.value;
+  const prevDefModel = defaultModelId.value;
+  composerModelProvider.value = providerId;
+  composerModelId.value = modelId;
+  defaultModelProvider.value = providerId;
+  defaultModelId.value = modelId;
   if (typeof window.studio?.saveAgentSettings !== "function") return;
   try {
-    const saved = await window.studio.saveAgentSettings({
-      piProvider: providerId,
-      piModel: modelId,
-    });
+    const saved = await window.studio.saveAgentSettings(
+      agentSource.value === "pi"
+        ? { piProvider: providerId, piModel: modelId }
+        : { model: modelId },
+    );
     applySettingsView(saved);
-    composerPiProvider.value = saved.piProvider || providerId;
-    composerPiModel.value = saved.piModel || modelId;
+    composerModelProvider.value = providerId;
+    composerModelId.value = modelId;
   } catch {
-    composerPiProvider.value = prevProvider;
-    composerPiModel.value = prevModel;
-    defaultPiProvider.value = prevDefProvider;
-    defaultPiModel.value = prevDefModel;
+    composerModelProvider.value = prevProvider;
+    composerModelId.value = prevModel;
+    defaultModelProvider.value = prevDefProvider;
+    defaultModelId.value = prevDefModel;
   }
 }
 
@@ -2467,8 +2502,8 @@ async function updateThreadSettings(
   patch: {
     editPermission?: AgentEditPermission;
     thinkingLevel?: AgentThinkingLevel;
-    piProvider?: string;
-    piModel?: string;
+    modelProvider?: string;
+    modelId?: string;
   },
 ) {
   const docKeyAtCall = props.docKey;
@@ -2490,9 +2525,9 @@ async function updateThreadSettings(
   if (patch.thinkingLevel !== undefined) {
     defaultThinkingLevel.value = patch.thinkingLevel;
   }
-  if (patch.piProvider !== undefined && patch.piModel !== undefined) {
-    defaultPiProvider.value = patch.piProvider;
-    defaultPiModel.value = patch.piModel;
+  if (patch.modelProvider !== undefined && patch.modelId !== undefined) {
+    defaultModelProvider.value = patch.modelProvider;
+    defaultModelId.value = patch.modelId;
   }
 
   try {
@@ -2516,8 +2551,9 @@ async function updateThreadSettings(
             ...latestDetail,
             editPermission: updated.editPermission,
             thinkingLevel: updated.thinkingLevel,
-            piProvider: updated.piProvider,
-            piModel: updated.piModel,
+            modelSource: updated.modelSource,
+            modelProvider: updated.modelProvider,
+            modelId: updated.modelId,
           },
         };
       }
@@ -2579,8 +2615,8 @@ async function submitNewComment() {
     mode === "selection" ? clonePlainAnchor(props.pendingSelectionAnchor) : null;
   const selectedPerm = composerEditPermission.value;
   const selectedThinking = composerThinkingLevel.value;
-  const selectedPi =
-    agentSource.value === "pi" ? composerPiSelection.value : null;
+  const selectedModel =
+    composerModelSelection.value;
   const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   pendingClientRequestId.value = reqId;
   let createdCommentId: string | null = null;
@@ -2592,10 +2628,10 @@ async function submitNewComment() {
       anchor: anchorCopy,
       editPermission: selectedPerm,
       thinkingLevel: selectedThinking,
-      ...(selectedPi?.providerId && selectedPi?.modelId
+      ...(selectedModel?.providerId && selectedModel?.modelId
         ? {
-            piProvider: selectedPi.providerId,
-            piModel: selectedPi.modelId,
+            modelProvider: selectedModel.providerId,
+            modelId: selectedModel.modelId,
           }
         : {}),
       prompt,
@@ -2878,8 +2914,9 @@ function handleAgentEvent(event: AgentStreamEvent) {
             anchorStatus: t.anchorStatus,
             editPermission: t.editPermission,
             thinkingLevel: t.thinkingLevel,
-            piProvider: t.piProvider,
-            piModel: t.piModel,
+            modelSource: t.modelSource,
+            modelProvider: t.modelProvider,
+            modelId: t.modelId,
             pendingProposalCount: t.pendingProposalCount,
             isStreaming: true,
             usageStats: t.usageStats,
@@ -3100,8 +3137,9 @@ function handleAgentEvent(event: AgentStreamEvent) {
         anchorStatus: event.thread.anchorStatus,
         editPermission: event.thread.editPermission,
         thinkingLevel: event.thread.thinkingLevel,
-        piProvider: event.thread.piProvider,
-        piModel: event.thread.piModel,
+        modelSource: event.thread.modelSource,
+        modelProvider: event.thread.modelProvider,
+        modelId: event.thread.modelId,
         pendingProposalCount: event.thread.pendingProposalCount,
         isStreaming: false,
         usageStats: event.thread.usageStats,
@@ -3233,9 +3271,9 @@ watch(composerVisible, async (visible) => {
   if (visible) {
     composerEditPermission.value = props.defaultEditPermission;
     composerThinkingLevel.value = defaultThinkingLevel.value;
-    const defPi = resolveDefaultPiSelection();
-    composerPiProvider.value = defPi.providerId;
-    composerPiModel.value = defPi.modelId;
+    const defSel = resolveDefaultModelSelection();
+    composerModelProvider.value = defSel.providerId;
+    composerModelId.value = defSel.modelId;
     composerError.value = "";
     newCommentPrompt.value = "";
     await nextTick();

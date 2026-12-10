@@ -6743,6 +6743,10 @@ function registerIpcHandlers() {
     return writingAgent.testSettings(payload);
   });
 
+  ipcMain.handle("agent:listRemoteModels", async (_event, payload) => {
+    return writingAgent.listRemoteModels(payload);
+  });
+
   ipcMain.handle("agent:listComments", async (_event, payload) => {
     return writingAgent.listComments(
       await historyScope(payload),
@@ -6773,8 +6777,8 @@ function registerIpcHandlers() {
         anchor: payload?.anchor ?? null,
         editPermission: payload?.editPermission,
         thinkingLevel: payload?.thinkingLevel,
-        piProvider: payload?.piProvider,
-        piModel: payload?.piModel,
+        modelProvider: payload?.modelProvider,
+        modelId: payload?.modelId,
         prompt: payload?.prompt ?? "",
         clientRequestId: payload?.clientRequestId ?? null,
         document: payload?.document ?? {},
@@ -6830,8 +6834,8 @@ function registerIpcHandlers() {
       {
         editPermission: payload?.editPermission,
         thinkingLevel: payload?.thinkingLevel,
-        piProvider: payload?.piProvider,
-        piModel: payload?.piModel,
+        modelProvider: payload?.modelProvider,
+        modelId: payload?.modelId,
       },
     );
   });

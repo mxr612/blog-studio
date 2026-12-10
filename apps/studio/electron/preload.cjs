@@ -112,6 +112,8 @@ contextBridge.exposeInMainWorld("studio", {
   getAgentSettings: () => ipcRenderer.invoke("agent:getSettings"),
   saveAgentSettings: (payload) => ipcRenderer.invoke("agent:saveSettings", payload),
   testAgentSettings: (payload) => ipcRenderer.invoke("agent:testSettings", payload),
+  listAgentRemoteModels: (payload) =>
+    ipcRenderer.invoke("agent:listRemoteModels", payload),
   listAgentComments: (payload) => ipcRenderer.invoke("agent:listComments", payload),
   getAgentComment: (payload) => ipcRenderer.invoke("agent:getComment", payload),
   createAgentComment: (payload) =>

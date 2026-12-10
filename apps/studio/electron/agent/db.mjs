@@ -7,7 +7,7 @@ import {
   resolveAnchorInMarkdown,
 } from "./document-utils.mjs";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const MAX_MEMORY_CHARS = 3000;
 const VALID_SLOTS = new Set([
   "toneAndStyleRules",
@@ -33,6 +33,10 @@ function normalizeThinkingLevel(value) {
 
 function normalizeOptionalString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function normalizeModelSource(value) {
+  return value === "pi" || value === "app" ? value : null;
 }
 
 function nowIso() {
@@ -262,8 +266,9 @@ export function openAgentDatabase(dbPath) {
         anchor_status TEXT NOT NULL DEFAULT 'attached',
         edit_permission TEXT,
         thinking_level TEXT,
-        pi_provider TEXT,
-        pi_model TEXT,
+        model_source TEXT,
+        model_provider TEXT,
+        model_id TEXT,
         injected_memory_version INTEGER NOT NULL DEFAULT 0,
         known_memory_version INTEGER NOT NULL DEFAULT 0,
         last_seen_doc_revision INTEGER NOT NULL DEFAULT 0,
@@ -321,11 +326,29 @@ export function openAgentDatabase(dbPath) {
       if (!colNames.has("thinking_level")) {
         db.exec("ALTER TABLE comment_threads ADD COLUMN thinking_level TEXT;");
       }
-      if (!colNames.has("pi_provider")) {
-        db.exec("ALTER TABLE comment_threads ADD COLUMN pi_provider TEXT;");
+      // v3 stored local Pi selections in pi_provider / pi_model
+      const hadPiColumns = colNames.has("pi_provider");
+      if (!colNames.has("model_provider")) {
+        db.exec(
+          hadPiColumns
+            ? "ALTER TABLE comment_threads RENAME COLUMN pi_provider TO model_provider;"
+            : "ALTER TABLE comment_threads ADD COLUMN model_provider TEXT;",
+        );
       }
-      if (!colNames.has("pi_model")) {
-        db.exec("ALTER TABLE comment_threads ADD COLUMN pi_model TEXT;");
+      if (!colNames.has("model_id")) {
+        db.exec(
+          colNames.has("pi_model")
+            ? "ALTER TABLE comment_threads RENAME COLUMN pi_model TO model_id;"
+            : "ALTER TABLE comment_threads ADD COLUMN model_id TEXT;",
+        );
+      }
+      if (!colNames.has("model_source")) {
+        db.exec("ALTER TABLE comment_threads ADD COLUMN model_source TEXT;");
+        if (hadPiColumns) {
+          db.exec(
+            "UPDATE comment_threads SET model_source = 'pi' WHERE model_provider IS NOT NULL AND model_id IS NOT NULL;",
+          );
+        }
       }
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
       db.exec("COMMIT;");
@@ -377,8 +400,9 @@ export function openAgentDatabase(dbPath) {
       anchorStatus: row.anchor_status === "detached" ? "detached" : "attached",
       editPermission: normalizeEditPermission(row.edit_permission),
       thinkingLevel: normalizeThinkingLevel(row.thinking_level),
-      piProvider: normalizeOptionalString(row.pi_provider),
-      piModel: normalizeOptionalString(row.pi_model),
+      modelSource: normalizeModelSource(row.model_source),
+      modelProvider: normalizeOptionalString(row.model_provider),
+      modelId: normalizeOptionalString(row.model_id),
       injectedMemoryVersion: Number(row.injected_memory_version ?? 0),
       knownMemoryVersion: Number(row.known_memory_version ?? 0),
       lastSeenDocRevision: Number(row.last_seen_doc_revision ?? 0),
@@ -799,8 +823,9 @@ export function openAgentDatabase(dbPath) {
     const anchorJson = input?.anchor ? JSON.stringify(input.anchor) : null;
     const editPermission = normalizeEditPermission(input?.editPermission);
     const thinkingLevel = normalizeThinkingLevel(input?.thinkingLevel);
-    const piProvider = normalizeOptionalString(input?.piProvider);
-    const piModel = normalizeOptionalString(input?.piModel);
+    const modelSource = normalizeModelSource(input?.modelSource);
+    const modelProvider = normalizeOptionalString(input?.modelProvider);
+    const modelId = normalizeOptionalString(input?.modelId);
     const lastSeenDocRevision = Number(input?.lastSeenDocRevision ?? 0);
     const lastSeenBody =
       typeof input?.lastSeenBody === "string" ? input.lastSeenBody : "";
@@ -816,10 +841,10 @@ export function openAgentDatabase(dbPath) {
     db.prepare(
       `INSERT INTO comment_threads (
         id, scope, doc_key, scope_type, status, title, anchor_json, anchor_status,
-        edit_permission, thinking_level, pi_provider, pi_model,
+        edit_permission, thinking_level, model_source, model_provider, model_id,
         injected_memory_version, known_memory_version, last_seen_doc_revision, last_seen_body,
         last_llm_call_at, usage_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'open', ?, ?, 'attached', ?, ?, ?, ?, 0, 0, ?, ?, NULL, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, 'open', ?, ?, 'attached', ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, ?, ?, ?)`,
     ).run(
       id,
       scope,
@@ -829,8 +854,9 @@ export function openAgentDatabase(dbPath) {
       anchorJson,
       editPermission,
       thinkingLevel,
-      piProvider,
-      piModel,
+      modelSource,
+      modelProvider,
+      modelId,
       lastSeenDocRevision,
       lastSeenBody,
       emptyUsage,
@@ -883,14 +909,18 @@ export function openAgentDatabase(dbPath) {
       patch.thinkingLevel !== undefined
         ? normalizeThinkingLevel(patch.thinkingLevel)
         : current.thinkingLevel;
-    const nextPiProvider =
-      patch.piProvider !== undefined
-        ? normalizeOptionalString(patch.piProvider)
-        : current.piProvider;
-    const nextPiModel =
-      patch.piModel !== undefined
-        ? normalizeOptionalString(patch.piModel)
-        : current.piModel;
+    const nextModelSource =
+      patch.modelSource !== undefined
+        ? normalizeModelSource(patch.modelSource)
+        : current.modelSource;
+    const nextModelProvider =
+      patch.modelProvider !== undefined
+        ? normalizeOptionalString(patch.modelProvider)
+        : current.modelProvider;
+    const nextModelId =
+      patch.modelId !== undefined
+        ? normalizeOptionalString(patch.modelId)
+        : current.modelId;
     const nextInjected =
       typeof patch.injectedMemoryVersion === "number"
         ? patch.injectedMemoryVersion
@@ -917,7 +947,7 @@ export function openAgentDatabase(dbPath) {
     db.prepare(
       `UPDATE comment_threads SET
         status = ?, title = ?, anchor_json = ?, anchor_status = ?, edit_permission = ?,
-        thinking_level = ?, pi_provider = ?, pi_model = ?,
+        thinking_level = ?, model_source = ?, model_provider = ?, model_id = ?,
         injected_memory_version = ?, known_memory_version = ?,
         last_seen_doc_revision = ?, last_seen_body = ?,
         last_llm_call_at = ?, usage_json = ?, updated_at = ?
@@ -929,8 +959,9 @@ export function openAgentDatabase(dbPath) {
       nextAnchorStatus,
       nextEditPermission,
       nextThinkingLevel,
-      nextPiProvider,
-      nextPiModel,
+      nextModelSource,
+      nextModelProvider,
+      nextModelId,
       nextInjected,
       nextKnown,
       nextDocRev,
