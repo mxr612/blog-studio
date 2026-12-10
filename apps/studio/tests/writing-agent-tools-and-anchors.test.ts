@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1162,11 +1162,20 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
     expect(existing?.id).toBe("cmt_legacy_1");
     expect(existing?.title).toBe("旧评论");
     expect(existing?.editPermission).toBeNull();
+    expect(existing?.thinkingLevel).toBeNull();
+    expect(existing?.piProvider).toBeNull();
+    expect(existing?.piModel).toBeNull();
 
     const updated = db.updateThread("s1", "doc:v1", "cmt_legacy_1", {
       editPermission: "ask",
+      thinkingLevel: "medium",
+      piProvider: "p1",
+      piModel: "m1",
     });
     expect(updated?.editPermission).toBe("ask");
+    expect(updated?.thinkingLevel).toBe("medium");
+    expect(updated?.piProvider).toBe("p1");
+    expect(updated?.piModel).toBe("m1");
 
     const verifyRaw = new DatabaseSync(dbPath);
     const uv = verifyRaw.prepare("PRAGMA user_version").get() as {
@@ -1176,8 +1185,245 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       .prepare("PRAGMA table_info(comment_threads)")
       .all() as Array<{ name: string }>;
     verifyRaw.close();
-    expect(uv.user_version).toBe(2);
+    expect(uv.user_version).toBe(3);
     expect(cols.some((c) => c.name === "edit_permission")).toBe(true);
+    expect(cols.some((c) => c.name === "thinking_level")).toBe(true);
+    expect(cols.some((c) => c.name === "pi_provider")).toBe(true);
+    expect(cols.some((c) => c.name === "pi_model")).toBe(true);
+  });
+
+  it("migrates SQLite v2 comment_threads to v3 and isolates per-thread thinkingLevel & local Pi model with last-manual-setting inheritance", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "blog-studio-pi-iso-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "writing-agent-v2.db");
+    const piDir = path.join(dir, "pi-agent");
+    const settingsPath = path.join(dir, "agent-settings.json");
+
+    // 1. Verify v2 -> v3 migration preserves edit_permission and adds thinking_level, pi_provider, pi_model
+    const v2 = new DatabaseSync(dbPath);
+    v2.exec(`
+      CREATE TABLE article_memories (
+        scope TEXT NOT NULL, doc_key TEXT NOT NULL, version INTEGER NOT NULL,
+        content_hash TEXT NOT NULL, based_on_doc_revision INTEGER NOT NULL DEFAULT 0,
+        slots_json TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (scope, doc_key)
+      );
+      CREATE TABLE memory_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, doc_key TEXT NOT NULL,
+        version INTEGER NOT NULL, prev_version INTEGER NOT NULL, source TEXT NOT NULL,
+        source_comment_id TEXT, reason TEXT, ops_json TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE article_notes (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, doc_key TEXT NOT NULL,
+        section_heading TEXT, anchor_json TEXT, text TEXT NOT NULL, source TEXT NOT NULL,
+        source_comment_id TEXT, status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE comment_threads (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, doc_key TEXT NOT NULL,
+        scope_type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+        title TEXT NOT NULL DEFAULT '', anchor_json TEXT,
+        anchor_status TEXT NOT NULL DEFAULT 'attached',
+        edit_permission TEXT,
+        injected_memory_version INTEGER NOT NULL DEFAULT 0,
+        known_memory_version INTEGER NOT NULL DEFAULT 0,
+        last_seen_doc_revision INTEGER NOT NULL DEFAULT 0,
+        last_seen_body TEXT NOT NULL DEFAULT '',
+        last_llm_call_at INTEGER, usage_json TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE session_entries (
+        id TEXT PRIMARY KEY, comment_id TEXT NOT NULL, parent_id TEXT,
+        seq INTEGER NOT NULL, entry_type TEXT NOT NULL, payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE edit_proposals (
+        id TEXT PRIMARY KEY, comment_id TEXT NOT NULL, tool_call_id TEXT,
+        base_doc_revision INTEGER NOT NULL DEFAULT 0, target_text TEXT NOT NULL,
+        replacement TEXT NOT NULL, context_before TEXT, context_after TEXT,
+        rationale TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      INSERT INTO comment_threads (
+        id, scope, doc_key, scope_type, status, title, anchor_json, anchor_status,
+        edit_permission, injected_memory_version, known_memory_version,
+        last_seen_doc_revision, last_seen_body, last_llm_call_at, usage_json,
+        created_at, updated_at
+      ) VALUES (
+        'cmt_v2_legacy', 's1', 'doc:v2', 'document', 'open', 'v2评论', NULL, 'attached',
+        'ask', 0, 0, 1, '正文', NULL,
+        '{"turns":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0}',
+        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+      );
+      PRAGMA user_version = 2;
+    `);
+    v2.close();
+
+    const db = openAgentDatabase(dbPath);
+    const migrated = db.getThread("s1", "doc:v2", "cmt_v2_legacy");
+    expect(migrated?.editPermission).toBe("ask");
+    expect(migrated?.thinkingLevel).toBeNull();
+    expect(migrated?.piProvider).toBeNull();
+    expect(migrated?.piModel).toBeNull();
+
+    // 2. Setup local Pi config with 2 providers and reasoning-capable models
+    await mkdir(piDir, { recursive: true });
+    await writeFile(
+      path.join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          p1: {
+            name: "Provider One",
+            baseUrl: "https://p1.example.com/v1",
+            api: "openai-completions",
+            apiKey: "sk-p1-test",
+            models: [{ id: "m1", name: "Model One", reasoning: true }],
+          },
+          p2: {
+            name: "Provider Two",
+            baseUrl: "https://p2.example.com/v1",
+            api: "openai-completions",
+            apiKey: "sk-p2-test",
+            models: [{ id: "m2", name: "Model Two", reasoning: true }],
+          },
+        },
+      }),
+    );
+
+    const calls: Array<{
+      modelId: string;
+      provider: string;
+      reasoning?: string;
+    }> = [];
+    const coordinator = createWritingAgentCoordinator({
+      db,
+      settingsPath,
+      piAgentDir: piDir,
+      streamFn: (model, _context, opts) => {
+        calls.push({
+          modelId: model.id,
+          provider: model.provider,
+          reasoning: opts?.reasoning,
+        });
+        const stream = createAssistantMessageEventStream();
+        const msg = fauxAssistantMessage([fauxText("收到。")], {
+          model: model.id,
+          provider: model.provider,
+        });
+        queueMicrotask(() => {
+          stream.push({ type: "start", partial: msg });
+          stream.push({ type: "done", reason: "stop", message: msg });
+          stream.end(msg);
+        });
+        return stream;
+      },
+    });
+    openedDbs.push({
+      close: () => {
+        coordinator.close();
+        db.close();
+      },
+    });
+
+    await coordinator.saveSettings({
+      source: "pi",
+      piProvider: "p1",
+      piModel: "m1",
+      thinkingLevel: "low",
+      editPermission: "propose",
+    });
+
+    const doc = {
+      title: "Pi Isolation",
+      tags: [],
+      body: "测试正文。",
+      docRevision: 1,
+    };
+
+    // Thread A inherits initial manual defaults (p1/m1, low, propose)
+    const threadA = await coordinator.createComment("s1", "doc:pi-iso", {
+      scopeType: "document",
+      prompt: "先聊聊",
+      document: doc,
+    });
+    expect(threadA.piProvider).toBe("p1");
+    expect(threadA.piModel).toBe("m1");
+    expect(threadA.thinkingLevel).toBe("low");
+    expect(threadA.editPermission).toBe("propose");
+    expect(calls[0]).toEqual({
+      modelId: "m1",
+      provider: "p1",
+      reasoning: "low",
+    });
+
+    // Thread B starts with p1/m1, then user manually changes Thread B to p2/m2 + high + auto
+    const threadB = await coordinator.createComment("s1", "doc:pi-iso", {
+      scopeType: "document",
+      prompt: "第二个评论",
+      document: doc,
+    });
+    const updatedB = await coordinator.updateCommentSettings(
+      "s1",
+      "doc:pi-iso",
+      threadB.id,
+      {
+        editPermission: "auto",
+        thinkingLevel: "high",
+        piProvider: "p2",
+        piModel: "m2",
+      },
+    );
+    expect(updatedB?.editPermission).toBe("auto");
+    expect(updatedB?.thinkingLevel).toBe("high");
+    expect(updatedB?.piProvider).toBe("p2");
+    expect(updatedB?.piModel).toBe("m2");
+
+    // Global defaults reflect last manual update; Thread A stays untouched
+    const settingsAfterB = await coordinator.getSettings();
+    expect(settingsAfterB.editPermission).toBe("auto");
+    expect(settingsAfterB.thinkingLevel).toBe("high");
+    expect(settingsAfterB.piProvider).toBe("p2");
+    expect(settingsAfterB.piModel).toBe("m2");
+
+    const checkA = coordinator.getComment("s1", "doc:pi-iso", threadA.id, doc.body);
+    expect(checkA?.piProvider).toBe("p1");
+    expect(checkA?.piModel).toBe("m1");
+    expect(checkA?.thinkingLevel).toBe("low");
+    expect(checkA?.editPermission).toBe("propose");
+
+    // Reply in Thread A -> runs with Thread A's own p1/m1 + low, and MUST NOT overwrite global defaults!
+    const callIdxBeforeReplyA = calls.length;
+    await coordinator.replyComment("s1", "doc:pi-iso", {
+      commentId: threadA.id,
+      prompt: "继续在A里讨论",
+      document: doc,
+    });
+    expect(calls[callIdxBeforeReplyA]).toEqual({
+      modelId: "m1",
+      provider: "p1",
+      reasoning: "low",
+    });
+    const settingsAfterTriggerA = await coordinator.getSettings();
+    expect(settingsAfterTriggerA.piProvider).toBe("p2");
+    expect(settingsAfterTriggerA.piModel).toBe("m2");
+    expect(settingsAfterTriggerA.thinkingLevel).toBe("high");
+    expect(settingsAfterTriggerA.editPermission).toBe("auto");
+
+    // Brand-new Thread C inherits the last MANUAL setting (p2/m2, high, auto), NOT Thread A (which triggered last)
+    const callIdxBeforeC = calls.length;
+    const threadC = await coordinator.createComment("s1", "doc:pi-iso", {
+      scopeType: "document",
+      prompt: "新建评论C",
+      document: doc,
+    });
+    expect(threadC.piProvider).toBe("p2");
+    expect(threadC.piModel).toBe("m2");
+    expect(threadC.thinkingLevel).toBe("high");
+    expect(threadC.editPermission).toBe("auto");
+    expect(calls[callIdxBeforeC]).toEqual({
+      modelId: "m2",
+      provider: "p2",
+      reasoning: "high",
+    });
   });
 
   it("matches and rebases ProseMirror selection anchors over Markdown links, titles, nested parens, escapes, lists, and short formatted spans", () => {

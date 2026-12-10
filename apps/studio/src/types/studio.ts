@@ -584,6 +584,9 @@ export interface AgentCommentThreadSummary {
   anchor: SelectionAnchor | null;
   anchorStatus: "attached" | "detached";
   editPermission: AgentEditPermission;
+  thinkingLevel?: AgentThinkingLevel;
+  piProvider?: string;
+  piModel?: string;
   pendingProposalCount: number;
   isStreaming: boolean;
   usageStats: AgentThreadUsageStats;
@@ -700,7 +703,8 @@ export type AgentStreamEvent =
       aborted?: boolean;
     }
   | { type: "turn_error"; docKey: string; commentId: string; error: string }
-  | { type: "comments_changed"; docKey: string };
+  | { type: "comments_changed"; docKey: string }
+  | { type: "settings_changed"; settings: AgentSettingsView };
 
 export interface StudioApi {
   getPreferences: () => Promise<StudioPreferencesView>;
@@ -1076,6 +1080,9 @@ export interface StudioApi {
     scopeType: "selection" | "document";
     anchor?: SelectionAnchor | null;
     editPermission?: AgentEditPermission;
+    thinkingLevel?: AgentThinkingLevel;
+    piProvider?: string;
+    piModel?: string;
     prompt: string;
     clientRequestId?: string;
     document: AgentDocumentSnapshotInput;
@@ -1109,7 +1116,10 @@ export interface StudioApi {
     localFilePath?: string | null;
     siteUrl?: string | null;
     commentId: string;
-    editPermission: AgentEditPermission;
+    editPermission?: AgentEditPermission;
+    thinkingLevel?: AgentThinkingLevel;
+    piProvider?: string;
+    piModel?: string;
   }) => Promise<AgentCommentThreadSummary | null>;
   deleteAgentComment: (payload: {
     docKey: string;

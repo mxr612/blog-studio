@@ -89,48 +89,12 @@
               <code>models.json</code> 或 <code>auth.json</code>，或切换为「App 独立配置」。
             </div>
 
-            <template v-else>
-              <div class="field-group">
-                <label class="field-label" for="agent-pi-provider-select">本机 Pi 服务商</label>
-                <select
-                  id="agent-pi-provider-select"
-                  v-model="piProvider"
-                  class="field-input"
-                  @change="onPiProviderChange"
-                >
-                  <option
-                    v-for="p in localPi.providers"
-                    :key="p.id"
-                    :value="p.id"
-                  >
-                    {{ p.label }} ({{ p.hasAuth ? `已鉴权 · ${p.authSource}` : "缺少凭据" }})
-                  </option>
-                </select>
-              </div>
-
-              <div class="field-group">
-                <label class="field-label" for="agent-pi-model-select">模型</label>
-                <select
-                  id="agent-pi-model-select"
-                  v-model="piModel"
-                  class="field-input"
-                >
-                  <option
-                    v-for="m in activePiProvider?.models ?? []"
-                    :key="m.id"
-                    :value="m.id"
-                  >
-                    {{ m.name }}{{ m.reasoning ? " · 支持推理" : "" }}
-                  </option>
-                </select>
-                <span v-if="activePiProvider" class="agent-field-hint">
-                  接口协议：<code>{{ activePiProvider.api }}</code>
-                  <template v-if="activePiProvider.baseUrl">
-                    · {{ activePiProvider.baseUrl }}
-                  </template>
-                </span>
-              </div>
-            </template>
+            <div v-else class="agent-field-hint">
+              已扫描到 {{ localPi.providers.length }} 个服务商（{{
+                piAuthedProviderCount
+              }}
+              个已鉴权）、共 {{ piModelCount }} 个模型。模型可直接在实际评论会话底部切换，新建会话默认沿用上次手动选择。
+            </div>
           </template>
 
           <!-- App Standalone Mode -->
@@ -306,8 +270,6 @@ const hasSavedApiKey = ref(false);
 const savedApiKeyMask = ref("");
 const baseUrl = ref("");
 const localPi = ref<LocalPiConfigView | null>(null);
-const piProvider = ref("");
-const piModel = ref("");
 const cacheRetention = ref<AgentCacheRetention>("short");
 const saving = ref(false);
 const testing = ref(false);
@@ -318,10 +280,16 @@ const activePreset = computed(
   () => presets.value.find((p) => p.id === provider.value) ?? presets.value[0],
 );
 
-const activePiProvider = computed(() => {
-  const list = localPi.value?.providers ?? [];
-  return list.find((p) => p.id === piProvider.value) ?? list[0] ?? null;
-});
+const piAuthedProviderCount = computed(
+  () => (localPi.value?.providers ?? []).filter((p) => p.hasAuth).length,
+);
+
+const piModelCount = computed(() =>
+  (localPi.value?.providers ?? []).reduce(
+    (sum, p) => sum + (p.models?.length ?? 0),
+    0,
+  ),
+);
 
 const apiKeyPlaceholder = computed(() => {
   if (clearApiKey.value) return "将清除已保存的 API Key，可输入新 Key";
@@ -330,32 +298,6 @@ const apiKeyPlaceholder = computed(() => {
   }
   return "输入 API Key";
 });
-
-function ensurePiSelectionSynced(piView: LocalPiConfigView | null) {
-  const providers = piView?.providers ?? [];
-  if (providers.length === 0) {
-    piProvider.value = "";
-    piModel.value = "";
-    return;
-  }
-  const pickedProvider =
-    providers.find((p) => p.id === piProvider.value) ??
-    (piView?.defaultProvider
-      ? providers.find((p) => p.id === piView.defaultProvider)
-      : undefined) ??
-    providers.find((p) => p.hasAuth && p.models.length > 0) ??
-    providers[0]!;
-  piProvider.value = pickedProvider.id;
-
-  const models = pickedProvider.models ?? [];
-  const pickedModel =
-    models.find((m) => m.id === piModel.value) ??
-    (pickedProvider.id === piView?.defaultProvider && piView?.defaultModel
-      ? models.find((m) => m.id === piView.defaultModel)
-      : undefined) ??
-    models[0];
-  piModel.value = pickedModel?.id ?? "";
-}
 
 async function loadCurrent() {
   statusNotice.value = null;
@@ -369,9 +311,6 @@ async function loadCurrent() {
     model.value = view.model;
     baseUrl.value = view.baseUrl ?? "";
     localPi.value = view.localPi ?? null;
-    piProvider.value = view.piProvider ?? "";
-    piModel.value = view.piModel ?? "";
-    ensurePiSelectionSynced(localPi.value);
     cacheRetention.value = view.cacheRetention;
     hasSavedApiKey.value = view.hasApiKey;
     savedApiKeyMask.value = view.apiKeyMask;
@@ -390,12 +329,11 @@ async function rescanPi() {
   try {
     const view = await window.studio.getAgentSettings();
     localPi.value = view.localPi ?? null;
-    ensurePiSelectionSynced(localPi.value);
     statusNotice.value = {
       kind: localPi.value && localPi.value.providers.length > 0 ? "ok" : "error",
       message:
         localPi.value && localPi.value.providers.length > 0
-          ? `已扫描到 ${localPi.value.providers.length} 个本机 Pi 服务商`
+          ? `已扫描到 ${localPi.value.providers.length} 个服务商、${piModelCount.value} 个模型`
           : "未在 ~/.pi/agent 中扫描到可用服务商",
     };
   } catch (err) {
@@ -410,17 +348,6 @@ async function rescanPi() {
 
 function switchSource(next: AgentSettingsSource) {
   source.value = next;
-  statusNotice.value = null;
-  if (next === "pi") {
-    ensurePiSelectionSynced(localPi.value);
-  }
-}
-
-function onPiProviderChange() {
-  const models = activePiProvider.value?.models ?? [];
-  if (!models.some((m) => m.id === piModel.value)) {
-    piModel.value = models[0]?.id ?? "";
-  }
   statusNotice.value = null;
 }
 
@@ -444,8 +371,6 @@ function buildPayload(): AgentSettingsInput {
     provider: provider.value,
     model: model.value.trim(),
     baseUrl: baseUrl.value.trim(),
-    piProvider: piProvider.value.trim(),
-    piModel: piModel.value.trim(),
     cacheRetention: cacheRetention.value,
   };
   if (clearApiKey.value) {

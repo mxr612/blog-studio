@@ -128,6 +128,7 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubMenu: (() => void) | null = null;
 let unsubConfig: (() => void) | null = null;
 let unsubTheme: (() => void) | null = null;
+let unsubAgent: (() => void) | null = null;
 
 const connectedSites = computed(() =>
   (config.value?.sites ?? []).filter((site) => site.authType !== "none"),
@@ -356,6 +357,13 @@ onMounted(async () => {
   unsubConfig = window.studio.onConfigChanged((next) => {
     onConfigUpdated(next);
   });
+  if (typeof window.studio?.onAgentEvent === "function") {
+    unsubAgent = window.studio.onAgentEvent((event) => {
+      if (event.type === "settings_changed") {
+        agentSettings.value = event.settings;
+      }
+    });
+  }
 });
 
 onBeforeUnmount(() => {
@@ -364,5 +372,6 @@ onBeforeUnmount(() => {
   unsubTheme?.();
   unsubMenu?.();
   unsubConfig?.();
+  unsubAgent?.();
 });
 </script>

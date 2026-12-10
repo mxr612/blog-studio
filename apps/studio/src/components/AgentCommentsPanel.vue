@@ -88,9 +88,9 @@
                   'is-open':
                     activeFooterPopover?.kind === 'thinking' &&
                     activeFooterPopover?.targetId === '__composer__',
-                  'is-accent': thinkingLevel !== 'off',
+                  'is-accent': composerThinkingLevel !== 'off',
                 }"
-                :title="`深度思考等级：${thinkingFullLabel(thinkingLevel)}`"
+                :title="`深度思考等级：${thinkingFullLabel(composerThinkingLevel)}`"
                 :aria-expanded="
                   activeFooterPopover?.kind === 'thinking' &&
                   activeFooterPopover?.targetId === '__composer__'
@@ -112,7 +112,41 @@
                   <path d="M10 21h4" />
                   <path d="M12 3a6 6 0 0 0-3.7 10.7c.7.6 1.2 1.4 1.3 2.3h4.8c.1-.9.6-1.7 1.3-2.3A6 6 0 0 0 12 3z" />
                 </svg>
-                <span>{{ thinkingShortLabel(thinkingLevel) }}</span>
+                <span>{{ thinkingShortLabel(composerThinkingLevel) }}</span>
+              </button>
+              <button
+                v-if="agentSource === 'pi'"
+                type="button"
+                class="agent-footer-control-btn"
+                :class="{
+                  'is-open':
+                    activeFooterPopover?.kind === 'model' &&
+                    activeFooterPopover?.targetId === '__composer__',
+                }"
+                :title="piModelTitle(composerPiSelection)"
+                :aria-expanded="
+                  activeFooterPopover?.kind === 'model' &&
+                  activeFooterPopover?.targetId === '__composer__'
+                "
+                @click.stop="toggleFooterPopover('model', '__composer__', $event)"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="13"
+                  height="13"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="7" y="7" width="10" height="10" rx="2" />
+                  <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" />
+                </svg>
+                <span class="agent-footer-control-model-label">{{
+                  piModelShortLabel(composerPiSelection)
+                }}</span>
               </button>
             </div>
             <div class="agent-reply-actions">
@@ -1035,9 +1069,9 @@
                     'is-open':
                       activeFooterPopover?.kind === 'thinking' &&
                       activeFooterPopover?.targetId === thread.id,
-                    'is-accent': thinkingLevel !== 'off',
+                    'is-accent': getThreadThinkingLevel(thread.id) !== 'off',
                   }"
-                  :title="`深度思考等级：${thinkingFullLabel(thinkingLevel)}`"
+                  :title="`深度思考等级：${thinkingFullLabel(getThreadThinkingLevel(thread.id))}`"
                   :aria-expanded="
                     activeFooterPopover?.kind === 'thinking' &&
                     activeFooterPopover?.targetId === thread.id
@@ -1059,7 +1093,41 @@
                     <path d="M10 21h4" />
                     <path d="M12 3a6 6 0 0 0-3.7 10.7c.7.6 1.2 1.4 1.3 2.3h4.8c.1-.9.6-1.7 1.3-2.3A6 6 0 0 0 12 3z" />
                   </svg>
-                  <span>{{ thinkingShortLabel(thinkingLevel) }}</span>
+                  <span>{{ thinkingShortLabel(getThreadThinkingLevel(thread.id)) }}</span>
+                </button>
+                <button
+                  v-if="agentSource === 'pi'"
+                  type="button"
+                  class="agent-footer-control-btn"
+                  :class="{
+                    'is-open':
+                      activeFooterPopover?.kind === 'model' &&
+                      activeFooterPopover?.targetId === thread.id,
+                  }"
+                  :title="piModelTitle(getThreadPiSelection(thread.id))"
+                  :aria-expanded="
+                    activeFooterPopover?.kind === 'model' &&
+                    activeFooterPopover?.targetId === thread.id
+                  "
+                  @click.stop="toggleFooterPopover('model', thread.id, $event)"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="7" y="7" width="10" height="10" rx="2" />
+                    <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" />
+                  </svg>
+                  <span class="agent-footer-control-model-label">{{
+                    piModelShortLabel(getThreadPiSelection(thread.id))
+                  }}</span>
                 </button>
               </div>
               <div class="agent-reply-actions">
@@ -1098,7 +1166,10 @@
         v-if="activeFooterPopover"
         ref="footerPopoverRef"
         class="agent-footer-popover"
-        :class="{ 'is-up': activeFooterPopover.openUp }"
+        :class="{
+          'is-up': activeFooterPopover.openUp,
+          'is-model': activeFooterPopover.kind === 'model',
+        }"
         :style="{
           left: `${activeFooterPopover.left}px`,
           top: `${activeFooterPopover.top}px`,
@@ -1107,14 +1178,18 @@
         :aria-label="
           activeFooterPopover.kind === 'permission'
             ? '授权级别'
-            : '深度思考等级'
+            : activeFooterPopover.kind === 'thinking'
+              ? '深度思考等级'
+              : '选择模型'
         "
       >
         <div class="agent-footer-popover-head">
           {{
             activeFooterPopover.kind === "permission"
               ? "授权级别"
-              : "深度思考等级"
+              : activeFooterPopover.kind === "thinking"
+                ? "深度思考等级"
+                : "选择本机 Pi 模型"
           }}
         </div>
         <template v-if="activeFooterPopover.kind === 'permission'">
@@ -1149,23 +1224,81 @@
             </svg>
           </button>
         </template>
-        <template v-else>
+        <template v-else-if="activeFooterPopover.kind === 'thinking'">
           <button
             v-for="opt in THINKING_OPTIONS"
             :key="opt.value"
             type="button"
             role="menuitemradio"
             class="agent-footer-popover-item"
-            :class="{ active: thinkingLevel === opt.value }"
-            :aria-checked="thinkingLevel === opt.value"
-            @click="selectThinkingLevel(opt.value)"
+            :class="{ active: currentPopoverThinking === opt.value }"
+            :aria-checked="currentPopoverThinking === opt.value"
+            @click="onSelectPopoverThinking(opt.value)"
           >
             <span class="agent-footer-popover-copy">
               <span class="agent-footer-popover-title">{{ opt.label }}</span>
               <span class="agent-footer-popover-desc">{{ opt.desc }}</span>
             </span>
             <svg
-              v-if="thinkingLevel === opt.value"
+              v-if="currentPopoverThinking === opt.value"
+              class="agent-footer-popover-check"
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M5 12l5 5L20 7" />
+            </svg>
+          </button>
+        </template>
+        <template v-else>
+          <div v-if="flatPiModels.length === 0" class="agent-footer-popover-empty">
+            <span>未发现可用本机 Pi 模型</span>
+            <button
+              type="button"
+              class="btn btn-quiet btn-xs"
+              @click="
+                activeFooterPopover = null;
+                emit('open-settings');
+              "
+            >
+              前往设置
+            </button>
+          </div>
+          <button
+            v-for="opt in flatPiModels"
+            :key="opt.key"
+            type="button"
+            role="menuitemradio"
+            class="agent-footer-popover-item"
+            :class="{
+              active:
+                currentPopoverPiSelection.providerId === opt.providerId &&
+                currentPopoverPiSelection.modelId === opt.modelId,
+              'is-unauthed': !opt.hasAuth,
+            }"
+            :aria-checked="
+              currentPopoverPiSelection.providerId === opt.providerId &&
+              currentPopoverPiSelection.modelId === opt.modelId
+            "
+            @click="onSelectPopoverPiModel(opt.providerId, opt.modelId)"
+          >
+            <span class="agent-footer-popover-copy">
+              <span class="agent-footer-popover-title">{{ opt.modelName }}</span>
+              <span class="agent-footer-popover-desc">
+                {{ opt.providerLabel }}{{ opt.reasoning ? " · 推理" : "" }}{{ opt.hasAuth ? "" : " · 缺少凭据" }}
+              </span>
+            </span>
+            <svg
+              v-if="
+                currentPopoverPiSelection.providerId === opt.providerId &&
+                currentPopoverPiSelection.modelId === opt.modelId
+              "
               class="agent-footer-popover-check"
               viewBox="0 0 24 24"
               width="14"
@@ -1202,9 +1335,12 @@ import type {
   AgentDocumentSnapshotInput,
   AgentEditPermission,
   AgentEditProposal,
+  AgentSettingsSource,
+  AgentSettingsView,
   AgentStreamEvent,
   AgentThinkingLevel,
   AgentTurnBlock,
+  LocalPiConfigView,
   SelectionAnchor,
 } from "../types/studio";
 import { renderAgentMarkdown } from "../utils/agent-markdown";
@@ -1321,7 +1457,14 @@ const composerError = ref("");
 const composerEditPermission = ref<AgentEditPermission>(
   props.defaultEditPermission,
 );
-const thinkingLevel = ref<AgentThinkingLevel>("off");
+const agentSource = ref<AgentSettingsSource>("app");
+const localPi = ref<LocalPiConfigView | null>(null);
+const defaultThinkingLevel = ref<AgentThinkingLevel>("off");
+const defaultPiProvider = ref("");
+const defaultPiModel = ref("");
+const composerThinkingLevel = ref<AgentThinkingLevel>("off");
+const composerPiProvider = ref("");
+const composerPiModel = ref("");
 
 const PERMISSION_OPTIONS: ReadonlyArray<{
   value: AgentEditPermission;
@@ -1384,11 +1527,29 @@ const THINKING_OPTIONS: ReadonlyArray<{
 ];
 
 interface FooterPopoverState {
-  kind: "permission" | "thinking";
+  kind: "permission" | "thinking" | "model";
   targetId: "__composer__" | string;
   left: number;
   top: number;
   openUp: boolean;
+}
+
+interface FlatPiModelOption {
+  key: string;
+  providerId: string;
+  providerLabel: string;
+  modelId: string;
+  modelName: string;
+  reasoning: boolean;
+  hasAuth: boolean;
+  authSource: string;
+}
+
+interface PiSelectionDisplay {
+  providerId: string;
+  providerLabel: string;
+  modelId: string;
+  modelName: string;
 }
 const activeFooterPopover = ref<FooterPopoverState | null>(null);
 const footerPopoverRef = ref<HTMLElement | null>(null);
@@ -1599,6 +1760,108 @@ function getThreadPermission(commentId: string): AgentEditPermission {
   const summary = threads.value.find((t) => t.id === commentId);
   if (summary?.editPermission) return summary.editPermission;
   return props.defaultEditPermission;
+}
+
+const flatPiModels = computed<FlatPiModelOption[]>(() => {
+  const providers = localPi.value?.providers ?? [];
+  const ordered = [
+    ...providers.filter((p) => p.hasAuth),
+    ...providers.filter((p) => !p.hasAuth),
+  ];
+  const items: FlatPiModelOption[] = [];
+  for (const p of ordered) {
+    for (const m of p.models ?? []) {
+      items.push({
+        key: `${p.id}::${m.id}`,
+        providerId: p.id,
+        providerLabel: p.label || p.id,
+        modelId: m.id,
+        modelName: m.name || m.id,
+        reasoning: Boolean(m.reasoning),
+        hasAuth: Boolean(p.hasAuth),
+        authSource: p.authSource,
+      });
+    }
+  }
+  return items;
+});
+
+function resolveDefaultPiSelection(): PiSelectionDisplay {
+  const list = flatPiModels.value;
+  if (list.length === 0) {
+    return {
+      providerId: "",
+      providerLabel: "本机 Pi",
+      modelId: "",
+      modelName: "",
+    };
+  }
+  const defProv = defaultPiProvider.value.trim();
+  const defMod = defaultPiModel.value.trim();
+  const piDefProv = localPi.value?.defaultProvider?.trim() ?? "";
+  const piDefMod = localPi.value?.defaultModel?.trim() ?? "";
+
+  const picked =
+    (defProv &&
+      defMod &&
+      list.find((m) => m.providerId === defProv && m.modelId === defMod)) ||
+    (defProv && list.find((m) => m.providerId === defProv)) ||
+    (piDefProv &&
+      piDefMod &&
+      list.find((m) => m.providerId === piDefProv && m.modelId === piDefMod)) ||
+    (piDefProv && list.find((m) => m.providerId === piDefProv)) ||
+    list.find((m) => m.hasAuth) ||
+    list[0]!;
+
+  return {
+    providerId: picked.providerId,
+    providerLabel: picked.providerLabel,
+    modelId: picked.modelId,
+    modelName: picked.modelName,
+  };
+}
+
+const composerPiSelection = computed<PiSelectionDisplay>(() => {
+  const reqProvider = composerPiProvider.value.trim();
+  const reqModel = composerPiModel.value.trim();
+  if (reqProvider && reqModel) {
+    const matched = flatPiModels.value.find(
+      (item) => item.providerId === reqProvider && item.modelId === reqModel,
+    );
+    if (matched) return matched;
+  }
+  return resolveDefaultPiSelection();
+});
+
+function getThreadThinkingLevel(commentId: string): AgentThinkingLevel {
+  const detail = detailsMap.value[commentId];
+  if (detail?.thinkingLevel) return detail.thinkingLevel;
+  const summary = threads.value.find((t) => t.id === commentId);
+  if (summary?.thinkingLevel) return summary.thinkingLevel;
+  return defaultThinkingLevel.value;
+}
+
+function getThreadPiSelection(commentId: string): PiSelectionDisplay {
+  const detail = detailsMap.value[commentId];
+  const summary = threads.value.find((t) => t.id === commentId);
+  const reqProvider = (detail?.piProvider || summary?.piProvider || "").trim();
+  const reqModel = (detail?.piModel || summary?.piModel || "").trim();
+  if (reqProvider && reqModel) {
+    const matched = flatPiModels.value.find(
+      (item) => item.providerId === reqProvider && item.modelId === reqModel,
+    );
+    if (matched) return matched;
+    const providerMeta = localPi.value?.providers.find(
+      (p) => p.id === reqProvider,
+    );
+    return {
+      providerId: reqProvider,
+      providerLabel: providerMeta?.label || reqProvider,
+      modelId: reqModel,
+      modelName: reqModel,
+    };
+  }
+  return resolveDefaultPiSelection();
 }
 
 function isThreadStreaming(commentId: string): boolean {
@@ -1905,6 +2168,9 @@ async function syncOpenDetails() {
       cached.updatedAt !== t.updatedAt ||
       cached.pendingProposalCount !== t.pendingProposalCount ||
       cached.editPermission !== t.editPermission ||
+      cached.thinkingLevel !== t.thinkingLevel ||
+      (cached.piProvider ?? "") !== (t.piProvider ?? "") ||
+      (cached.piModel ?? "") !== (t.piModel ?? "") ||
       cached.anchorStatus !== t.anchorStatus ||
       (cached.anchor?.exact ?? "") !== (t.anchor?.exact ?? "")
     );
@@ -2001,6 +2267,15 @@ function thinkingFullLabel(level: AgentThinkingLevel): string {
   return THINKING_OPTIONS.find((item) => item.value === level)?.label ?? "关闭";
 }
 
+function piModelShortLabel(selection: PiSelectionDisplay): string {
+  return selection.modelName || selection.modelId || "选择模型";
+}
+
+function piModelTitle(selection: PiSelectionDisplay): string {
+  if (!selection.modelId) return "选择本机 Pi 模型";
+  return `本机 Pi 模型：${selection.providerLabel} · ${selection.modelName}`;
+}
+
 const currentPopoverPermission = computed<AgentEditPermission>(() => {
   const pop = activeFooterPopover.value;
   if (!pop) return props.defaultEditPermission;
@@ -2009,8 +2284,24 @@ const currentPopoverPermission = computed<AgentEditPermission>(() => {
     : getThreadPermission(pop.targetId);
 });
 
+const currentPopoverThinking = computed<AgentThinkingLevel>(() => {
+  const pop = activeFooterPopover.value;
+  if (!pop) return defaultThinkingLevel.value;
+  return pop.targetId === "__composer__"
+    ? composerThinkingLevel.value
+    : getThreadThinkingLevel(pop.targetId);
+});
+
+const currentPopoverPiSelection = computed<PiSelectionDisplay>(() => {
+  const pop = activeFooterPopover.value;
+  if (!pop) return resolveDefaultPiSelection();
+  return pop.targetId === "__composer__"
+    ? composerPiSelection.value
+    : getThreadPiSelection(pop.targetId);
+});
+
 function toggleFooterPopover(
-  kind: "permission" | "thinking",
+  kind: "permission" | "thinking" | "model",
   targetId: "__composer__" | string,
   event: MouseEvent,
 ) {
@@ -2022,10 +2313,11 @@ function toggleFooterPopover(
   const btn = event.currentTarget as HTMLElement | null;
   if (!btn) return;
   const rect = btn.getBoundingClientRect();
-  const estHeight = kind === "thinking" ? 260 : 180;
+  const popWidth = kind === "model" ? 268 : 224;
+  const estHeight = kind === "model" ? 320 : kind === "thinking" ? 260 : 180;
   const openUp =
     rect.top > estHeight + 16 || window.innerHeight - rect.bottom < estHeight + 16;
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - 236));
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - popWidth - 12));
   const top = openUp ? rect.top - 6 : rect.bottom + 6;
   activeFooterPopover.value = {
     kind,
@@ -2043,33 +2335,103 @@ function onSelectPopoverPermission(perm: AgentEditPermission) {
   if (pop.targetId === "__composer__") {
     setComposerPermission(perm);
   } else {
-    void updateThreadPermission(pop.targetId, perm);
+    void updateThreadSettings(pop.targetId, { editPermission: perm });
   }
 }
 
-async function syncThinkingLevelFromSettings() {
+function onSelectPopoverThinking(level: AgentThinkingLevel) {
+  const pop = activeFooterPopover.value;
+  activeFooterPopover.value = null;
+  if (!pop) return;
+  if (pop.targetId === "__composer__") {
+    void setComposerThinkingLevel(level);
+  } else {
+    void updateThreadSettings(pop.targetId, { thinkingLevel: level });
+  }
+}
+
+function onSelectPopoverPiModel(providerId: string, modelId: string) {
+  const pop = activeFooterPopover.value;
+  activeFooterPopover.value = null;
+  if (!pop) return;
+  if (pop.targetId === "__composer__") {
+    void setComposerPiModel(providerId, modelId);
+  } else {
+    void updateThreadSettings(pop.targetId, {
+      piProvider: providerId,
+      piModel: modelId,
+    });
+  }
+}
+
+function applySettingsView(view: AgentSettingsView) {
+  agentSource.value = view.source ?? "app";
+  localPi.value = view.localPi ?? null;
+  defaultThinkingLevel.value = view.thinkingLevel ?? "off";
+  defaultPiProvider.value = view.piProvider ?? "";
+  defaultPiModel.value = view.piModel ?? "";
+  const defPi = resolveDefaultPiSelection();
+  if (!composerVisible.value) {
+    composerThinkingLevel.value = defaultThinkingLevel.value;
+    composerPiProvider.value = defPi.providerId;
+    composerPiModel.value = defPi.modelId;
+  } else if (!composerPiProvider.value || !composerPiModel.value) {
+    composerPiProvider.value = defPi.providerId;
+    composerPiModel.value = defPi.modelId;
+  }
+}
+
+async function syncSettingsFromBackend() {
   if (typeof window.studio?.getAgentSettings !== "function") return;
   try {
     const view = await window.studio.getAgentSettings();
-    thinkingLevel.value = view.thinkingLevel ?? "off";
+    applySettingsView(view);
   } catch {
     // Ignore transient settings read failure
   }
 }
 
-async function selectThinkingLevel(level: AgentThinkingLevel) {
-  const prev = thinkingLevel.value;
-  activeFooterPopover.value = null;
-  if (prev === level) return;
-  thinkingLevel.value = level;
+async function setComposerThinkingLevel(level: AgentThinkingLevel) {
+  const prev = composerThinkingLevel.value;
+  const prevDefault = defaultThinkingLevel.value;
+  composerThinkingLevel.value = level;
+  defaultThinkingLevel.value = level;
   if (typeof window.studio?.saveAgentSettings !== "function") return;
   try {
     const saved = await window.studio.saveAgentSettings({
       thinkingLevel: level,
     });
-    thinkingLevel.value = saved.thinkingLevel ?? level;
+    applySettingsView(saved);
+    composerThinkingLevel.value = saved.thinkingLevel ?? level;
   } catch {
-    thinkingLevel.value = prev;
+    composerThinkingLevel.value = prev;
+    defaultThinkingLevel.value = prevDefault;
+  }
+}
+
+async function setComposerPiModel(providerId: string, modelId: string) {
+  const prevProvider = composerPiProvider.value;
+  const prevModel = composerPiModel.value;
+  const prevDefProvider = defaultPiProvider.value;
+  const prevDefModel = defaultPiModel.value;
+  composerPiProvider.value = providerId;
+  composerPiModel.value = modelId;
+  defaultPiProvider.value = providerId;
+  defaultPiModel.value = modelId;
+  if (typeof window.studio?.saveAgentSettings !== "function") return;
+  try {
+    const saved = await window.studio.saveAgentSettings({
+      piProvider: providerId,
+      piModel: modelId,
+    });
+    applySettingsView(saved);
+    composerPiProvider.value = saved.piProvider || providerId;
+    composerPiModel.value = saved.piModel || modelId;
+  } catch {
+    composerPiProvider.value = prevProvider;
+    composerPiModel.value = prevModel;
+    defaultPiProvider.value = prevDefProvider;
+    defaultPiModel.value = prevDefModel;
   }
 }
 
@@ -2100,24 +2462,38 @@ function onGlobalPopoverScroll(event: Event) {
   activeFooterPopover.value = null;
 }
 
-async function updateThreadPermission(
+async function updateThreadSettings(
   commentId: string,
-  permission: AgentEditPermission,
+  patch: {
+    editPermission?: AgentEditPermission;
+    thinkingLevel?: AgentThinkingLevel;
+    piProvider?: string;
+    piModel?: string;
+  },
 ) {
   const docKeyAtCall = props.docKey;
   if (!docKeyAtCall) return;
 
   threads.value = threads.value.map((t) =>
-    t.id === commentId ? { ...t, editPermission: permission } : t,
+    t.id === commentId ? { ...t, ...patch } : t,
   );
   const existingDetail = detailsMap.value[commentId];
   if (existingDetail) {
     detailsMap.value = {
       ...detailsMap.value,
-      [commentId]: { ...existingDetail, editPermission: permission },
+      [commentId]: { ...existingDetail, ...patch },
     };
   }
-  emit("update-default-permission", permission);
+  if (patch.editPermission !== undefined) {
+    emit("update-default-permission", patch.editPermission);
+  }
+  if (patch.thinkingLevel !== undefined) {
+    defaultThinkingLevel.value = patch.thinkingLevel;
+  }
+  if (patch.piProvider !== undefined && patch.piModel !== undefined) {
+    defaultPiProvider.value = patch.piProvider;
+    defaultPiModel.value = patch.piModel;
+  }
 
   try {
     const updated = await window.studio.updateAgentCommentPermission({
@@ -2125,7 +2501,7 @@ async function updateThreadPermission(
       localFilePath: props.docLocalFilePath ?? null,
       siteUrl: props.docSiteUrl ?? null,
       commentId,
-      editPermission: permission,
+      ...patch,
     });
     if (docKeyAtCall !== props.docKey) return;
     if (updated) {
@@ -2136,7 +2512,13 @@ async function updateThreadPermission(
       if (latestDetail) {
         detailsMap.value = {
           ...detailsMap.value,
-          [commentId]: { ...latestDetail, editPermission: updated.editPermission },
+          [commentId]: {
+            ...latestDetail,
+            editPermission: updated.editPermission,
+            thinkingLevel: updated.thinkingLevel,
+            piProvider: updated.piProvider,
+            piModel: updated.piModel,
+          },
         };
       }
       emit("threads-updated", threads.value);
@@ -2196,6 +2578,9 @@ async function submitNewComment() {
   const anchorCopy =
     mode === "selection" ? clonePlainAnchor(props.pendingSelectionAnchor) : null;
   const selectedPerm = composerEditPermission.value;
+  const selectedThinking = composerThinkingLevel.value;
+  const selectedPi =
+    agentSource.value === "pi" ? composerPiSelection.value : null;
   const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   pendingClientRequestId.value = reqId;
   let createdCommentId: string | null = null;
@@ -2206,6 +2591,13 @@ async function submitNewComment() {
       scopeType: mode,
       anchor: anchorCopy,
       editPermission: selectedPerm,
+      thinkingLevel: selectedThinking,
+      ...(selectedPi?.providerId && selectedPi?.modelId
+        ? {
+            piProvider: selectedPi.providerId,
+            piModel: selectedPi.modelId,
+          }
+        : {}),
       prompt,
       clientRequestId: reqId,
       document: buildDocumentSnapshot(),
@@ -2453,6 +2845,10 @@ function ensureLiveBlocks(key: string): LiveTurnBlock[] {
 }
 
 function handleAgentEvent(event: AgentStreamEvent) {
+  if (event.type === "settings_changed") {
+    applySettingsView(event.settings);
+    return;
+  }
   if (event.docKey !== props.docKey) return;
 
   if (event.type === "comments_changed") {
@@ -2481,6 +2877,9 @@ function handleAgentEvent(event: AgentStreamEvent) {
             anchor: t.anchor,
             anchorStatus: t.anchorStatus,
             editPermission: t.editPermission,
+            thinkingLevel: t.thinkingLevel,
+            piProvider: t.piProvider,
+            piModel: t.piModel,
             pendingProposalCount: t.pendingProposalCount,
             isStreaming: true,
             usageStats: t.usageStats,
@@ -2700,6 +3099,9 @@ function handleAgentEvent(event: AgentStreamEvent) {
         anchor: event.thread.anchor,
         anchorStatus: event.thread.anchorStatus,
         editPermission: event.thread.editPermission,
+        thinkingLevel: event.thread.thinkingLevel,
+        piProvider: event.thread.piProvider,
+        piModel: event.thread.piModel,
         pendingProposalCount: event.thread.pendingProposalCount,
         isStreaming: false,
         usageStats: event.thread.usageStats,
@@ -2823,13 +3225,17 @@ watch(
 watch(
   () => props.settingsConfigured,
   () => {
-    void syncThinkingLevelFromSettings();
+    void syncSettingsFromBackend();
   },
 );
 
 watch(composerVisible, async (visible) => {
   if (visible) {
     composerEditPermission.value = props.defaultEditPermission;
+    composerThinkingLevel.value = defaultThinkingLevel.value;
+    const defPi = resolveDefaultPiSelection();
+    composerPiProvider.value = defPi.providerId;
+    composerPiModel.value = defPi.modelId;
     composerError.value = "";
     newCommentPrompt.value = "";
     await nextTick();
@@ -2838,7 +3244,7 @@ watch(composerVisible, async (visible) => {
 });
 
 onMounted(() => {
-  void syncThinkingLevelFromSettings();
+  void syncSettingsFromBackend();
   if (typeof window.studio?.onAgentEvent === "function") {
     unsubAgent = window.studio.onAgentEvent(handleAgentEvent);
   }

@@ -26,7 +26,11 @@ import {
   writeAgentSettings,
 } from "./settings.mjs";
 import { discoverLocalSkills } from "./skills.mjs";
-import { defaultPiAgentDir, readLocalPiConfig } from "./pi-config.mjs";
+import {
+  defaultPiAgentDir,
+  readLocalPiConfig,
+  resolveActivePiSelection,
+} from "./pi-config.mjs";
 import { createWritingTools } from "./tools.mjs";
 
 const SILENT_INTERNAL_TOOLS = new Set([
@@ -432,11 +436,44 @@ export function createWritingAgentCoordinator(options = {}) {
   const pendingConsolidations = new Set();
   /** @type {"propose" | "ask" | "auto"} */
   let lastKnownDefaultPermission = "propose";
+  /** @type {"off" | "minimal" | "low" | "medium" | "high"} */
+  let lastKnownDefaultThinkingLevel = "off";
+  let lastKnownDefaultPiProvider = "";
+  let lastKnownDefaultPiModel = "";
 
   function normalizeEditPermission(value) {
     return value === "ask" || value === "auto" || value === "propose"
       ? value
       : null;
+  }
+
+  function normalizeThinkingLevelOrNull(value) {
+    return value === "off" ||
+      value === "minimal" ||
+      value === "low" ||
+      value === "medium" ||
+      value === "high"
+      ? value
+      : null;
+  }
+
+  function normalizeOptionalString(value) {
+    return typeof value === "string" && value.trim() ? value.trim() : "";
+  }
+
+  function syncLastKnownDefaults(settings) {
+    lastKnownDefaultPermission =
+      normalizeEditPermission(settings?.editPermission) ??
+      lastKnownDefaultPermission;
+    lastKnownDefaultThinkingLevel =
+      normalizeThinkingLevelOrNull(settings?.thinkingLevel) ??
+      lastKnownDefaultThinkingLevel;
+    if (typeof settings?.piProvider === "string") {
+      lastKnownDefaultPiProvider = settings.piProvider.trim();
+    }
+    if (typeof settings?.piModel === "string") {
+      lastKnownDefaultPiModel = settings.piModel.trim();
+    }
   }
 
   function rebaseDocAnchorsAfterEdit(scope, docKey, commentId, appliedEdit) {
@@ -527,6 +564,11 @@ export function createWritingAgentCoordinator(options = {}) {
       editPermission:
         normalizeEditPermission(thread.editPermission) ??
         lastKnownDefaultPermission,
+      thinkingLevel:
+        normalizeThinkingLevelOrNull(thread.thinkingLevel) ??
+        lastKnownDefaultThinkingLevel,
+      piProvider: normalizeOptionalString(thread.piProvider),
+      piModel: normalizeOptionalString(thread.piModel),
       pendingProposalCount,
       isStreaming: activeRuns.has(thread.id),
       usageStats: thread.usageStats,
@@ -538,17 +580,17 @@ export function createWritingAgentCoordinator(options = {}) {
   async function getSettings() {
     const raw = await readAgentSettings(settingsPath);
     const localPi = readLocalPiConfig({ piAgentDir, env });
-    lastKnownDefaultPermission =
-      normalizeEditPermission(raw.editPermission) ?? "propose";
+    syncLastKnownDefaults(raw);
     return toPublicAgentSettings(raw, { localPi, piAgentDir, env });
   }
 
   async function saveSettings(patch) {
     const saved = await writeAgentSettings(settingsPath, patch);
     const localPi = readLocalPiConfig({ piAgentDir, env });
-    lastKnownDefaultPermission =
-      normalizeEditPermission(saved.editPermission) ?? "propose";
-    return toPublicAgentSettings(saved, { localPi, piAgentDir, env });
+    syncLastKnownDefaults(saved);
+    const view = toPublicAgentSettings(saved, { localPi, piAgentDir, env });
+    emit({ type: "settings_changed", settings: view });
+    return view;
   }
 
   async function testSettings(overridePatch) {
@@ -725,8 +767,34 @@ export function createWritingAgentCoordinator(options = {}) {
       throw new Error("该评论正在生成回复，请等待完成或先停止当前生成。");
     }
 
+    let thread = db.getThread(scope, docKey, commentId);
+    if (!thread) {
+      throw new Error("找不到对应的评论会话。");
+    }
+
     const settings = await readAgentSettings(settingsPath);
-    const runtime = resolveEffectiveAgentRuntime(settings, {
+    syncLastKnownDefaults(settings);
+
+    const threadThinking =
+      normalizeThinkingLevelOrNull(thread.thinkingLevel) ??
+      normalizeThinkingLevelOrNull(settings.thinkingLevel) ??
+      lastKnownDefaultThinkingLevel;
+    const threadPiProvider = normalizeOptionalString(thread.piProvider);
+    const threadPiModel = normalizeOptionalString(thread.piModel);
+
+    // Overlay per-thread settings in-memory for this turn without mutating global defaults
+    const turnSettings = {
+      ...settings,
+      thinkingLevel: threadThinking,
+      ...(settings.source === "pi" && threadPiProvider && threadPiModel
+        ? {
+            piProvider: threadPiProvider,
+            piModel: threadPiModel,
+          }
+        : {}),
+    };
+
+    const runtime = resolveEffectiveAgentRuntime(turnSettings, {
       piAgentDir,
       env,
       modelResolver,
@@ -737,18 +805,10 @@ export function createWritingAgentCoordinator(options = {}) {
       );
     }
 
-    let thread = db.getThread(scope, docKey, commentId);
-    if (!thread) {
-      throw new Error("找不到对应的评论会话。");
-    }
-
     const threadPermission =
       normalizeEditPermission(thread.editPermission) ??
       normalizeEditPermission(runtime.editPermission) ??
       "propose";
-    lastKnownDefaultPermission =
-      normalizeEditPermission(settings.editPermission) ??
-      lastKnownDefaultPermission;
 
     const model = runtime.model;
     const docSnapshot = {
@@ -1261,20 +1321,46 @@ export function createWritingAgentCoordinator(options = {}) {
       throw new Error("请输入评论内容");
     }
     const settings = await readAgentSettings(settingsPath);
-    const requestedPerm = normalizeEditPermission(input?.editPermission);
+    syncLastKnownDefaults(settings);
     const threadPerm =
-      requestedPerm ??
+      normalizeEditPermission(input?.editPermission) ??
       normalizeEditPermission(settings.editPermission) ??
       "propose";
-    if (requestedPerm && requestedPerm !== settings.editPermission) {
-      await writeAgentSettings(settingsPath, { editPermission: threadPerm });
+    const threadThinking =
+      normalizeThinkingLevelOrNull(input?.thinkingLevel) ??
+      normalizeThinkingLevelOrNull(settings.thinkingLevel) ??
+      lastKnownDefaultThinkingLevel;
+
+    const reqPiProvider = normalizeOptionalString(input?.piProvider);
+    const reqPiModel = normalizeOptionalString(input?.piModel);
+    let threadPiProvider = null;
+    let threadPiModel = null;
+    if (reqPiProvider && reqPiModel) {
+      threadPiProvider = reqPiProvider;
+      threadPiModel = reqPiModel;
+    } else if (settings.source === "pi") {
+      const localPi = readLocalPiConfig({ piAgentDir, env });
+      const selection = resolveActivePiSelection(localPi, {
+        piProvider: settings.piProvider || lastKnownDefaultPiProvider,
+        piModel: settings.piModel || lastKnownDefaultPiModel,
+      });
+      threadPiProvider =
+        normalizeOptionalString(selection.providerId) ||
+        normalizeOptionalString(settings.piProvider) ||
+        null;
+      threadPiModel =
+        normalizeOptionalString(selection.model?.id) ||
+        normalizeOptionalString(settings.piModel) ||
+        null;
     }
-    lastKnownDefaultPermission = threadPerm;
 
     const thread = db.createThread(scope, docKey, {
       scopeType,
       anchor,
       editPermission: threadPerm,
+      thinkingLevel: threadThinking,
+      piProvider: threadPiProvider,
+      piModel: threadPiModel,
       title: summarizeTitleFromPrompt(prompt, anchor),
       lastSeenDocRevision: Number(input?.document?.docRevision ?? 0),
       lastSeenBody: String(input?.document?.body ?? ""),
@@ -1452,17 +1538,24 @@ export function createWritingAgentCoordinator(options = {}) {
   }
 
   async function consolidateResolvedThread(scope, docKey, commentId, document) {
-    const settings = await readAgentSettings(settingsPath);
-    const runtime = resolveEffectiveAgentRuntime(settings, {
-      piAgentDir,
-      env,
-      modelResolver,
-    });
-    if (!runtime.model || (!runtime.configured && !options.completeFn)) return;
-
     const thread = db.getThread(scope, docKey, commentId);
     if (!thread || thread.status !== "resolved") return;
     if ((thread.usageStats?.turns ?? 0) === 0) return;
+
+    const settings = await readAgentSettings(settingsPath);
+    const threadPiProvider = normalizeOptionalString(thread.piProvider);
+    const threadPiModel = normalizeOptionalString(thread.piModel);
+    const runtime = resolveEffectiveAgentRuntime(
+      settings.source === "pi" && threadPiProvider && threadPiModel
+        ? { ...settings, piProvider: threadPiProvider, piModel: threadPiModel }
+        : settings,
+      {
+        piAgentDir,
+        env,
+        modelResolver,
+      },
+    );
+    if (!runtime.model || (!runtime.configured && !options.completeFn)) return;
 
     const rawMessages = db.loadSessionMessages(commentId);
     const display = buildDisplayMessages(rawMessages, []);
@@ -1560,29 +1653,81 @@ export function createWritingAgentCoordinator(options = {}) {
     );
   }
 
-  async function updateCommentPermission(scope, docKey, commentId, editPermission) {
-    const perm = normalizeEditPermission(editPermission);
-    if (!perm) {
-      throw new Error("无效的编辑授权级别");
+  async function updateCommentPermission(
+    scope,
+    docKey,
+    commentId,
+    permissionOrPatch,
+  ) {
+    const rawPatch =
+      typeof permissionOrPatch === "string"
+        ? { editPermission: permissionOrPatch }
+        : permissionOrPatch && typeof permissionOrPatch === "object"
+          ? permissionOrPatch
+          : {};
+
+    /** @type {Record<string, any>} */
+    const dbPatch = {};
+    /** @type {Record<string, any>} */
+    const settingsPatch = {};
+
+    if (rawPatch.editPermission !== undefined) {
+      const perm = normalizeEditPermission(rawPatch.editPermission);
+      if (!perm) {
+        throw new Error("无效的编辑授权级别");
+      }
+      dbPatch.editPermission = perm;
+      settingsPatch.editPermission = perm;
     }
+
+    if (rawPatch.thinkingLevel !== undefined) {
+      const thinking = normalizeThinkingLevelOrNull(rawPatch.thinkingLevel);
+      if (!thinking) {
+        throw new Error("无效的深度思考等级");
+      }
+      dbPatch.thinkingLevel = thinking;
+      settingsPatch.thinkingLevel = thinking;
+    }
+
+    if (rawPatch.piProvider !== undefined || rawPatch.piModel !== undefined) {
+      const provider = normalizeOptionalString(rawPatch.piProvider);
+      const model = normalizeOptionalString(rawPatch.piModel);
+      if (!provider || !model) {
+        throw new Error("无效的本机 Pi 模型配置");
+      }
+      dbPatch.piProvider = provider;
+      dbPatch.piModel = model;
+      settingsPatch.piProvider = provider;
+      settingsPatch.piModel = model;
+    }
+
+    if (Object.keys(dbPatch).length === 0) {
+      throw new Error("缺少有效的会话设置项");
+    }
+
     const cid = String(commentId ?? "");
     const updated = db.updateThread(scope, docKey, cid, {
-      editPermission: perm,
+      ...dbPatch,
       touchUpdatedAt: false,
     });
     if (!updated) return null;
 
-    await writeAgentSettings(settingsPath, { editPermission: perm });
-    lastKnownDefaultPermission = perm;
+    const saved = await writeAgentSettings(settingsPath, settingsPatch);
+    syncLastKnownDefaults(saved);
+    const localPi = readLocalPiConfig({ piAgentDir, env });
+    const publicView = toPublicAgentSettings(saved, { localPi, piAgentDir, env });
 
-    const run = activeRuns.get(cid);
-    if (run) {
-      run.editPermission = perm;
-      if (perm !== "auto") {
-        run.sessionAutoApprove = false;
+    if (dbPatch.editPermission) {
+      const run = activeRuns.get(cid);
+      if (run) {
+        run.editPermission = dbPatch.editPermission;
+        if (dbPatch.editPermission !== "auto") {
+          run.sessionAutoApprove = false;
+        }
       }
     }
 
+    emit({ type: "settings_changed", settings: publicView });
     emit({ type: "comments_changed", docKey });
     return toThreadSummary(updated, db.listProposals(cid));
   }
@@ -1691,6 +1836,7 @@ export function createWritingAgentCoordinator(options = {}) {
     respondEditApproval,
     resolveComment,
     updateCommentPermission,
+    updateCommentSettings: updateCommentPermission,
     deleteComment,
     updateProposalStatus,
     updateCommentAnchors,

@@ -7,7 +7,7 @@ import {
   resolveAnchorInMarkdown,
 } from "./document-utils.mjs";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const MAX_MEMORY_CHARS = 3000;
 const VALID_SLOTS = new Set([
   "toneAndStyleRules",
@@ -19,6 +19,20 @@ function normalizeEditPermission(value) {
   return value === "ask" || value === "auto" || value === "propose"
     ? value
     : null;
+}
+
+function normalizeThinkingLevel(value) {
+  return value === "off" ||
+    value === "minimal" ||
+    value === "low" ||
+    value === "medium" ||
+    value === "high"
+    ? value
+    : null;
+}
+
+function normalizeOptionalString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
 function nowIso() {
@@ -247,6 +261,9 @@ export function openAgentDatabase(dbPath) {
         anchor_json TEXT,
         anchor_status TEXT NOT NULL DEFAULT 'attached',
         edit_permission TEXT,
+        thinking_level TEXT,
+        pi_provider TEXT,
+        pi_model TEXT,
         injected_memory_version INTEGER NOT NULL DEFAULT 0,
         known_memory_version INTEGER NOT NULL DEFAULT 0,
         last_seen_doc_revision INTEGER NOT NULL DEFAULT 0,
@@ -297,9 +314,18 @@ export function openAgentDatabase(dbPath) {
     db.exec("BEGIN IMMEDIATE;");
     try {
       const cols = db.prepare("PRAGMA table_info(comment_threads)").all();
-      const hasEditPerm = cols.some((c) => c?.name === "edit_permission");
-      if (!hasEditPerm) {
+      const colNames = new Set(cols.map((c) => c?.name));
+      if (!colNames.has("edit_permission")) {
         db.exec("ALTER TABLE comment_threads ADD COLUMN edit_permission TEXT;");
+      }
+      if (!colNames.has("thinking_level")) {
+        db.exec("ALTER TABLE comment_threads ADD COLUMN thinking_level TEXT;");
+      }
+      if (!colNames.has("pi_provider")) {
+        db.exec("ALTER TABLE comment_threads ADD COLUMN pi_provider TEXT;");
+      }
+      if (!colNames.has("pi_model")) {
+        db.exec("ALTER TABLE comment_threads ADD COLUMN pi_model TEXT;");
       }
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
       db.exec("COMMIT;");
@@ -350,6 +376,9 @@ export function openAgentDatabase(dbPath) {
       anchor: parseJson(row.anchor_json, null),
       anchorStatus: row.anchor_status === "detached" ? "detached" : "attached",
       editPermission: normalizeEditPermission(row.edit_permission),
+      thinkingLevel: normalizeThinkingLevel(row.thinking_level),
+      piProvider: normalizeOptionalString(row.pi_provider),
+      piModel: normalizeOptionalString(row.pi_model),
       injectedMemoryVersion: Number(row.injected_memory_version ?? 0),
       knownMemoryVersion: Number(row.known_memory_version ?? 0),
       lastSeenDocRevision: Number(row.last_seen_doc_revision ?? 0),
@@ -769,6 +798,9 @@ export function openAgentDatabase(dbPath) {
     const title = typeof input?.title === "string" ? input.title.trim() : "";
     const anchorJson = input?.anchor ? JSON.stringify(input.anchor) : null;
     const editPermission = normalizeEditPermission(input?.editPermission);
+    const thinkingLevel = normalizeThinkingLevel(input?.thinkingLevel);
+    const piProvider = normalizeOptionalString(input?.piProvider);
+    const piModel = normalizeOptionalString(input?.piModel);
     const lastSeenDocRevision = Number(input?.lastSeenDocRevision ?? 0);
     const lastSeenBody =
       typeof input?.lastSeenBody === "string" ? input.lastSeenBody : "";
@@ -784,9 +816,10 @@ export function openAgentDatabase(dbPath) {
     db.prepare(
       `INSERT INTO comment_threads (
         id, scope, doc_key, scope_type, status, title, anchor_json, anchor_status,
-        edit_permission, injected_memory_version, known_memory_version, last_seen_doc_revision, last_seen_body,
+        edit_permission, thinking_level, pi_provider, pi_model,
+        injected_memory_version, known_memory_version, last_seen_doc_revision, last_seen_body,
         last_llm_call_at, usage_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'open', ?, ?, 'attached', ?, 0, 0, ?, ?, NULL, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, 'open', ?, ?, 'attached', ?, ?, ?, ?, 0, 0, ?, ?, NULL, ?, ?, ?)`,
     ).run(
       id,
       scope,
@@ -795,6 +828,9 @@ export function openAgentDatabase(dbPath) {
       title,
       anchorJson,
       editPermission,
+      thinkingLevel,
+      piProvider,
+      piModel,
       lastSeenDocRevision,
       lastSeenBody,
       emptyUsage,
@@ -843,6 +879,18 @@ export function openAgentDatabase(dbPath) {
       patch.editPermission !== undefined
         ? normalizeEditPermission(patch.editPermission)
         : current.editPermission;
+    const nextThinkingLevel =
+      patch.thinkingLevel !== undefined
+        ? normalizeThinkingLevel(patch.thinkingLevel)
+        : current.thinkingLevel;
+    const nextPiProvider =
+      patch.piProvider !== undefined
+        ? normalizeOptionalString(patch.piProvider)
+        : current.piProvider;
+    const nextPiModel =
+      patch.piModel !== undefined
+        ? normalizeOptionalString(patch.piModel)
+        : current.piModel;
     const nextInjected =
       typeof patch.injectedMemoryVersion === "number"
         ? patch.injectedMemoryVersion
@@ -869,6 +917,7 @@ export function openAgentDatabase(dbPath) {
     db.prepare(
       `UPDATE comment_threads SET
         status = ?, title = ?, anchor_json = ?, anchor_status = ?, edit_permission = ?,
+        thinking_level = ?, pi_provider = ?, pi_model = ?,
         injected_memory_version = ?, known_memory_version = ?,
         last_seen_doc_revision = ?, last_seen_body = ?,
         last_llm_call_at = ?, usage_json = ?, updated_at = ?
@@ -879,6 +928,9 @@ export function openAgentDatabase(dbPath) {
       nextAnchor ? JSON.stringify(nextAnchor) : null,
       nextAnchorStatus,
       nextEditPermission,
+      nextThinkingLevel,
+      nextPiProvider,
+      nextPiModel,
       nextInjected,
       nextKnown,
       nextDocRev,

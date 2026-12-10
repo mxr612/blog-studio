@@ -6706,6 +6706,9 @@ function registerIpcHandlers() {
         scopeType: payload?.scopeType,
         anchor: payload?.anchor ?? null,
         editPermission: payload?.editPermission,
+        thinkingLevel: payload?.thinkingLevel,
+        piProvider: payload?.piProvider,
+        piModel: payload?.piModel,
         prompt: payload?.prompt ?? "",
         clientRequestId: payload?.clientRequestId ?? null,
         document: payload?.document ?? {},
@@ -6758,7 +6761,12 @@ function registerIpcHandlers() {
       await historyScope(payload),
       String(payload?.docKey ?? ""),
       String(payload?.commentId ?? ""),
-      payload?.editPermission,
+      {
+        editPermission: payload?.editPermission,
+        thinkingLevel: payload?.thinkingLevel,
+        piProvider: payload?.piProvider,
+        piModel: payload?.piModel,
+      },
     );
   });
 
