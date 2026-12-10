@@ -6641,6 +6641,7 @@ function registerIpcHandlers() {
     dbPath: path.join(app.getPath("userData"), "writing-agent.db"),
     settingsPath: defaultAgentSettingsPath(process.env),
     piAgentDir: defaultPiAgentDir(process.env),
+    getWorkspaceDir: () => currentWorkspaceDir,
     env: process.env,
     readBibPool: async (doc) => {
       try {

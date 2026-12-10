@@ -4136,6 +4136,11 @@ textarea {
   color: var(--accent);
 }
 
+.agent-diff-block.is-cmd {
+  background: var(--code-bg);
+  color: var(--text);
+}
+
 .agent-diff-sign {
   font-weight: 700;
   user-select: none;

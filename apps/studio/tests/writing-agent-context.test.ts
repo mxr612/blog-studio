@@ -85,6 +85,9 @@ function createHarness(
   const coordinator = createWritingAgentCoordinator({
     db,
     settingsPath,
+    homeDir: settingsDir,
+    piAgentDir: path.join(settingsDir, ".pi"),
+    probeLoginShell: false,
     streamFn: (_model: Model<any>, context: Context, options?: any) => {
       const idx = captured.length;
       assertStrictAlternation(context.messages);

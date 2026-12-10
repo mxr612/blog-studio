@@ -666,6 +666,10 @@ export type AgentStreamEvent =
       commentId: string;
       requestId: string;
       toolCallId: string;
+      kind?: "edit" | "bash";
+      toolName?: string;
+      command?: string;
+      cwd?: string;
       targetText: string;
       replacement: string;
       rationale: string;

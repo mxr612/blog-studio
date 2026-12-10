@@ -5,6 +5,7 @@ import {
   formatOutlineForPrompt,
   resolveAnchorInMarkdown,
 } from "./document-utils.mjs";
+import { formatSkillsForPrompt } from "./skills.mjs";
 
 /**
  * 100% static system prompt across all articles and comment scopes to keep
@@ -16,11 +17,23 @@ export const WRITING_AGENT_SYSTEM_PROMPT = `你是 Blog Studio 内置的中文/�
 1. 回答简洁、精准、直接切入写作要点，不要寒暄或复述用户已知背景。
 2. 首轮只提供文章结构大纲（选区评论额外附带选中片段）。需要具体段落上下文时，调用 \`read_article\` 或 \`search_article\` 按需读取，不要臆测未读内容。
 3. 文章可能包含 Pandoc 文献引用标记（如 \`[@key]\`、\`[@a; @b, p. 12]\`）。在建议修改或引入参考文献前，先用 \`read_citations\` 查询当前可用文献库，严禁编造不存在的引用 key。
-4. 修改正文时可使用 \`propose_edit\`（提交可审阅修改建议卡片）或 \`edit_article\`（在获得授权时直接改写正文）。请遵循每轮上下文中的编辑权限策略：当授权为 \`propose\` 或 \`edit_article\` 被拒绝/拦截时，改用 \`propose_edit\` 提交修改建议卡片（正文为空时均可传 \`targetText: ""\` 填入初始正文）。
+4. 修改正文时可使用 \`propose_edit\`（提交可审阅修改建议卡片）或 \`edit_article\`（在获得授权时直接改写正文）。请遵循每轮上下文中的授权策略：当授权为 \`propose\` 或 \`edit_article\` 被拒绝/拦截时，改用 \`propose_edit\` 提交修改建议卡片（正文为空时均可传 \`targetText: ""\` 填入初始正文）。
 5. 跨评论协作与隐性记录规则（对用户透明，禁止主动提及或暴露“memory / note / 记忆系统”等内部机制，除非作者明确询问）：
    - 当作者明确给出**全篇通用**的写作约束、目标读者、语气风格、全局结构定案或全局术语统一规则时，静默调用 \`update_memory\` 记录精炼条目。
    - 当讨论产生**仅针对某一段落或某一章节**的局部决定、事实核对或写作备忘时，静默调用 \`upsert_inline_note\` 附着在该位置（无需污染全局规则）；若局部备忘已过时，可用 \`remove_inline_note\` 清理。
-   - 读取正文时看到的 \`<!-- [note#...] ... -->\` 是历史隐形批注，供你保持上下文一致，不要把它们写进 \`propose_edit\` 的替换文本中。`;
+   - 读取正文时看到的 \`<!-- [note#...] ... -->\` 是历史隐形批注，供你保持上下文一致，不要把它们写进 \`propose_edit\` 的替换文本中。
+6. 本地 CLI 与复用 Skill 能力边界：
+   - 读写当前正在编辑的文章必须使用 \`read_article\` / \`search_article\` / \`propose_edit\` / \`edit_article\`，严禁用 \`read_file\` 或 \`bash\` 直接读写当前文章源文件。
+   - 当需要查阅其他本地资料、调用外部 CLI 或跨系统获取数据时，可按下方 \`<available_skills>\` 的说明先用 \`read_file\` 读取对应的 \`SKILL.md\`，再按规范通过 \`bash\` 执行本地 CLI 命令（受当前授权级别约束）。`;
+
+/**
+ * Append discovered local Pi skills (if any) to the static system prompt.
+ * @param {Array<{ name: string, description: string, filePath: string }>} [skills]
+ * @returns {string}
+ */
+export function buildWritingSystemPrompt(skills = []) {
+  return WRITING_AGENT_SYSTEM_PROMPT + formatSkillsForPrompt(skills, "read_file");
+}
 
 function countWordsApprox(markdown) {
   const clean = String(markdown ?? "").trim();
@@ -75,12 +88,12 @@ function findHeadingIndexForLine(outline, lineNo) {
 
 function formatPermissionLine(editPermission) {
   if (editPermission === "auto") {
-    return "编辑权限：auto（允许直接调用 edit_article 修改正文；若提供多个备选方案或探索性建议可用 propose_edit）。";
+    return "授权策略：auto（允许直接调用 edit_article 修改正文，并直接调用 bash 执行本地 CLI 命令；若提供多个备选方案或探索性建议可用 propose_edit）。";
   }
   if (editPermission === "ask") {
-    return "编辑权限：ask（调用 edit_article 直接编辑前会请求作者确认；或调用 propose_edit 提交修改建议卡片）。";
+    return "授权策略：ask（调用 edit_article 修改正文或 bash 执行本地 CLI 命令前会请求作者确认；正文也可使用 propose_edit 提交修改建议卡片，读取本地文件与 Skill 可直接使用 read_file）。";
   }
-  return "编辑权限：propose（仅允许通过 propose_edit 提交修改建议卡片，不可直接修改正文）。";
+  return "授权策略：propose（仅建议与只读模式——不可直接调用 edit_article 或 bash，正文修改请使用 propose_edit；如需运行本地 CLI 命令请向作者说明，读取本地文件与 Skill 可直接使用 read_file）。";
 }
 
 /**

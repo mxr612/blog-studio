@@ -261,8 +261,8 @@
           </div>
 
           <div class="field-group">
-            <span class="field-label">编辑授权策略</span>
-            <div class="segmented segmented-full" role="group" aria-label="编辑授权策略">
+            <span class="field-label">授权策略</span>
+            <div class="segmented segmented-full" role="group" aria-label="授权策略">
               <button
                 type="button"
                 :class="{ active: editPermission === 'propose' }"
@@ -275,23 +275,23 @@
                 :class="{ active: editPermission === 'ask' }"
                 @click="editPermission = 'ask'"
               >
-                编辑前询问
+                执行前询问
               </button>
               <button
                 type="button"
                 :class="{ active: editPermission === 'auto' }"
                 @click="editPermission = 'auto'"
               >
-                自动直接编辑
+                自动执行
               </button>
             </div>
             <span class="agent-field-hint">
               {{
                 editPermission === "propose"
-                  ? "只生成修改建议卡片，由作者逐条审阅后应用。"
+                  ? "仅生成正文修改建议卡片，允许只读读取本地文件与 Skill，不允许直接改正文或执行本地 CLI 命令。"
                   : editPermission === "ask"
-                    ? "助手尝试直接改写正文前，会在评论内弹出确认卡片（经 Pi beforeToolCall 拦截鉴权）。"
-                    : "允许助手在当前会话直接改写正文，每次修改前会自动保存本地编辑历史。"
+                    ? "助手尝试直接改写正文或执行本地 CLI 命令前，会在评论内弹出确认卡片（经 Pi beforeToolCall 拦截鉴权）。"
+                    : "允许助手直接改写正文并执行本地 CLI 命令；每次修改正文前会自动保存本地编辑历史。"
               }}
             </span>
           </div>

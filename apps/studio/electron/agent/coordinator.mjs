@@ -1,11 +1,12 @@
+import path from "node:path";
 import { Agent } from "@mariozechner/pi-agent-core";
 import { completeSimple, streamSimple } from "@mariozechner/pi-ai";
 import {
+  buildWritingSystemPrompt,
   convertWritingMessagesToLlm,
   prepareTurnMessages,
   stripMemoryForCompaction,
   transformWritingContext,
-  WRITING_AGENT_SYSTEM_PROMPT,
 } from "./context-pipeline.mjs";
 import { openAgentDatabase, renderArticleMemory } from "./db.mjs";
 import {
@@ -14,6 +15,7 @@ import {
   rebaseAnchorForMarkdownEdit,
   resolveAnchorInMarkdown,
 } from "./document-utils.mjs";
+import { createLocalHarnessTools } from "./local-tools.mjs";
 import {
   defaultAgentSettingsPath,
   readAgentSettings,
@@ -22,6 +24,7 @@ import {
   toPublicAgentSettings,
   writeAgentSettings,
 } from "./settings.mjs";
+import { discoverLocalSkills } from "./skills.mjs";
 import { defaultPiAgentDir, readLocalPiConfig } from "./pi-config.mjs";
 import { createWritingTools } from "./tools.mjs";
 
@@ -38,6 +41,8 @@ const TOOL_LABELS = {
   list_comments: "查看其他评论",
   propose_edit: "生成修改建议",
   edit_article: "编辑正文",
+  read_file: "读取文件",
+  bash: "执行命令",
 };
 
 const COMPACTION_MESSAGE_THRESHOLD = 36;
@@ -82,6 +87,23 @@ export function summarizeToolArgs(toolName, rawArgs) {
   if (toolName === "edit_article") {
     const r = clipText(args.rationale, 40);
     return r || (!args.targetText ? "写入正文" : "直接修改正文");
+  }
+  if (toolName === "read_file") {
+    const rawPath = String(args.path ?? "").trim();
+    if (!rawPath) return "";
+    const normalized = rawPath.replace(/\\/g, "/");
+    const base = path.posix.basename(normalized);
+    const display =
+      base === "SKILL.md"
+        ? `${path.posix.basename(path.posix.dirname(normalized))}/SKILL.md`
+        : base || normalized;
+    if (args.offset) {
+      return `${clipText(display, 32)} L${args.offset}`;
+    }
+    return clipText(display, 36);
+  }
+  if (toolName === "bash") {
+    return clipText(args.command, 56);
   }
   return "";
 }
@@ -143,6 +165,36 @@ export function summarizeToolResult(toolName, result, isError) {
   if (toolName === "edit_article") {
     return {
       summary: details.ok === false ? "编辑未应用" : "已直接应用",
+      preview,
+    };
+  }
+  if (toolName === "read_file") {
+    if (details.isDirectory) {
+      return {
+        summary: `${Number(details.entryCount ?? 0)} 项`,
+        preview,
+      };
+    }
+    const s = Number(details.startLine ?? 0);
+    const e = Number(details.endLine ?? 0);
+    if (s > 0 && e >= s) {
+      return {
+        summary: `已读 L${s}–L${e}${details.truncated ? "（已截断）" : ""}`,
+        preview,
+      };
+    }
+    return { summary: "已读取", preview };
+  }
+  if (toolName === "bash") {
+    if (details.timedOut) {
+      return { summary: "已超时", preview };
+    }
+    if (details.aborted) {
+      return { summary: "已中止", preview };
+    }
+    const code = details.exitCode;
+    return {
+      summary: typeof code === "number" ? `退出码 ${code}` : "已执行",
       preview,
     };
   }
@@ -344,6 +396,9 @@ function estimateMessagesChars(messages) {
  *   db?: ReturnType<typeof openAgentDatabase>,
  *   settingsPath?: string,
  *   piAgentDir?: string,
+ *   homeDir?: string,
+ *   getWorkspaceDir?: () => string,
+ *   probeLoginShell?: boolean,
  *   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
  *   readBibPool?: (doc: any) => Promise<string>,
  *   onEvent?: (event: any) => void,
@@ -359,6 +414,9 @@ export function createWritingAgentCoordinator(options = {}) {
   const settingsPath = options.settingsPath ?? defaultAgentSettingsPath();
   const env = options.env ?? process.env;
   const piAgentDir = options.piAgentDir ?? defaultPiAgentDir(env);
+  const homeDir = options.homeDir;
+  const getWorkspaceDir = options.getWorkspaceDir;
+  const probeLoginShell = options.probeLoginShell;
   const baseStreamFn = options.streamFn ?? streamSimple;
   const completeFn = options.completeFn ?? completeSimple;
   const modelResolver = options.modelResolver ?? resolvePiModel;
@@ -776,7 +834,7 @@ export function createWritingAgentCoordinator(options = {}) {
       let sessionKnownMemoryVersion = turnPrep.nextKnownMemoryVersion;
       let sessionInjectedMemoryVersion = turnPrep.nextInjectedMemoryVersion;
 
-      const tools = createWritingTools({
+      const writingTools = createWritingTools({
         db,
         scope,
         docKey: runState.docKey,
@@ -821,6 +879,22 @@ export function createWritingAgentCoordinator(options = {}) {
           }
         },
       });
+      const harnessTools = createLocalHarnessTools({
+        getWorkspaceDir,
+        getActiveArticlePath: () => liveDocumentRef.current?.localFilePath ?? null,
+        settingsPath,
+        piAgentDir,
+        homeDir,
+        env,
+        probeLoginShell,
+      });
+      const tools = [...writingTools, ...harnessTools];
+      const discoveredSkills = discoverLocalSkills({
+        piAgentDir,
+        workspaceDir: getWorkspaceDir?.() || "",
+        homeDir,
+      });
+      const systemPrompt = buildWritingSystemPrompt(discoveredSkills);
 
       const wrappedStreamFn = (reqModel, reqContext, reqOptions) =>
         baseStreamFn(reqModel, reqContext, {
@@ -830,7 +904,7 @@ export function createWritingAgentCoordinator(options = {}) {
 
       const agent = new Agent({
         initialState: {
-          systemPrompt: WRITING_AGENT_SYSTEM_PROMPT,
+          systemPrompt,
           model,
           thinkingLevel: runtime.thinkingLevel,
           tools,
@@ -843,7 +917,9 @@ export function createWritingAgentCoordinator(options = {}) {
         getApiKey: () => runtime.apiKey,
         sessionId: `${docKey}:${commentId}`,
         beforeToolCall: async ({ toolCall, args }, signal) => {
-          if (toolCall.name !== "edit_article") return undefined;
+          if (toolCall.name !== "edit_article" && toolCall.name !== "bash") {
+            return undefined;
+          }
           const latestThread = db.getThread(scope, runState.docKey, commentId);
           const effectivePerm =
             normalizeEditPermission(latestThread?.editPermission) ??
@@ -856,7 +932,9 @@ export function createWritingAgentCoordinator(options = {}) {
             return {
               block: true,
               reason:
-                "当前授权策略为「仅建议」，不允许直接编辑正文。请改用 propose_edit 提交修改建议卡片供作者审阅。",
+                toolCall.name === "bash"
+                  ? "当前授权策略为「仅建议」，不允许执行本地 CLI 命令（bash）。请向作者说明需要运行的命令，或请作者将授权切换为「询问」或「自动」。"
+                  : "当前授权策略为「仅建议」，不允许直接编辑正文。请改用 propose_edit 提交修改建议卡片供作者审阅。",
             };
           }
           if (signal?.aborted) {
@@ -868,15 +946,20 @@ export function createWritingAgentCoordinator(options = {}) {
             args && typeof args === "object"
               ? /** @type {Record<string, unknown>} */ (args)
               : {};
+          const isBash = toolCall.name === "bash";
           emit({
             type: "edit_approval_request",
             docKey: runState.docKey,
             commentId,
             requestId,
             toolCallId: toolCall.id,
-            targetText: String(typedArgs.targetText ?? ""),
-            replacement: String(typedArgs.replacement ?? ""),
-            rationale: String(typedArgs.rationale ?? ""),
+            kind: isBash ? "bash" : "edit",
+            toolName: toolCall.name,
+            command: isBash ? String(typedArgs.command ?? "") : undefined,
+            cwd: isBash && typedArgs.cwd ? String(typedArgs.cwd) : undefined,
+            targetText: isBash ? "" : String(typedArgs.targetText ?? ""),
+            replacement: isBash ? "" : String(typedArgs.replacement ?? ""),
+            rationale: isBash ? "" : String(typedArgs.rationale ?? ""),
           });
 
           const decision = await new Promise((resolve) => {
@@ -915,7 +998,9 @@ export function createWritingAgentCoordinator(options = {}) {
             block: true,
             reason:
               decision.reason ||
-              "作者拒绝了此次直接编辑请求，请改用 propose_edit 提交建议或仅给出文字说明。",
+              (isBash
+                ? "作者拒绝执行此次本地命令请求。"
+                : "作者拒绝了此次直接编辑请求，请改用 propose_edit 提交建议或仅给出文字说明。"),
           };
         },
       });

@@ -52,12 +52,12 @@
             <div
               class="segmented agent-perm-segmented"
               role="group"
-              aria-label="编辑授权级别"
-              title="编辑授权级别"
+              aria-label="授权级别"
+              title="授权级别"
             >
               <button
                 type="button"
-                title="只生成修改建议卡片，不直接改动正文"
+                title="只生成正文修改建议卡片，不允许直接改正文或执行本地命令"
                 :class="{ active: composerEditPermission === 'propose' }"
                 @click="setComposerPermission('propose')"
               >
@@ -65,7 +65,7 @@
               </button>
               <button
                 type="button"
-                title="助手直接编辑正文前会请求确认"
+                title="直接改写正文或执行本地命令前会请求确认"
                 :class="{ active: composerEditPermission === 'ask' }"
                 @click="setComposerPermission('ask')"
               >
@@ -73,7 +73,7 @@
               </button>
               <button
                 type="button"
-                title="允许助手直接编辑正文并自动留存历史"
+                title="允许直接改写正文与执行本地命令，改正文前自动留存历史"
                 :class="{ active: composerEditPermission === 'auto' }"
                 @click="setComposerPermission('auto')"
               >
@@ -857,27 +857,42 @@
                   <!-- eslint-enable vue/no-v-html -->
                 </template>
 
-                <!-- Pending Direct Edit Approvals -->
+                <!-- Pending Approval Requests (Direct Edit or Local CLI) -->
                 <div
                   v-for="req in getPendingApprovals(thread.id)"
                   :key="req.requestId"
                   class="agent-approval-card"
                 >
-                  <div class="agent-diff-head">
-                    <span class="agent-diff-title">请求直接编辑正文</span>
-                    <span class="badge badge-modified">待确认</span>
-                  </div>
-                  <div v-if="req.rationale" class="agent-diff-rationale">
-                    {{ req.rationale }}
-                  </div>
-                  <div v-if="req.targetText" class="agent-diff-block is-del">
-                    <span class="agent-diff-sign">-</span>
-                    <pre>{{ req.targetText }}</pre>
-                  </div>
-                  <div class="agent-diff-block is-add">
-                    <span class="agent-diff-sign">+</span>
-                    <pre>{{ req.replacement || "（删除该段）" }}</pre>
-                  </div>
+                  <template v-if="req.kind === 'bash'">
+                    <div class="agent-diff-head">
+                      <span class="agent-diff-title">请求执行本地命令</span>
+                      <span class="badge badge-modified">待确认</span>
+                    </div>
+                    <div v-if="req.cwd" class="agent-diff-rationale">
+                      目录：{{ req.cwd }}
+                    </div>
+                    <div class="agent-diff-block is-cmd">
+                      <span class="agent-diff-sign">$</span>
+                      <pre>{{ req.command || "" }}</pre>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div class="agent-diff-head">
+                      <span class="agent-diff-title">请求直接编辑正文</span>
+                      <span class="badge badge-modified">待确认</span>
+                    </div>
+                    <div v-if="req.rationale" class="agent-diff-rationale">
+                      {{ req.rationale }}
+                    </div>
+                    <div v-if="req.targetText" class="agent-diff-block is-del">
+                      <span class="agent-diff-sign">-</span>
+                      <pre>{{ req.targetText }}</pre>
+                    </div>
+                    <div class="agent-diff-block is-add">
+                      <span class="agent-diff-sign">+</span>
+                      <pre>{{ req.replacement || "（删除该段）" }}</pre>
+                    </div>
+                  </template>
                   <div class="agent-diff-actions">
                     <button
                       type="button"
@@ -965,12 +980,12 @@
               <div
                 class="segmented agent-perm-segmented"
                 role="group"
-                aria-label="当前会话编辑授权级别"
-                title="编辑授权级别"
+                aria-label="当前会话授权级别"
+                title="授权级别"
               >
                 <button
                   type="button"
-                  title="只生成修改建议卡片，不直接改动正文"
+                  title="只生成正文修改建议卡片，不允许直接改正文或执行本地命令"
                   :class="{
                     active: getThreadPermission(thread.id) === 'propose',
                   }"
@@ -980,7 +995,7 @@
                 </button>
                 <button
                   type="button"
-                  title="助手直接编辑正文前会请求确认"
+                  title="直接改写正文或执行本地命令前会请求确认"
                   :class="{ active: getThreadPermission(thread.id) === 'ask' }"
                   @click="updateThreadPermission(thread.id, 'ask')"
                 >
@@ -988,7 +1003,7 @@
                 </button>
                 <button
                   type="button"
-                  title="允许助手直接编辑正文并自动留存历史"
+                  title="允许直接改写正文与执行本地命令，改正文前自动留存历史"
                   :class="{ active: getThreadPermission(thread.id) === 'auto' }"
                   @click="updateThreadPermission(thread.id, 'auto')"
                 >
@@ -1085,6 +1100,10 @@ type LiveTurnBlock =
 interface PendingApprovalItem {
   requestId: string;
   toolCallId: string;
+  kind?: "edit" | "bash";
+  toolName?: string;
+  command?: string;
+  cwd?: string;
   targetText: string;
   replacement: string;
   rationale: string;
@@ -2305,6 +2324,10 @@ function handleAgentEvent(event: AgentStreamEvent) {
           {
             requestId: event.requestId,
             toolCallId: event.toolCallId,
+            kind: event.kind,
+            toolName: event.toolName,
+            command: event.command,
+            cwd: event.cwd,
             targetText: event.targetText,
             replacement: event.replacement,
             rationale: event.rationale,
