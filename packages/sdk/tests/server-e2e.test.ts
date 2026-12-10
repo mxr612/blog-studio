@@ -153,11 +153,11 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
       res: Response,
     ): Promise<T> => (await res.json()) as T;
 
-    // 1. Unauthorized & v2.1.0 protocol headers
+    // 1. Unauthorized & v2.2.0 protocol headers
     const unauth = await req("GET", "/api/admin/posts");
     expect(unauth.status).toBe(401);
-    expect(unauth.headers.get("x-blog-studio-cli-version")).toBe("2.1.0");
-    expect(unauth.headers.get("x-mxr612-cli-version")).toBe("2.1.0");
+    expect(unauth.headers.get("x-blog-studio-cli-version")).toBe("2.2.0");
+    expect(unauth.headers.get("x-mxr612-cli-version")).toBe("2.2.0");
 
     // /api/comments/challenge is not part of the slimmed SDK
     expect((await req("GET", "/api/comments/challenge?slug=demo")).status).toBe(
@@ -195,7 +195,7 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     });
     expect(manifestRes.status).toBe(200);
     const manifest = await readJson(manifestRes);
-    expect(manifest.version).toBe("2.1.0");
+    expect(manifest.version).toBe("2.2.0");
     expect(manifest.features).toEqual({
       posts: true,
       comments: true,

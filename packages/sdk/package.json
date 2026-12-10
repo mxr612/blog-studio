@@ -1,6 +1,6 @@
 {
   "name": "@mxr612/blog-sdk",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Storage-agnostic, renderer-agnostic TypeScript SDK for Blog Studio Protocol v2: isomorphic protocol client, citation frontmatter/CSL renderer, and pluggable Web Standard/Node server handler",
   "type": "module",
   "license": "MIT",
