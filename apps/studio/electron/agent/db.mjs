@@ -1074,6 +1074,80 @@ export function openAgentDatabase(dbPath) {
     return messages;
   }
 
+  /**
+   * Full, uncompacted transcript for UI display.
+   *
+   * `loadSessionMessages` returns the LLM context (summary + post-compaction
+   * tail), which drops every turn before the last compaction. Rendering from it
+   * orphans older proposals from their tool-call turns, so they fall into the
+   * "unlinked" bucket at the bottom of the thread. Compaction re-appends the
+   * kept tail after the compaction entry, so de-duplicate that re-appended
+   * prefix against the suffix of what we already collected.
+   */
+  function loadDisplayMessages(commentId) {
+    const rows = db
+      .prepare(
+        "SELECT entry_type, payload_json FROM session_entries WHERE comment_id = ? ORDER BY seq ASC",
+      )
+      .all(commentId);
+
+    /** @type {any[]} */
+    const messages = [];
+    /** @type {string[]} */
+    const serialized = [];
+    /** @type {string[] | null} */
+    let segment = null;
+    /** @type {any[]} */
+    let segmentParsed = [];
+
+    const flushSegment = () => {
+      if (!segment) return;
+      let overlap = 0;
+      const max = Math.min(segment.length, serialized.length);
+      for (let k = max; k > 0; k -= 1) {
+        const start = serialized.length - k;
+        let match = true;
+        for (let j = 0; j < k; j += 1) {
+          if (serialized[start + j] !== segment[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          overlap = k;
+          break;
+        }
+      }
+      for (let j = overlap; j < segment.length; j += 1) {
+        serialized.push(segment[j]);
+        messages.push(segmentParsed[j]);
+      }
+      segment = null;
+      segmentParsed = [];
+    };
+
+    for (const row of rows) {
+      if (row?.entry_type === "compaction") {
+        flushSegment();
+        segment = [];
+        continue;
+      }
+      if (row?.entry_type !== "message") continue;
+      const parsed = parseJson(row.payload_json, null);
+      if (!parsed) continue;
+      const key = JSON.stringify(parsed);
+      if (segment) {
+        segment.push(key);
+        segmentParsed.push(parsed);
+      } else {
+        serialized.push(key);
+        messages.push(parsed);
+      }
+    }
+    flushSegment();
+    return messages;
+  }
+
   function createProposal(commentId, input) {
     const id = input?.id ? String(input.id) : makeId("prop");
     const ts = nowIso();
@@ -1208,6 +1282,7 @@ export function openAgentDatabase(dbPath) {
     appendSessionEntries,
     appendCompaction,
     loadSessionMessages,
+    loadDisplayMessages,
     createProposal,
     listProposals,
     updateProposalStatus,

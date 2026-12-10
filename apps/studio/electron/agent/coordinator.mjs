@@ -726,7 +726,7 @@ export function createWritingAgentCoordinator(options = {}) {
   function getComment(scope, docKey, commentId, currentMarkdown) {
     const thread = db.getThread(scope, docKey, commentId);
     if (!thread) return null;
-    const rawMessages = db.loadSessionMessages(commentId);
+    const rawMessages = db.loadDisplayMessages(commentId);
     const proposals = db.listProposals(commentId);
     return {
       ...toThreadSummary(thread, proposals, currentMarkdown),

@@ -2,7 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createWritingAgentCoordinator } from "../electron/agent/coordinator.mjs";
+import {
+  buildDisplayMessages,
+  createWritingAgentCoordinator,
+} from "../electron/agent/coordinator.mjs";
 import {
   openAgentDatabase,
   renderArticleMemory,
@@ -245,6 +248,79 @@ describe("writing-agent sqlite database, minimal global memory & virtual inline 
     expect(db.listProposals(thread.id).map((p: { id: string }) => p.id)).toEqual([
       prop.id,
     ]);
+  });
+
+  it("keeps proposals anchored to their original turn after context compaction", () => {
+    const db = openAgentDatabase(":memory:");
+    openedDbs.push(db);
+    const thread = db.createThread("s1", "post:cmp", { scopeType: "document" });
+    const u1 = { role: "user", content: "改第一段", timestamp: 1 };
+    const a1 = {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "call_old", name: "propose_edit", arguments: {} },
+      ],
+      stopReason: "toolUse",
+      timestamp: 2,
+    };
+    const r1 = {
+      role: "toolResult",
+      toolCallId: "call_old",
+      toolName: "propose_edit",
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+      timestamp: 3,
+    };
+    const a1b = {
+      role: "assistant",
+      content: [{ type: "text", text: "已提出修改" }],
+      stopReason: "stop",
+      timestamp: 4,
+    };
+    const u2 = { role: "user", content: "再看看结尾", timestamp: 5 };
+    const a2 = {
+      role: "assistant",
+      content: [{ type: "text", text: "结尾没问题" }],
+      stopReason: "stop",
+      timestamp: 6,
+    };
+    db.appendSessionEntries(thread.id, [u1, a1, r1, a1b, u2, a2]);
+    const prop = db.createProposal(thread.id, {
+      toolCallId: "call_old",
+      targetText: "旧句",
+      replacement: "新句",
+    });
+    db.updateProposalStatus(thread.id, prop.id, "accepted");
+
+    // Compaction keeps the last two messages and re-appends them after the marker.
+    db.appendCompaction(thread.id, "之前讨论了第一段", null);
+    db.appendSessionEntries(thread.id, [u2, a2]);
+    const u3 = { role: "user", content: "谢谢", timestamp: 7 };
+    db.appendSessionEntries(thread.id, [u3]);
+
+    // LLM context only sees the summary + tail; the old tool call is gone.
+    const context = db.loadSessionMessages(thread.id);
+    expect(context.map((m: { role: string }) => m.role)).toEqual([
+      "custom",
+      "user",
+      "assistant",
+      "user",
+    ]);
+
+    // Display keeps the full transcript once, without duplicating the kept tail.
+    const display = db.loadDisplayMessages(thread.id);
+    expect(display).toEqual([u1, a1, r1, a1b, u2, a2, u3]);
+
+    const rendered = buildDisplayMessages(display, db.listProposals(thread.id));
+    const firstAssistant = rendered.find(
+      (m: { role: string }) => m.role === "assistant",
+    );
+    expect(
+      firstAssistant.blocks.some(
+        (b: { type: string; proposalId?: string }) =>
+          b.type === "proposal" && b.proposalId === prop.id,
+      ),
+    ).toBe(true);
   });
 
   it("allows closing db and coordinator more than once without throwing", async () => {
