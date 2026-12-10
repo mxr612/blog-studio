@@ -735,6 +735,24 @@ export function createWritingAgentCoordinator(options = {}) {
         thread = compacted.thread;
       }
 
+      if (runState.aborted) {
+        runState.acceptingSteers = false;
+        activeRuns.delete(commentId);
+        const detail = getComment(scope, runState.docKey, commentId, docSnapshot.body);
+        emit({
+          type: "turn_end",
+          docKey: runState.docKey,
+          commentId,
+          thread: detail,
+          aborted: true,
+        });
+        emit({
+          type: "comments_changed",
+          docKey: runState.docKey,
+        });
+        return detail ?? thread;
+      }
+
       // Turn-boundary snapshot: resolve memory + active virtual inline notes once
       const latestMemory = db.getMemory(scope, runState.docKey);
       const activeNotes = db.resolveActiveNotesForMarkdown(
@@ -1040,26 +1058,11 @@ export function createWritingAgentCoordinator(options = {}) {
       );
 
       if (
-        lastAssistant &&
-        lastAssistant.stopReason === "error" &&
-        !hasUsableContent
+        !hasUsableContent &&
+        (runState.aborted || lastAssistant?.stopReason === "aborted")
       ) {
-        const msg =
-          turnError || lastAssistant.errorMessage || "模型调用失败，请检查配置后重试。";
-        emit({
-          type: "turn_error",
-          docKey: runState.docKey,
-          commentId,
-          error: msg,
-        });
-        throw new Error(msg);
-      }
-
-      if (
-        lastAssistant &&
-        lastAssistant.stopReason === "aborted" &&
-        !hasUsableContent
-      ) {
+        runState.acceptingSteers = false;
+        activeRuns.delete(commentId);
         const detail = getComment(scope, runState.docKey, commentId, docSnapshot.body);
         emit({
           type: "turn_end",
@@ -1068,7 +1071,30 @@ export function createWritingAgentCoordinator(options = {}) {
           thread: detail,
           aborted: true,
         });
+        emit({
+          type: "comments_changed",
+          docKey: runState.docKey,
+        });
         return detail ?? thread;
+      }
+
+      if (
+        !hasUsableContent &&
+        (turnError || lastAssistant?.stopReason === "error")
+      ) {
+        const msg =
+          turnError ||
+          lastAssistant?.errorMessage ||
+          "模型调用失败，请检查配置后重试。";
+        runState.acceptingSteers = false;
+        activeRuns.delete(commentId);
+        emit({
+          type: "turn_error",
+          docKey: runState.docKey,
+          commentId,
+          error: msg,
+        });
+        throw new Error(msg);
       }
 
       // Persist added messages to SQLite
@@ -1116,6 +1142,8 @@ export function createWritingAgentCoordinator(options = {}) {
         },
       });
 
+      runState.acceptingSteers = false;
+      activeRuns.delete(commentId);
       const detail = getComment(scope, runState.docKey, commentId, finalDocBody);
       emit({
         type: "turn_end",

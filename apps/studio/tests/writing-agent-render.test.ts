@@ -278,6 +278,33 @@ describe("agent markdown rendering, typewriter pacing & rich conversation blocks
     ]);
     expect(toolBlocks[0]?.resultPreview).toContain("旧表述");
 
+    // Verify turn_end & returned detail clear isStreaming after createComment
+    expect(detail.isStreaming).toBe(false);
+    const createTurnEnd = events.find((e) => e.type === "turn_end");
+    expect(createTurnEnd?.thread?.isStreaming).toBe(false);
+    expect(coordinator.listComments("s1", "doc:render")[0]?.isStreaming).toBe(
+      false,
+    );
+
+    const replyDetail = await coordinator.replyComment("s1", "doc:render", {
+      commentId: detail.id,
+      prompt: "再帮忙润色一下结尾。",
+      document: {
+        title: "Render Test",
+        tags: [],
+        body: "# 标题\n\n## 系统架构\n\n旧表述。",
+        docRevision: 1,
+      },
+    });
+    expect(replyDetail.isStreaming).toBe(false);
+    const allTurnEnds = events.filter((e) => e.type === "turn_end");
+    expect(allTurnEnds[allTurnEnds.length - 1]?.thread?.isStreaming).toBe(
+      false,
+    );
+    expect(coordinator.listComments("s1", "doc:render")[0]?.isStreaming).toBe(
+      false,
+    );
+
     // Direct helper checks
     expect(summarizeToolArgs("search_article", { query: "缓存" })).toBe("「缓存」");
     expect(
@@ -690,12 +717,18 @@ describe("agent markdown rendering, typewriter pacing & rich conversation blocks
 
     const aborted = coordinator.abortTurn(commentId);
     expect(aborted.ok).toBe(true);
-    await turnPromise;
+    const abortedDetail = await turnPromise;
 
     expect(callCount).toBe(1);
     expect(events.some((e) => e.type === "steer_injected")).toBe(false);
-    expect(
-      events.some((e) => e.type === "turn_end" && e.aborted === true),
-    ).toBe(true);
+    const abortTurnEnd = events.find(
+      (e) => e.type === "turn_end" && e.aborted === true,
+    );
+    expect(abortTurnEnd).toBeDefined();
+    expect(abortTurnEnd?.thread?.isStreaming).toBe(false);
+    expect(abortedDetail?.isStreaming).toBe(false);
+    expect(coordinator.listComments("s1", "doc:steer3")[0]?.isStreaming).toBe(
+      false,
+    );
   });
 });

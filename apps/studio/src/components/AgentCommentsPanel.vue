@@ -1862,9 +1862,13 @@ async function submitNewComment() {
     if (docKeyAtSubmit !== props.docKey) return;
     newCommentPrompt.value = "";
     creatingCommentStreamActive.value = false;
+    clearStreamState(streamKey(docKeyAtSubmit, detail.id));
     emit("clear-document-composer");
     emit("clear-pending-selection");
-    detailsMap.value = { ...detailsMap.value, [detail.id]: detail };
+    detailsMap.value = {
+      ...detailsMap.value,
+      [detail.id]: { ...detail, isStreaming: false },
+    };
     emit("select-comment", detail.id);
     await loadThreads();
     await scrollMessagesToBottom(detail.id, true);
@@ -1916,10 +1920,22 @@ async function executeNormalReply(
       document: buildDocumentSnapshot(),
     });
     if (docKeyAtSubmit !== props.docKey) return;
-    detailsMap.value = { ...detailsMap.value, [commentId]: updated };
+    clearStreamState(streamKey(docKeyAtSubmit, commentId));
+    detailsMap.value = {
+      ...detailsMap.value,
+      [commentId]: { ...updated, isStreaming: false },
+    };
     await loadThreads();
     await scrollMessagesToBottom(commentId);
   } catch (err) {
+    clearStreamState(streamKey(docKeyAtSubmit, commentId));
+    const currentDetail = detailsMap.value[commentId];
+    if (currentDetail?.isStreaming) {
+      detailsMap.value = {
+        ...detailsMap.value,
+        [commentId]: { ...currentDetail, isStreaming: false },
+      };
+    }
     panelErrorsMap.value = {
       ...panelErrorsMap.value,
       [commentId]: err instanceof Error ? err.message : String(err),
@@ -1981,7 +1997,20 @@ async function submitReply(commentId: string) {
 }
 
 async function stopCurrentTurn(commentId: string) {
-  await window.studio.abortAgentTurn({ commentId }).catch(() => {});
+  const res = await window.studio
+    .abortAgentTurn({ commentId })
+    .catch(() => ({ ok: false }));
+  if (!res?.ok) {
+    clearStreamState(streamKey(props.docKey, commentId));
+    const existing = detailsMap.value[commentId];
+    if (existing?.isStreaming) {
+      detailsMap.value = {
+        ...detailsMap.value,
+        [commentId]: { ...existing, isStreaming: false },
+      };
+    }
+    await loadThreadDetail(commentId);
+  }
 }
 
 async function respondApproval(
@@ -2304,7 +2333,7 @@ function handleAgentEvent(event: AgentStreamEvent) {
     if (event.thread && event.thread.status === "open") {
       detailsMap.value = {
         ...detailsMap.value,
-        [event.commentId]: event.thread,
+        [event.commentId]: { ...event.thread, isStreaming: false },
       };
       void scrollMessagesToBottom(event.commentId);
     }
@@ -2313,6 +2342,13 @@ function handleAgentEvent(event: AgentStreamEvent) {
 
   if (event.type === "turn_error") {
     clearStreamState(key);
+    const existing = detailsMap.value[event.commentId];
+    if (existing?.isStreaming) {
+      detailsMap.value = {
+        ...detailsMap.value,
+        [event.commentId]: { ...existing, isStreaming: false },
+      };
+    }
     panelErrorsMap.value = {
       ...panelErrorsMap.value,
       [event.commentId]: event.error,
