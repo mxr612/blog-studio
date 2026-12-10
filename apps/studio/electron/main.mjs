@@ -7067,16 +7067,28 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on("before-quit", () => {
-  appQuitting = true;
+let quitCleanedUp = false;
+function cleanupBeforeQuit() {
+  if (quitCleanedUp) return;
+  quitCleanedUp = true;
   if (configWatchTimer) {
     clearTimeout(configWatchTimer);
     configWatchTimer = null;
   }
   configWatcher?.close();
+  configWatcher = null;
   stopAllWorkspaceWatchers();
   writingAgent?.close();
   void studioBridge?.close();
+  studioBridge = null;
+}
+
+app.on("before-quit", () => {
+  appQuitting = true;
+});
+
+app.on("will-quit", () => {
+  cleanupBeforeQuit();
 });
 
 app.on("window-all-closed", () => {

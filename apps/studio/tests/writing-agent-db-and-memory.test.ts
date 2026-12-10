@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createWritingAgentCoordinator } from "../electron/agent/coordinator.mjs";
 import {
   openAgentDatabase,
   renderArticleMemory,
@@ -244,5 +245,24 @@ describe("writing-agent sqlite database, minimal global memory & virtual inline 
     expect(db.listProposals(thread.id).map((p: { id: string }) => p.id)).toEqual([
       prop.id,
     ]);
+  });
+
+  it("allows closing db and coordinator more than once without throwing", async () => {
+    const db = openAgentDatabase(":memory:");
+    openedDbs.push(db);
+    expect(() => db.close()).not.toThrow();
+    expect(() => db.close()).not.toThrow();
+
+    const dir = await makeTempDir();
+    const coordinator = createWritingAgentCoordinator({
+      dbPath: ":memory:",
+      settingsPath: path.join(dir, "settings.json"),
+      homeDir: dir,
+      piAgentDir: path.join(dir, ".pi"),
+      probeLoginShell: false,
+    });
+    openedDbs.push(coordinator);
+    expect(() => coordinator.close()).not.toThrow();
+    expect(() => coordinator.close()).not.toThrow();
   });
 });

@@ -411,6 +411,7 @@ function estimateMessagesChars(messages) {
 export function createWritingAgentCoordinator(options = {}) {
   const db = options.db ?? openAgentDatabase(options.dbPath ?? ":memory:");
   const ownsDb = !options.db;
+  let dbClosed = false;
   const settingsPath = options.settingsPath ?? defaultAgentSettingsPath();
   const env = options.env ?? process.env;
   const piAgentDir = options.piAgentDir ?? defaultPiAgentDir(env);
@@ -1667,7 +1668,8 @@ export function createWritingAgentCoordinator(options = {}) {
       }
     }
     activeRuns.clear();
-    if (ownsDb) {
+    if (ownsDb && !dbClosed) {
+      dbClosed = true;
       db.close();
     }
   }

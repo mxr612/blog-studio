@@ -1105,6 +1105,8 @@ export function openAgentDatabase(dbPath) {
     });
   }
 
+  let closed = false;
+
   return {
     db,
     getMemory,
@@ -1128,7 +1130,20 @@ export function openAgentDatabase(dbPath) {
     updateProposalStatus,
     migrateDoc,
     close() {
-      db.close();
+      if (closed) return;
+      closed = true;
+      try {
+        db.close();
+      } catch (err) {
+        if (
+          err &&
+          typeof err === "object" &&
+          String(err.message || "").includes("database is not open")
+        ) {
+          return;
+        }
+        throw err;
+      }
     },
   };
 }
