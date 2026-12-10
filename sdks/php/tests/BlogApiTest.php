@@ -114,7 +114,7 @@ final class BlogApiTest extends TestCase
     {
         $unauth = $this->router->handle(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/posts']);
         self::assertSame(401, $unauth->status);
-        self::assertSame('2.2.0', BlogHelper::CLI_VERSION);
+        self::assertSame('2.2.1', BlogHelper::CLI_VERSION);
         self::assertSame(BlogHelper::CLI_VERSION, $unauth->headers['X-Blog-Studio-Cli-Version'] ?? null);
         self::assertSame(BlogHelper::CLI_VERSION, $unauth->headers['X-Mxr612-Cli-Version'] ?? null);
         self::assertSame((string) BlogHelper::PROTOCOL_VERSION, $unauth->headers['X-Blog-Studio-Protocol-Version'] ?? null);
@@ -179,7 +179,7 @@ final class BlogApiTest extends TestCase
         );
         self::assertSame(200, $manifest->status);
         $manifestJson = json_decode($manifest->body, true);
-        self::assertSame('2.2.0', $manifestJson['version']);
+        self::assertSame('2.2.1', $manifestJson['version']);
         self::assertSame(['posts' => true, 'comments' => true, 'links' => true], $manifestJson['features']);
         self::assertContains('links.crud', $manifestJson['capabilities']);
 
