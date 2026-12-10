@@ -30,6 +30,7 @@
         @set-theme="applyTheme"
         @add-site="openAddSiteModal"
         @open-agent-settings="agentSettingsModalOpen = true"
+        @check-updates="updateBanner?.checkNow()"
         @toast="showToast"
       />
     </nav>
@@ -80,6 +81,8 @@
     />
   </div>
 
+  <UpdateBanner ref="updateBanner" @toast="showToast" />
+
   <div v-if="toast" class="toast" :class="{ error: toast.kind === 'error' }">
     {{ toast.message }}
   </div>
@@ -94,6 +97,7 @@ import CommentsView from "./components/CommentsView.vue";
 import LinksView from "./components/LinksView.vue";
 import PostsWorkspace from "./components/PostsWorkspace.vue";
 import RailAccountMenu from "./components/RailAccountMenu.vue";
+import UpdateBanner from "./components/UpdateBanner.vue";
 import type {
   AgentEditPermission,
   AgentSettingsView,
@@ -110,6 +114,7 @@ const navItems: { id: TabId; icon: string; label: string }[] = [
 ];
 
 const tab = ref<TabId>("posts");
+const updateBanner = ref<InstanceType<typeof UpdateBanner> | null>(null);
 const config = ref<StudioConfigView | null>(null);
 const menuPinned = ref(false);
 const addSiteModalOpen = ref(false);
@@ -347,6 +352,10 @@ onMounted(async () => {
   }
 
   unsubMenu = window.studio.onMenuCommand((cmd) => {
+    if (cmd === "check-updates") {
+      void updateBanner.value?.checkNow();
+      return;
+    }
     if (!config.value) return;
     if (cmd === "open-settings") {
       menuPinned.value = true;

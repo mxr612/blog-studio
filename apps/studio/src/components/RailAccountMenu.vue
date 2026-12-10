@@ -234,7 +234,24 @@
           </button>
         </div>
 
-        <!-- 4. CLI & Skill 自检安装（已自动同步且无冲突时隐藏） -->
+        <!-- 4. 版本与更新 -->
+        <div class="rail-popover-section rail-popover-row">
+          <div style="min-width: 0; flex: 1">
+            <div style="font-size: 13px; font-weight: 500">Blog Studio</div>
+            <div class="muted truncate" style="font-size: 11px">
+              {{ appVersion ? `当前版本 v${appVersion}` : "版本信息" }}
+            </div>
+          </div>
+          <button
+            class="btn btn-quiet btn-sm"
+            type="button"
+            @click="checkForUpdates"
+          >
+            检查更新
+          </button>
+        </div>
+
+        <!-- 5. CLI & Skill 自检安装（已自动同步且无冲突时隐藏） -->
         <div v-if="needsInstall" class="rail-popover-section rail-popover-row">
           <div>
             <div style="font-size: 13px; font-weight: 500">CLI &amp; Skill</div>
@@ -299,6 +316,7 @@ const emit = defineEmits<{
   "set-theme": [theme: ThemePreference];
   "add-site": [initial?: { url?: string; alias?: string; username?: string }];
   "open-agent-settings": [];
+  "check-updates": [];
   toast: [message: string, kind?: "info" | "error"];
 }>();
 
@@ -561,6 +579,21 @@ function reAuthSite(site: StudioSiteEntry) {
 function openAgentSettings() {
   closePopover();
   emit("open-agent-settings");
+}
+
+const appVersion = ref("");
+onMounted(async () => {
+  if (typeof window.studio?.getUpdateState !== "function") return;
+  try {
+    appVersion.value = (await window.studio.getUpdateState()).currentVersion;
+  } catch {
+    // ignore
+  }
+});
+
+function checkForUpdates() {
+  closePopover();
+  emit("check-updates");
 }
 
 async function checkInstallStatus() {

@@ -706,6 +706,30 @@ export type AgentStreamEvent =
   | { type: "comments_changed"; docKey: string }
   | { type: "settings_changed"; settings: AgentSettingsView };
 
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "error";
+
+export interface UpdateState {
+  status: UpdateStatus;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string;
+  publishedAt: string | null;
+  asset: { name: string; size: number } | null;
+  progress: { received: number; total: number } | null;
+  filePath: string | null;
+  error: string | null;
+  checkedAt: string | null;
+}
+
 export interface StudioApi {
   getPreferences: () => Promise<StudioPreferencesView>;
   setTheme: (theme: ThemePreference) => Promise<StudioPreferencesView>;
@@ -923,6 +947,11 @@ export interface StudioApi {
   }) => Promise<{ url: string; offline?: boolean; stagedLocal?: boolean }>;
   setActiveDraft: (draft: ActiveDraftMirror | null) => Promise<{ ok: boolean }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
+  getUpdateState: () => Promise<UpdateState>;
+  checkForUpdates: () => Promise<UpdateState>;
+  downloadUpdate: () => Promise<UpdateState>;
+  cancelUpdateDownload: () => Promise<UpdateState>;
+  revealUpdateDownload: () => Promise<UpdateState>;
 
   listComments: (query?: {
     page?: number;
@@ -1176,6 +1205,7 @@ export interface StudioApi {
   onBridgeRefresh: (cb: (payload: { at: string }) => void) => () => void;
   onMenuCommand: (cb: (command: string) => void) => () => void;
   onAgentEvent: (cb: (event: AgentStreamEvent) => void) => () => void;
+  onUpdateState: (cb: (state: UpdateState) => void) => () => void;
   onFlushBeforeClose: (cb: () => Promise<void> | void) => () => void;
 }
 
