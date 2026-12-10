@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getEnvApiKey, getModels } from "@mariozechner/pi-ai";
+import { normalizeCompactionSettings } from "./compaction.mjs";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -310,6 +311,8 @@ export function readLocalPiConfig(options = {}) {
     defaultProvider,
     defaultModel,
     defaultThinkingLevel,
+    // Same shape and defaults as Pi coding-agent's `settings.json#compaction`
+    compaction: normalizeCompactionSettings(settingsJson?.compaction),
     providers: Array.from(providerMap.values()),
   };
 }

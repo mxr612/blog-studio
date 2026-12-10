@@ -2,9 +2,15 @@ import path from "node:path";
 import { Agent } from "@mariozechner/pi-agent-core";
 import { completeSimple, streamSimple } from "@mariozechner/pi-ai";
 import {
+  DEFAULT_COMPACTION_SETTINGS,
+  estimateContextTokens,
+  findTokenBudgetSplitIndex,
+  resolveCompactionBudget,
+  shouldCompact,
+} from "./compaction.mjs";
+import {
   buildWritingSystemPrompt,
   convertWritingMessagesToLlm,
-  findCompactionSplitIndex,
   prepareTurnMessages,
   stripMemoryForCompaction,
   transformWritingContext,
@@ -19,8 +25,13 @@ import {
 import { createLocalHarnessTools } from "./local-tools.mjs";
 import {
   defaultAgentSettingsPath,
+  isRegistryModel,
   listUpstreamModels,
+  lookupModelContextWindow,
+  modelContextCachePath,
+  normalizeAgentSettings,
   readAgentSettings,
+  rememberModelContextWindows,
   resolveEffectiveAgentRuntime,
   resolvePiModel,
   toPublicAgentSettings,
@@ -51,8 +62,6 @@ const TOOL_LABELS = {
   bash: "执行命令",
 };
 
-const COMPACTION_MESSAGE_THRESHOLD = 36;
-const COMPACTION_CHAR_THRESHOLD = 48_000;
 
 function clipText(value, maxLen) {
   const clean = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -381,18 +390,6 @@ export function buildDisplayMessages(rawMessages, proposals) {
   return display;
 }
 
-function estimateMessagesChars(messages) {
-  let total = 0;
-  for (const m of messages ?? []) {
-    try {
-      total += JSON.stringify(m).length;
-    } catch {
-      total += 500;
-    }
-  }
-  return total;
-}
-
 /**
  * Create the main-process writing agent coordinator backed by Pi (`pi-agent-core`
  * + `pi-ai`) and built-in `node:sqlite`.
@@ -638,14 +635,50 @@ export function createWritingAgentCoordinator(options = {}) {
     const stored = await readAgentSettings(settingsPath);
     const typedKey =
       typeof overridePatch?.apiKey === "string" ? overridePatch.apiKey.trim() : "";
-    return listUpstreamModels(
-      {
-        ...stored,
-        ...(overridePatch ?? {}),
-        apiKey: typedKey || (overridePatch?.clearApiKey ? "" : stored.apiKey),
-      },
-      { fetchFn: options.fetchFn },
-    );
+    const candidate = normalizeAgentSettings({
+      ...stored,
+      ...(overridePatch ?? {}),
+      apiKey: typedKey || (overridePatch?.clearApiKey ? "" : stored.apiKey),
+    });
+    const result = await listUpstreamModels(candidate, {
+      fetchFn: options.fetchFn,
+    });
+    if (result.ok && result.contextWindows) {
+      await rememberModelContextWindows(
+        modelContextCachePath(settingsPath),
+        { provider: candidate.provider, baseUrl: candidate.baseUrl },
+        result.contextWindows,
+      ).catch(() => {});
+    }
+    return result;
+  }
+
+  /**
+   * Compaction settings and effective context window for this turn. The window
+   * comes from the `pi-ai` registry / Pi `models.json` when known, otherwise
+   * from what the upstream `/models` endpoint reported, otherwise a fallback.
+   */
+  async function resolveTurnCompaction(runtime, turnSettings) {
+    const settings =
+      runtime.source === "pi" && runtime.localPi?.compaction
+        ? runtime.localPi.compaction
+        : { ...DEFAULT_COMPACTION_SETTINGS };
+    let model = runtime.model;
+    if (
+      runtime.source === "app" &&
+      !isRegistryModel(turnSettings.provider, turnSettings.model)
+    ) {
+      const upstream = await lookupModelContextWindow(
+        modelContextCachePath(settingsPath),
+        {
+          provider: turnSettings.provider,
+          baseUrl: turnSettings.baseUrl,
+          model: turnSettings.model,
+        },
+      ).catch(() => null);
+      if (upstream) model = { ...model, contextWindow: upstream };
+    }
+    return { settings, ...resolveCompactionBudget(model, settings) };
   }
 
   async function testSettings(overridePatch) {
@@ -743,19 +776,19 @@ export function createWritingAgentCoordinator(options = {}) {
     existingMessages,
     apiKey,
     model,
+    compaction,
   }) {
+    const contextTokens = estimateContextTokens(existingMessages);
     if (
-      existingMessages.length < COMPACTION_MESSAGE_THRESHOLD &&
-      estimateMessagesChars(existingMessages) < COMPACTION_CHAR_THRESHOLD
+      !shouldCompact(contextTokens, compaction.contextWindow, compaction.settings)
     ) {
       return { messages: existingMessages, thread };
     }
-    const keepTailCount = 8;
-    if (existingMessages.length <= keepTailCount) {
-      return { messages: existingMessages, thread };
-    }
 
-    const splitIdx = findCompactionSplitIndex(existingMessages, keepTailCount);
+    const splitIdx = findTokenBudgetSplitIndex(
+      existingMessages,
+      compaction.keepRecentTokens,
+    );
     if (splitIdx <= 0 || splitIdx >= existingMessages.length) {
       return { messages: existingMessages, thread };
     }
@@ -796,8 +829,10 @@ export function createWritingAgentCoordinator(options = {}) {
       if (!summaryText) {
         return { messages: existingMessages, thread };
       }
-      db.appendCompaction(commentId, summaryText, null);
       const tail = existingMessages.slice(splitIdx);
+      db.appendCompaction(commentId, summaryText, null, {
+        keptTailCount: tail.length,
+      });
       db.appendSessionEntries(commentId, tail);
       // Reset memory injection cursor so latest global memory is re-injected cleanly after compaction
       const resetThread = db.updateThread(scope, docKey, commentId, {
@@ -902,6 +937,7 @@ export function createWritingAgentCoordinator(options = {}) {
           existingMessages,
           apiKey: runtime.apiKey,
           model,
+          compaction: await resolveTurnCompaction(runtime, turnSettings),
         });
         existingMessages = compacted.messages;
         thread = compacted.thread;

@@ -454,7 +454,7 @@ export function toPublicAgentSettings(settings, options = {}) {
  *
  * @param {Record<string, unknown>} settings
  * @param {{ fetchFn?: typeof fetch, timeoutMs?: number }} [options]
- * @returns {Promise<{ ok: true, models: string[] } | { ok: false, error: string }>}
+ * @returns {Promise<{ ok: true, models: string[], contextWindows: Record<string, number> } | { ok: false, error: string }>}
  */
 export async function listUpstreamModels(settings, options = {}) {
   const norm = normalizeAgentSettings({ ...settings, source: "app" });
@@ -492,14 +492,20 @@ export async function listUpstreamModels(settings, options = {}) {
     const json = /** @type {any} */ (await res.json());
     /** @type {unknown[]} */
     let ids;
+    /** @type {Record<string, number>} */
+    const contextWindows = {};
     if (norm.provider === "google") {
-      ids = (Array.isArray(json?.models) ? json.models : [])
-        .filter(
-          (m) =>
-            !Array.isArray(m?.supportedGenerationMethods) ||
-            m.supportedGenerationMethods.includes("generateContent"),
-        )
-        .map((m) => String(m?.name ?? "").replace(/^models\//, ""));
+      const list = (Array.isArray(json?.models) ? json.models : []).filter(
+        (m) =>
+          !Array.isArray(m?.supportedGenerationMethods) ||
+          m.supportedGenerationMethods.includes("generateContent"),
+      );
+      ids = list.map((m) => String(m?.name ?? "").replace(/^models\//, ""));
+      list.forEach((m, idx) => {
+        const window = readUpstreamContextWindow(m);
+        const id = String(ids[idx] ?? "").trim();
+        if (id && window) contextWindows[id] = window;
+      });
     } else {
       const list = Array.isArray(json?.data)
         ? json.data
@@ -507,12 +513,17 @@ export async function listUpstreamModels(settings, options = {}) {
           ? json.models
           : [];
       ids = list.map((m) => (typeof m === "string" ? m : (m?.id ?? m?.name)));
+      list.forEach((m, idx) => {
+        const window = readUpstreamContextWindow(m);
+        const id = typeof ids[idx] === "string" ? ids[idx].trim() : "";
+        if (id && window) contextWindows[id] = window;
+      });
     }
     const models = normalizeModelList(ids).sort((a, b) => a.localeCompare(b));
     if (models.length === 0) {
       return { ok: false, error: "上游未返回可用模型。" };
     }
-    return { ok: true, models };
+    return { ok: true, models, contextWindows };
   } catch (error) {
     if (controller.signal.aborted) {
       return { ok: false, error: "获取模型列表超时。" };
@@ -523,6 +534,121 @@ export async function listUpstreamModels(settings, options = {}) {
     };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Context-window fields reported by common `/models` endpoints: Google
+ * (`inputTokenLimit`), OpenRouter (`context_length`, `top_provider`), vLLM
+ * (`max_model_len`), Anthropic (`max_input_tokens`) and other compatible
+ * gateways.
+ *
+ * @param {any} entry
+ * @returns {number | null}
+ */
+export function readUpstreamContextWindow(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const candidates = [
+    entry.context_window,
+    entry.contextWindow,
+    entry.context_length,
+    entry.contextLength,
+    entry.max_context_length,
+    entry.max_model_len,
+    entry.max_input_tokens,
+    entry.inputTokenLimit,
+    entry.top_provider?.context_length,
+  ];
+  for (const value of candidates) {
+    const n = Number(value);
+    if (Number.isFinite(n) && n >= 1_000) return Math.floor(n);
+  }
+  return null;
+}
+
+/**
+ * Upstream-reported context windows live beside the settings file, keyed by
+ * provider + base URL + model id so switching vendors never reuses stale data.
+ *
+ * @param {string} settingsPath
+ */
+export function modelContextCachePath(settingsPath = defaultAgentSettingsPath()) {
+  return path.join(path.dirname(settingsPath), "agent-model-context.json");
+}
+
+/**
+ * @param {string} provider
+ * @param {string} baseUrl
+ * @param {string} modelId
+ */
+function modelContextCacheKey(provider, baseUrl, modelId) {
+  return `${provider}|${String(baseUrl ?? "").replace(/\/+$/, "")}|${modelId}`;
+}
+
+/**
+ * @param {string} cachePath
+ * @returns {Promise<Record<string, number>>}
+ */
+async function readModelContextCache(cachePath) {
+  try {
+    const parsed = JSON.parse(await readFile(cachePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * @param {string} cachePath
+ * @param {{ provider: string, baseUrl: string }} scope
+ * @param {Record<string, number>} contextWindows
+ */
+export async function rememberModelContextWindows(
+  cachePath,
+  scope,
+  contextWindows,
+) {
+  const entries = Object.entries(contextWindows ?? {});
+  if (entries.length === 0) return;
+  const cache = await readModelContextCache(cachePath);
+  for (const [modelId, window] of entries) {
+    cache[modelContextCacheKey(scope.provider, scope.baseUrl, modelId)] = window;
+  }
+  await mkdir(path.dirname(cachePath), { recursive: true, mode: 0o700 });
+  const tmp = `${cachePath}.${randomBytes(4).toString("hex")}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(cache, null, 2)}\n`, "utf8");
+  await rename(tmp, cachePath);
+}
+
+/**
+ * @param {string} cachePath
+ * @param {{ provider: string, baseUrl: string, model: string }} scope
+ * @returns {Promise<number | null>}
+ */
+export async function lookupModelContextWindow(cachePath, scope) {
+  const cache = await readModelContextCache(cachePath);
+  const n = Number(
+    cache[modelContextCacheKey(scope.provider, scope.baseUrl, scope.model)],
+  );
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * Whether `pi-ai`'s built-in registry knows this model (and thus its window).
+ *
+ * @param {string} provider
+ * @param {string} modelId
+ */
+export function isRegistryModel(provider, modelId) {
+  if (provider === "openai-compatible") return false;
+  try {
+    return Boolean(
+      getModel(/** @type {any} */ (provider), /** @type {any} */ (modelId)),
+    );
+  } catch {
+    return false;
   }
 }
 
