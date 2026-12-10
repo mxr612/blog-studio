@@ -74,6 +74,8 @@ contextBridge.exposeInMainWorld("studio", {
   downloadUpdate: () => ipcRenderer.invoke("update:download"),
   cancelUpdateDownload: () => ipcRenderer.invoke("update:cancel"),
   revealUpdateDownload: () => ipcRenderer.invoke("update:reveal"),
+  writeRichClipboard: (payload) =>
+    ipcRenderer.invoke("clipboard:writeRich", payload),
 
   // Comments & Links
   listComments: (query) => ipcRenderer.invoke("comments:list", query),

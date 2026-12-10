@@ -951,6 +951,12 @@ export interface StudioApi {
   downloadUpdate: () => Promise<UpdateState>;
   cancelUpdateDownload: () => Promise<UpdateState>;
   revealUpdateDownload: () => Promise<UpdateState>;
+  writeRichClipboard?: (payload: {
+    html: string;
+    text: string;
+    expectedPlainText?: string;
+    pngBase64?: string | null;
+  }) => Promise<{ ok: boolean; skipped?: boolean }>;
 
   listComments: (query?: {
     page?: number;

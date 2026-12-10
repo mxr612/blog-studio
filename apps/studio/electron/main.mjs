@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
+  clipboard,
+  ClipboardItem,
   ipcMain,
   Menu,
   nativeImage,
@@ -65,6 +67,7 @@ import {
   findLocalImages,
   formatPostMarkdown,
   isLivePostStatus,
+  MAX_IMAGE_BYTES,
   normalizeCitationStyle,
   parseFrontmatter,
   postTitleSlug,
@@ -2225,6 +2228,47 @@ function registerIpcHandlers() {
   ipcMain.handle("update:reveal", async () =>
     getUpdateController().revealDownloaded(),
   );
+
+  ipcMain.handle("clipboard:writeRich", async (_event, payload) => {
+    if (
+      !payload ||
+      typeof payload.html !== "string" ||
+      typeof payload.text !== "string"
+    ) {
+      return { ok: false };
+    }
+    const normalizeLines = (s) => s.replace(/\r\n?/g, "\n");
+    try {
+      if (typeof payload.expectedPlainText === "string") {
+        const currentText = await clipboard.readText().catch(() => null);
+        if (
+          currentText !== null &&
+          normalizeLines(currentText) !==
+            normalizeLines(payload.expectedPlainText)
+        ) {
+          return { ok: false, skipped: true };
+        }
+      }
+      /** @type {Record<string, string | Blob>} */
+      const items = {
+        "text/plain": payload.text,
+        "text/html": payload.html,
+      };
+      if (
+        typeof payload.pngBase64 === "string" &&
+        payload.pngBase64.length > 0
+      ) {
+        const buf = Buffer.from(payload.pngBase64, "base64");
+        if (buf.length > 0 && buf.length <= MAX_IMAGE_BYTES) {
+          items["image/png"] = new Blob([buf], { type: "image/png" });
+        }
+      }
+      await clipboard.write([new ClipboardItem(items)]);
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
 
   // Posts + Local Workspace (local-first across unbound & multi-site accounts)
   const editHistory = createEditHistoryStore({

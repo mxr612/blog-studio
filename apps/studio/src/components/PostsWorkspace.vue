@@ -546,6 +546,7 @@
               :local-file-path="draft.localFilePath"
               :bibliography="editorBibPool"
               :citation-style="draft.citationStyle"
+              :references-heading="docReferencesHeading"
               :comment-anchors="agentCommentAnchors"
               :active-comment-id="
                 pendingSelectionAnchor

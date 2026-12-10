@@ -132,6 +132,7 @@ import {
   type CitationChipEditPayload,
   type CitationFeatureActions,
 } from "../editor/citation-feature";
+import { createClipboardFeature } from "../editor/clipboard-feature";
 import {
   buildSelectionAnchorFromView,
   createCommentAnchorFeature,
@@ -186,6 +187,7 @@ const props = defineProps<{
   localFilePath?: string | null;
   bibliography?: string;
   citationStyle?: CitationStyle;
+  referencesHeading?: string;
   commentAnchors?: CommentHighlightInput[];
   activeCommentId?: string | null;
   /** Read-only viewer (e.g. history preview): no editing, no inspectors. */
@@ -832,6 +834,19 @@ async function mountEditor() {
       setActionsCallback: (actions) => {
         commentAnchorActions = actions;
       },
+    }),
+  );
+
+  instance.addFeature(
+    createClipboardFeature({
+      getBibliography: () => props.bibliography ?? "",
+      getCitationStyle: () => normalizeCitationStyle(props.citationStyle),
+      getBaseUrl: () => props.baseUrl,
+      getReferencesHeading: () => props.referencesHeading,
+      resolveLocalImageUrl: resolveDomUrl,
+      writeRichClipboard: (payload) =>
+        window.studio?.writeRichClipboard?.(payload) ??
+        Promise.resolve({ ok: false }),
     }),
   );
 
