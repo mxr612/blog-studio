@@ -95,13 +95,18 @@ function buildIndexedDocText(doc: ProseNode): IndexedDocText {
 export function stripMarkdownForAnchorMatch(raw: string): string {
   const withoutLinks = String(raw ?? "")
     .replace(/\r\n?/g, "\n")
-    .replace(/\[([^\]\n]+)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)/g, "$1");
+    .replace(/\[([^\]\n]+)\]\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)/g, "$1");
   return withoutLinks
     .split("\n")
     .map((line) =>
       line
-        .replace(/^(?:\s*#{1,6}\s+|\s*>\s?|\s*[-*+]\s+|\s*\d+[.)]\s+)/, "")
-        .replace(/[*_`~]/g, ""),
+        .replace(
+          /^(?:\s*#{1,6}\s+|\s*>\s?|\s*[-*+]\s+(?:\[[ xX]\]\s+)?|\s*\d+[.)]\s+)/,
+          "",
+        )
+        .replace(/\\([\\`*_{}[\]()#+\-.!&<>~|])|[*_`~]/g, (_m, escaped) =>
+          escaped ?? "",
+        ),
     )
     .join(" ")
     .replace(/\s+/g, " ")

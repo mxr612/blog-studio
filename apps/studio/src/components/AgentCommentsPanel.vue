@@ -1264,6 +1264,14 @@ let unsubAgent: (() => void) | null = null;
 let loadSeq = 0;
 let rafId: number | null = null;
 let liveSeq = 0;
+let pendingEditedBody: { docKey: string; body: string } | null = null;
+
+function currentDocBodyFor(docKey: string): string {
+  if (pendingEditedBody && pendingEditedBody.docKey === docKey) {
+    return pendingEditedBody.body;
+  }
+  return props.docBody;
+}
 
 function streamKey(docKey: string, commentId: string) {
   return `${docKey}::${commentId}`;
@@ -1348,8 +1356,7 @@ const layoutItems = computed<AnchoredCommentLayoutItem[]>(() => {
     const desiredTop =
       t.scopeType === "document"
         ? 0
-        : t.anchorStatus === "attached" &&
-            typeof props.anchorOffsets[t.id] === "number"
+        : typeof props.anchorOffsets[t.id] === "number"
           ? Math.max(0, props.anchorOffsets[t.id]!)
           : 0;
     items.push({
@@ -1701,7 +1708,7 @@ async function syncOpenDetails() {
           localFilePath: props.docLocalFilePath ?? null,
           siteUrl: props.docSiteUrl ?? null,
           commentId: t.id,
-          currentMarkdown: props.docBody,
+          currentMarkdown: currentDocBodyFor(key),
         });
         if (key !== props.docKey || !detail || detail.status !== "open") return;
         detailsMap.value = { ...detailsMap.value, [t.id]: detail };
@@ -1721,7 +1728,7 @@ async function loadThreadDetail(commentId: string) {
       localFilePath: props.docLocalFilePath ?? null,
       siteUrl: props.docSiteUrl ?? null,
       commentId,
-      currentMarkdown: props.docBody,
+      currentMarkdown: currentDocBodyFor(key),
     });
     if (key !== props.docKey) return;
     if (detail && detail.status === "open") {
@@ -1751,7 +1758,7 @@ async function loadThreads() {
       docKey: key,
       localFilePath: props.docLocalFilePath ?? null,
       siteUrl: props.docSiteUrl ?? null,
-      currentMarkdown: props.docBody,
+      currentMarkdown: currentDocBodyFor(key),
     });
     if (seq !== loadSeq || key !== props.docKey) return;
     threads.value = list;
@@ -2123,7 +2130,7 @@ function handleAgentEvent(event: AgentStreamEvent) {
   if (event.docKey !== props.docKey) return;
 
   if (event.type === "comments_changed") {
-    void loadThreads();
+    void nextTick().then(() => loadThreads());
     return;
   }
 
@@ -2174,6 +2181,10 @@ function handleAgentEvent(event: AgentStreamEvent) {
   }
 
   if (event.type === "document_edited") {
+    pendingEditedBody = {
+      docKey: event.docKey,
+      body: event.nextBody,
+    };
     return;
   }
 
@@ -2353,6 +2364,29 @@ function handleAgentEvent(event: AgentStreamEvent) {
 
   if (event.type === "turn_end") {
     clearStreamState(key);
+    if (event.thread) {
+      const settledSummary: AgentCommentThreadSummary = {
+        id: event.thread.id,
+        docKey: event.thread.docKey,
+        scopeType: event.thread.scopeType,
+        status: event.thread.status,
+        title: event.thread.title,
+        anchor: event.thread.anchor,
+        anchorStatus: event.thread.anchorStatus,
+        editPermission: event.thread.editPermission,
+        pendingProposalCount: event.thread.pendingProposalCount,
+        isStreaming: false,
+        usageStats: event.thread.usageStats,
+        createdAt: event.thread.createdAt,
+        updatedAt: event.thread.updatedAt,
+      };
+      if (threads.value.some((t) => t.id === event.commentId)) {
+        threads.value = threads.value.map((t) =>
+          t.id === event.commentId ? settledSummary : t,
+        );
+        emit("threads-updated", threads.value);
+      }
+    }
     if (event.thread && event.thread.status === "open") {
       detailsMap.value = {
         ...detailsMap.value,
@@ -2400,6 +2434,7 @@ function migrateStreamRecord<T>(
 watch(
   () => props.docKey,
   (nextDocKey, prevDocKey) => {
+    pendingEditedBody = null;
     newCommentPrompt.value = "";
     composerError.value = "";
     replyPromptsMap.value = {};
@@ -2441,6 +2476,13 @@ watch(
     void loadThreads();
   },
   { immediate: true },
+);
+
+watch(
+  () => props.docBody,
+  () => {
+    pendingEditedBody = null;
+  },
 );
 
 watch(

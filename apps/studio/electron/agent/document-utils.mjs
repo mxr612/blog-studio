@@ -236,57 +236,177 @@ function normalizeWithIndexMap(text) {
 }
 
 /**
- * Strip lightweight Markdown emphasis/inline-code markers while retaining
- * source offsets so ProseMirror plain-text selections match formatted Markdown.
+ * Check whether `text[start]` opens an inline Markdown link `[label](url)`
+ * (excluding images `![alt](src)`).
  * @param {string} text
- * @returns {{ stripped: string, map: number[] }}
+ * @param {number} start
+ * @returns {{ labelStart: number, labelEnd: number, endIndex: number } | null}
+ */
+function matchMarkdownLinkAt(text, start) {
+  if (text[start] !== "[") return null;
+  if (start > 0 && text[start - 1] === "!") {
+    let backslashes = 0;
+    for (let k = start - 2; k >= 0 && text[k] === "\\"; k -= 1) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 0) return null;
+  }
+
+  let bracketDepth = 1;
+  let closeBracket = -1;
+  for (let j = start + 1; j < text.length; j += 1) {
+    const c = text[j] ?? "";
+    if (c === "\n") return null;
+    if (c === "\\") {
+      j += 1;
+      continue;
+    }
+    if (c === "[") bracketDepth += 1;
+    else if (c === "]") {
+      bracketDepth -= 1;
+      if (bracketDepth === 0) {
+        closeBracket = j;
+        break;
+      }
+    }
+  }
+  if (closeBracket <= start + 1 || text[closeBracket + 1] !== "(") {
+    return null;
+  }
+
+  let parenDepth = 1;
+  let quote = "";
+  for (let j = closeBracket + 2; j < text.length; j += 1) {
+    const c = text[j] ?? "";
+    if (c === "\n") return null;
+    if (c === "\\") {
+      j += 1;
+      continue;
+    }
+    if (quote) {
+      if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      continue;
+    }
+    if (c === "(") parenDepth += 1;
+    else if (c === ")") {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        return {
+          labelStart: start + 1,
+          labelEnd: closeBracket,
+          endIndex: j,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Strip lightweight Markdown emphasis/inline-code/link/escape markers while
+ * retaining source offsets so ProseMirror plain-text selections match Markdown.
+ * @param {string} text
+ * @returns {{
+ *   stripped: string,
+ *   map: number[],
+ *   linkSpans: Array<{ start: number, contentStart: number, contentEnd: number, end: number }>,
+ * }}
  */
 function stripFormattingWithIndexMap(text) {
   let stripped = "";
   /** @type {number[]} */
   const map = [];
+  /** @type {Array<{ start: number, contentStart: number, contentEnd: number, end: number }>} */
+  const linkSpans = [];
   let inSpace = false;
   let atLineStart = true;
 
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i] ?? "";
-    if (atLineStart && ch !== "\n") {
-      const linePrefix = /^(?:#{1,6}[ \t]+|>[ \t]?)/.exec(text.slice(i));
-      if (linePrefix?.[0]) {
-        i += linePrefix[0].length - 1;
+  /**
+   * @param {number} startIdx
+   * @param {number} endIdx
+   * @param {boolean} allowLinks
+   */
+  function emitRange(startIdx, endIdx, allowLinks) {
+    for (let i = startIdx; i < endIdx; i += 1) {
+      const ch = text[i] ?? "";
+      if (allowLinks && atLineStart && ch !== "\n") {
+        const linePrefix = /^(?:[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+))+/.exec(
+          text.slice(i, endIdx),
+        );
+        if (linePrefix?.[0]) {
+          i += linePrefix[0].length - 1;
+          atLineStart = false;
+          continue;
+        }
         atLineStart = false;
+      }
+
+      if (allowLinks && ch === "[") {
+        const link = matchMarkdownLinkAt(text, i);
+        if (link && link.endIndex < endIdx) {
+          const beforeLen = stripped.length;
+          emitRange(link.labelStart, link.labelEnd, false);
+          if (stripped.length > beforeLen) {
+            const firstPos = map[beforeLen] ?? link.labelStart;
+            const lastPos = map[stripped.length - 1] ?? link.labelEnd - 1;
+            linkSpans.push({
+              start: i,
+              contentStart: firstPos,
+              contentEnd: lastPos + 1,
+              end: link.endIndex + 1,
+            });
+          }
+          i = link.endIndex;
+          continue;
+        }
+      }
+
+      if (
+        ch === "\\" &&
+        i + 1 < endIdx &&
+        /[\\`*_{}[\]()#+\-.!&<>~|]/.test(text[i + 1] ?? "")
+      ) {
+        stripped += text[i + 1];
+        map.push(i + 1);
+        inSpace = false;
+        i += 1;
         continue;
       }
-      atLineStart = false;
-    }
 
-    if (ch === "*" || ch === "_" || ch === "`" || ch === "~") {
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (!inSpace && stripped.length > 0) {
-        stripped += " ";
+      if (ch === "*" || ch === "_" || ch === "`" || ch === "~") {
+        continue;
+      }
+      if (/\s/.test(ch)) {
+        if (!inSpace && stripped.length > 0) {
+          stripped += " ";
+          map.push(i);
+        }
+        inSpace = true;
+        if (allowLinks && ch === "\n") {
+          atLineStart = true;
+        }
+      } else {
+        stripped += ch;
         map.push(i);
+        inSpace = false;
       }
-      inSpace = true;
-      if (ch === "\n") {
-        atLineStart = true;
-      }
-    } else {
-      stripped += ch;
-      map.push(i);
-      inSpace = false;
     }
   }
 
-  return { stripped: stripped.trimEnd(), map };
+  emitRange(0, text.length, true);
+  return { stripped: stripped.trimEnd(), map, linkSpans };
 }
 
 /**
- * Resolve a SelectionAnchor against a Markdown body using 3-tier matching:
+ * Resolve a SelectionAnchor against a Markdown body using 4-tier matching:
  * 1) exact match scored by prefix/suffix context
  * 2) exact match nearest to `approxCharOffset`
  * 3) whitespace-normalized match
+ * 4) formatting/link/escape stripped match
  *
  * @param {string} markdown
  * @param {{
@@ -369,27 +489,34 @@ export function resolveAnchorInMarkdown(markdown, anchor) {
       const lastMapPos = map[bestNormStart + normExact.length - 1] ?? startOffset;
       return buildAttached(startOffset, Math.min(text.length, lastMapPos + 1));
     }
+  }
 
-    // Tier 4: inline formatting stripped match (e.g. **bold** or `code` selected in ProseMirror)
-    const strippedExact = stripFormattingWithIndexMap(exact).stripped;
-    if (strippedExact.length > 0) {
-      const { stripped, map: fmtMap } = stripFormattingWithIndexMap(text);
-      const fmtMatches = findAllOccurrences(stripped, strippedExact);
-      if (fmtMatches.length > 0) {
-        let bestFmtStart = fmtMatches[0] ?? 0;
-        let bestDist = Infinity;
-        for (const candidate of fmtMatches) {
-          const origPos = fmtMap[candidate] ?? 0;
-          const dist = Math.abs(origPos - approx);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestFmtStart = candidate;
-          }
+  // Tier 4: inline formatting, links & escape stripped match
+  const strippedExact = stripFormattingWithIndexMap(exact).stripped;
+  if (strippedExact.length >= 2) {
+    const { stripped, map: fmtMap, linkSpans } = stripFormattingWithIndexMap(text);
+    const fmtMatches = findAllOccurrences(stripped, strippedExact);
+    if (fmtMatches.length > 0) {
+      let bestFmtStart = fmtMatches[0] ?? 0;
+      let bestDist = Infinity;
+      for (const candidate of fmtMatches) {
+        const origPos = fmtMap[candidate] ?? 0;
+        const dist = Math.abs(origPos - approx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestFmtStart = candidate;
         }
-        const startOffset = fmtMap[bestFmtStart] ?? 0;
-        const lastMapPos = fmtMap[bestFmtStart + strippedExact.length - 1] ?? startOffset;
-        return buildAttached(startOffset, Math.min(text.length, lastMapPos + 1));
       }
+      let startOffset = fmtMap[bestFmtStart] ?? 0;
+      const lastMapPos = fmtMap[bestFmtStart + strippedExact.length - 1] ?? startOffset;
+      let endOffset = Math.min(text.length, lastMapPos + 1);
+      for (const span of linkSpans) {
+        if (startOffset <= span.contentStart && endOffset >= span.contentEnd) {
+          startOffset = Math.min(startOffset, span.start);
+          endOffset = Math.max(endOffset, span.end);
+        }
+      }
+      return buildAttached(startOffset, endOffset);
     }
   }
 

@@ -1176,4 +1176,83 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
     expect(uv.user_version).toBe(2);
     expect(cols.some((c) => c.name === "edit_permission")).toBe(true);
   });
+
+  it("matches and rebases ProseMirror selection anchors over Markdown links, titles, nested parens, escapes, lists, and short formatted spans", () => {
+    const md = [
+      "引言段落：包含 **孤独** 的讨论。",
+      "",
+      "- 列表项一：详见 [Blog Studio](https://github.com/mxr612/blog-studio \"开源仓库\") 与 [Wiki_(2)](https://example.com/a_(b))。",
+      "",
+      "于是我把原来耦合在个人博客里的发布工具抽离、重写、开源，做成了现在的 [Blog Studio](https://github.com/mxr612/blog-studio)（目前已经迭代到 v2.0.0）。",
+      "",
+      "关于 [**Blog Studio**](https://github.com/mxr612/blog-studio) 的 `inline` 与 Skill\\&Cli 说明。",
+    ].join("\n");
+
+    const linkedSentence = resolveAnchorInMarkdown(md, {
+      exact:
+        "于是我把原来耦合在个人博客里的发布工具抽离、重写、开源，做成了现在的 Blog Studio（目前已经迭代到 v2.0.0）。",
+      approxCharOffset: 100,
+    });
+    expect(linkedSentence.status).toBe("attached");
+    expect(linkedSentence.matchedText).toContain("[Blog Studio](https://github.com/mxr612/blog-studio)");
+
+    const listAndTitledLink = resolveAnchorInMarkdown(md, {
+      exact: "列表项一：详见 Blog Studio 与 Wiki_(2)。",
+      approxCharOffset: 25,
+    });
+    expect(listAndTitledLink.status).toBe("attached");
+    expect(listAndTitledLink.matchedText).toContain("[Wiki_(2)](https://example.com/a_(b))");
+
+    const formattedAndEscaped = resolveAnchorInMarkdown(md, {
+      exact: "关于 Blog Studio 的 inline 与 Skill&Cli 说明。",
+      approxCharOffset: 210,
+    });
+    expect(formattedAndEscaped.status).toBe("attached");
+    expect(formattedAndEscaped.matchedText).toContain("[**Blog Studio**](https://github.com/mxr612/blog-studio)");
+
+    const shortBold = resolveAnchorInMarkdown(md, {
+      exact: "孤独",
+      prefix: "包含 ",
+      suffix: " 的讨论。",
+      approxCharOffset: 7,
+    });
+    expect(shortBold.status).toBe("attached");
+    expect(shortBold.matchedText).toBe("孤独");
+
+    const endsAtLink = resolveAnchorInMarkdown(md, {
+      exact: "做成了现在的 Blog Studio",
+      approxCharOffset: 150,
+    });
+    expect(endsAtLink.status).toBe("attached");
+    expect(endsAtLink.matchedText).toBe("做成了现在的 [Blog Studio](https://github.com/mxr612/blog-studio)");
+
+    const oldSnippet = "做成了现在的 [Blog Studio](https://github.com/mxr612/blog-studio)（目前已经迭代到 v2.0.0）。";
+    const newSnippet = "做成了现在的 [Blog Studio](https://github.com/mxr612/blog-studio)（目前已经迭代到 v2.1.0）。";
+    const startOffset = md.indexOf(oldSnippet);
+    const nextMd = `${md.slice(0, startOffset)}${newSnippet}${md.slice(startOffset + oldSnippet.length)}`;
+    const rebased = rebaseAnchorForMarkdownEdit(
+      md,
+      nextMd,
+      {
+        startOffset,
+        endOffset: startOffset + oldSnippet.length,
+        replacement: newSnippet,
+      },
+      {
+        exact:
+          "于是我把原来耦合在个人博客里的发布工具抽离、重写、开源，做成了现在的 Blog Studio（目前已经迭代到 v2.0.0）。",
+        approxCharOffset: 100,
+      },
+    );
+    expect(rebased.status).toBe("attached");
+    expect(rebased.changed).toBe(true);
+    expect(rebased.anchor?.exact).toContain("v2.1.0");
+    expect(resolveAnchorInMarkdown(nextMd, rebased.anchor).status).toBe("attached");
+
+    expect(
+      stripMarkdownForAnchorMatch(
+        '- [x] 关于 [Blog Studio](https://github.com/mxr612/blog-studio "Title") 的 `inline` 与 Skill\\&Cli \\*说明\\*',
+      ),
+    ).toBe("关于 Blog Studio 的 inline 与 Skill&Cli *说明*");
+  });
 });
