@@ -225,27 +225,38 @@ export function resolveSiteChipVisualState(params: {
   status?: PostStatus | string;
   hasDraft?: boolean;
   syncState?: SyncState;
+  offline?: boolean;
+  syncing?: boolean;
   pendingSync?: boolean;
 }): SiteChipVisualState {
   if (params.localOnly) {
     return { tone: "draft", dashed: true };
   }
   if (params.bound === false) {
+    if (params.syncing) {
+      return { tone: "draft", dashed: true };
+    }
     return { tone: "pending", dashed: true };
   }
-  const isPending = Boolean(
-    params.pendingSync ||
-      params.syncState === "modified" ||
-      params.syncState === "local-only",
+  const hasUnsynced =
+    params.syncState === "modified" || params.syncState === "local-only";
+  const isConfirmedPending = Boolean(
+    params.pendingSync || (params.offline === true && hasUnsynced),
   );
-  if (isPending) {
+  if (isConfirmedPending) {
     return { tone: "pending", dashed: true };
   }
   if (params.status === "published") {
-    return { tone: "published", dashed: Boolean(params.hasDraft) };
+    return {
+      tone: "published",
+      dashed: Boolean(params.hasDraft || hasUnsynced),
+    };
   }
   if (params.status === "hidden") {
-    return { tone: "hidden", dashed: Boolean(params.hasDraft) };
+    return {
+      tone: "hidden",
+      dashed: Boolean(params.hasDraft || hasUnsynced),
+    };
   }
   return { tone: "draft", dashed: true };
 }
@@ -335,11 +346,13 @@ export function buildPostContextMenuSections(params: {
       publicPath?: string;
       hasDraft?: boolean;
       syncState?: SyncState;
+      offline?: boolean;
     }>;
   };
   resolveSiteName: (siteUrl: string) => string;
   isScheduled: (status: PostStatus | string, publishedAt?: string | null) => boolean;
   isActiveDirty?: boolean;
+  isSiteOffline?: (siteUrl: string) => boolean;
   busySiteUrls?: Record<string, string>;
 }): PostContextMenuSiteSection[] {
   const { item } = params;
@@ -357,6 +370,7 @@ export function buildPostContextMenuSections(params: {
               publicPath: item.publicPath ?? "",
               hasDraft: Boolean(item.hasDraft),
               syncState: item.syncState ?? ("synced" as SyncState),
+              offline: false,
             },
           ]
         : [];
@@ -366,15 +380,21 @@ export function buildPostContextMenuSections(params: {
 
   for (const b of bindings) {
     boundSet.add(b.siteUrl);
-    const hasDraft = Boolean(b.hasDraft);
     const syncState = b.syncState ?? "synced";
+    const offline = Boolean(b.offline || params.isSiteOffline?.(b.siteUrl));
+    const hasUnsynced = syncState === "modified" || syncState === "local-only";
+    const hasDraft = Boolean(
+      b.hasDraft ||
+        (isLivePostStatus(b.status) && (hasUnsynced || params.isActiveDirty)),
+    );
     const chipState = resolveSiteChipVisualState({
       bound: true,
       status: b.status,
       hasDraft,
       syncState,
+      offline,
       pendingSync: Boolean(
-        params.isActiveDirty || params.busySiteUrls?.[b.siteUrl],
+        offline && (hasUnsynced || params.isActiveDirty),
       ),
     });
     const live = isLivePostStatus(b.status);
@@ -413,6 +433,7 @@ export function buildPostContextMenuSections(params: {
 
   for (const url of item.targetSites ?? []) {
     if (boundSet.has(url)) continue;
+    const isBinding = params.busySiteUrls?.[url] === "binding";
     sections.push({
       siteUrl: url,
       siteName: params.resolveSiteName(url),
@@ -423,9 +444,11 @@ export function buildPostContextMenuSections(params: {
       publicPath: "",
       hasDraft: false,
       syncState: "modified",
-      chipState: resolveSiteChipVisualState({ bound: false }),
-      statusText:
-        params.busySiteUrls?.[url] === "binding" ? "同步中..." : "待同步",
+      chipState: resolveSiteChipVisualState({
+        bound: false,
+        syncing: isBinding,
+      }),
+      statusText: isBinding ? "同步中..." : "待同步",
       canView: false,
       canPublish: false,
       canUpdate: false,
