@@ -412,7 +412,32 @@ function toTextBlocks(content) {
  * @returns {number}
  */
 export function findCompactionSplitIndex(messages, keepTailCount = 8) {
-  if (!Array.isArray(messages) || messages.length < 2) return -1;
+  const safeIndices = listSafeCompactionSplitIndices(messages);
+  if (safeIndices.length === 0) return -1;
+  const target = Math.max(1, messages.length - Math.max(1, keepTailCount));
+  let bestIdx = safeIndices[0] ?? -1;
+  let bestDist = Infinity;
+  for (const idx of safeIndices) {
+    const dist = Math.abs(idx - target);
+    // On tie, prefer the larger index so tail stays compact
+    if (dist < bestDist || (dist === bestDist && idx > bestIdx)) {
+      bestDist = dist;
+      bestIdx = idx;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Indices where a session may be split for compaction without separating an
+ * assistant message from its `toolResult` messages or stranding a `custom`
+ * context message at the end of the compacted head.
+ *
+ * @param {any[]} messages
+ * @returns {number[]}
+ */
+export function listSafeCompactionSplitIndices(messages) {
+  if (!Array.isArray(messages) || messages.length < 2) return [];
   /** @type {Set<string>} */
   const openToolCallIds = new Set();
   /** @type {number[]} */
@@ -444,20 +469,7 @@ export function findCompactionSplitIndex(messages, keepTailCount = 8) {
       openToolCallIds.delete(String(msg.toolCallId));
     }
   }
-
-  if (safeIndices.length === 0) return -1;
-  const target = Math.max(1, messages.length - Math.max(1, keepTailCount));
-  let bestIdx = safeIndices[0] ?? -1;
-  let bestDist = Infinity;
-  for (const idx of safeIndices) {
-    const dist = Math.abs(idx - target);
-    // On tie, prefer the larger index so tail stays compact
-    if (dist < bestDist || (dist === bestDist && idx > bestIdx)) {
-      bestDist = dist;
-      bestIdx = idx;
-    }
-  }
-  return bestIdx;
+  return safeIndices;
 }
 
 /**

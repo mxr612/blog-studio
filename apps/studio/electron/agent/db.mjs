@@ -1011,7 +1011,14 @@ export function openAgentDatabase(dbPath) {
     });
   }
 
-  function appendCompaction(commentId, summaryText, compactedUntilId) {
+  /**
+   * @param {string} commentId
+   * @param {string} summaryText
+   * @param {string | null} compactedUntilId
+   * @param {{ keptTailCount?: number }} [meta] number of messages re-appended
+   *   verbatim right after this entry (their stored usage predates compaction)
+   */
+  function appendCompaction(commentId, summaryText, compactedUntilId, meta) {
     return runInTransaction(() => {
       const last = db
         .prepare(
@@ -1024,6 +1031,9 @@ export function openAgentDatabase(dbPath) {
       const payload = {
         summary: String(summaryText ?? ""),
         compactedUntilId: compactedUntilId ?? null,
+        ...(Number.isInteger(meta?.keptTailCount)
+          ? { keptTailCount: meta.keptTailCount }
+          : {}),
       };
       db.prepare(
         `INSERT INTO session_entries (id, comment_id, parent_id, seq, entry_type, payload_json, created_at)
@@ -1059,6 +1069,9 @@ export function openAgentDatabase(dbPath) {
           role: "custom",
           customType: "compaction-summary",
           summary: String(cmp.summary),
+          ...(Number.isInteger(cmp.keptTailCount)
+            ? { keptTailCount: cmp.keptTailCount }
+            : {}),
           timestamp: Date.now(),
         });
       }

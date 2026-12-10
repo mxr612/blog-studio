@@ -325,7 +325,11 @@ describe("writing-agent private settings & Pi model resolution", () => {
         return new Response(
           JSON.stringify({
             models: [
-              { name: "models/gemini-2.5-pro", supportedGenerationMethods: ["generateContent"] },
+              {
+                name: "models/gemini-2.5-pro",
+                supportedGenerationMethods: ["generateContent"],
+                inputTokenLimit: 1048576,
+              },
               { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
             ],
           }),
@@ -335,7 +339,13 @@ describe("writing-agent private settings & Pi model resolution", () => {
         return new Response("unauthorized", { status: 401 });
       }
       return new Response(
-        JSON.stringify({ data: [{ id: "z-model" }, { id: "a-model" }, { id: "a-model" }] }),
+        JSON.stringify({
+          data: [
+            { id: "z-model", context_length: 65536 },
+            { id: "a-model" },
+            { id: "a-model" },
+          ],
+        }),
       );
     }) as unknown as typeof fetch;
 
@@ -343,7 +353,11 @@ describe("writing-agent private settings & Pi model resolution", () => {
       { provider: "openai-compatible", baseUrl: "https://relay.example/v1/", apiKey: "sk-1" },
       { fetchFn: fakeFetch },
     );
-    expect(openai).toEqual({ ok: true, models: ["a-model", "z-model"] });
+    expect(openai).toEqual({
+      ok: true,
+      models: ["a-model", "z-model"],
+      contextWindows: { "z-model": 65536 },
+    });
     expect(seen[0]?.url).toBe("https://relay.example/v1/models");
     expect(seen[0]?.headers.Authorization).toBe("Bearer sk-1");
 
@@ -359,7 +373,11 @@ describe("writing-agent private settings & Pi model resolution", () => {
       { provider: "google", apiKey: "g-key" },
       { fetchFn: fakeFetch },
     );
-    expect(google).toEqual({ ok: true, models: ["gemini-2.5-pro"] });
+    expect(google).toEqual({
+      ok: true,
+      models: ["gemini-2.5-pro"],
+      contextWindows: { "gemini-2.5-pro": 1048576 },
+    });
 
     const failed = await listUpstreamModels(
       { provider: "openai", baseUrl: "https://bad.example/v1", apiKey: "sk-x" },

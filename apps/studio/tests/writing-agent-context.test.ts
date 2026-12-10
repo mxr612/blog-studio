@@ -848,7 +848,7 @@ describe("writing-agent Pi context pipeline & prompt caching invariants", () => 
     expect(afterEmptyFail?.messages).toHaveLength(2);
     expect(afterEmptyFail?.messages.some((m: any) => m.text?.includes("你把这个章节写一下看看"))).toBe(false);
 
-    // 2. Seed >= 36 entries with multi-tool calls right around `length - 8` so compaction triggers safely
+    // 2. Seed multi-tool turns whose results exceed the 200K window minus the reserve, so compaction triggers
     const longEntries: any[] = [];
     for (let k = 0; k < 12; k += 1) {
       longEntries.push({ role: "user", content: `追问 ${k}`, timestamp: 100 + k * 4 });
@@ -865,7 +865,7 @@ describe("writing-agent Pi context pipeline & prompt caching invariants", () => 
         role: "toolResult",
         toolCallId: `batch_${k}_1`,
         toolName: "read_article",
-        content: [{ type: "text", text: "res 1" }],
+        content: [{ type: "text", text: `res 1 ${"字".repeat(40_000)}` }],
         isError: false,
         timestamp: 102 + k * 4,
       });
@@ -873,7 +873,7 @@ describe("writing-agent Pi context pipeline & prompt caching invariants", () => 
         role: "toolResult",
         toolCallId: `batch_${k}_2`,
         toolName: "read_citations",
-        content: [{ type: "text", text: "res 2" }],
+        content: [{ type: "text", text: `res 2 ${"字".repeat(40_000)}` }],
         isError: false,
         timestamp: 103 + k * 4,
       });
