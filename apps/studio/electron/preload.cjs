@@ -70,6 +70,11 @@ contextBridge.exposeInMainWorld("studio", {
     ipcRenderer.invoke("posts:uploadImageBytes", payload),
   setActiveDraft: (draft) => ipcRenderer.invoke("bridge:setActiveDraft", draft),
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
+  getUpdateState: () => ipcRenderer.invoke("update:getState"),
+  checkForUpdates: () => ipcRenderer.invoke("update:check"),
+  downloadUpdate: () => ipcRenderer.invoke("update:download"),
+  cancelUpdateDownload: () => ipcRenderer.invoke("update:cancel"),
+  revealUpdateDownload: () => ipcRenderer.invoke("update:reveal"),
 
   // Comments & Links
   listComments: (query) => ipcRenderer.invoke("comments:list", query),
@@ -136,6 +141,7 @@ contextBridge.exposeInMainWorld("studio", {
   onBridgeRefresh: (cb) => subscribe("bridge:refresh", cb),
   onMenuCommand: (cb) => subscribe("menu:command", cb),
   onAgentEvent: (cb) => subscribe("agent:event", cb),
+  onUpdateState: (cb) => subscribe("update:state", cb),
   /** Run (and await) `cb` before the window closes, e.g. to flush saves. */
   onFlushBeforeClose: (cb) => {
     flushBeforeCloseHandlers.add(cb);

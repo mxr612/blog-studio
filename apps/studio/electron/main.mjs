@@ -17,6 +17,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  net,
   nativeTheme,
   protocol,
   shell,
@@ -139,6 +140,7 @@ import {
 import { createWritingAgentCoordinator } from "./agent/coordinator.mjs";
 import { defaultPiAgentDir } from "./agent/pi-config.mjs";
 import { defaultAgentSettingsPath } from "./agent/settings.mjs";
+import { createUpdateController } from "./update-check.mjs";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -1775,8 +1777,54 @@ async function startConfigWatcher() {
   }
 }
 
+const UPDATE_STARTUP_DELAY_MS = 8_000;
+const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** @type {ReturnType<typeof createUpdateController> | null} */
+let updateController = null;
+let updateTimer = null;
+
+function getUpdateController() {
+  if (!updateController) {
+    updateController = createUpdateController({
+      currentVersion: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      appImage: Boolean(process.env.APPIMAGE),
+      portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR),
+      // net.fetch honours the system proxy, which plain fetch does not.
+      fetch: (input, init) => net.fetch(input, init),
+      downloadsDir: () => app.getPath("downloads"),
+      openPath: (p) => shell.openPath(p),
+      showItemInFolder: (p) => shell.showItemInFolder(p),
+      broadcast: (state) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("update:state", state);
+        }
+      },
+    });
+  }
+  return updateController;
+}
+
+function scheduleUpdateChecks() {
+  // Dev builds share the packaged version number; skip auto-polling there
+  // unless explicitly requested. Manual checks always work.
+  if (!app.isPackaged && process.env.BLOG_STUDIO_UPDATE_CHECK !== "1") return;
+  if (process.env.BLOG_STUDIO_UPDATE_CHECK === "0") return;
+  setTimeout(() => {
+    void getUpdateController().check();
+  }, UPDATE_STARTUP_DELAY_MS);
+  updateTimer = setInterval(() => {
+    void getUpdateController().check();
+  }, UPDATE_INTERVAL_MS);
+}
+
 function registerAppMenu() {
   const sendCmd = (name) => mainWindow?.webContents.send("menu:command", name);
+  const checkUpdatesItem = {
+    label: "Check for Updates...",
+    click: () => sendCmd("check-updates"),
+  };
   const template = [
     ...(process.platform === "darwin"
       ? [
@@ -1784,6 +1832,7 @@ function registerAppMenu() {
             label: app.name,
             submenu: [
               { role: "about" },
+              checkUpdatesItem,
               { type: "separator" },
               {
                 label: "Settings...",
@@ -1841,6 +1890,9 @@ function registerAppMenu() {
       label: "View",
       submenu: [{ role: "reload" }, { role: "toggleDevTools" }],
     },
+    ...(process.platform !== "darwin"
+      ? [{ label: "Help", submenu: [checkUpdatesItem] }]
+      : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -2173,6 +2225,20 @@ function registerIpcHandlers() {
     await shell.openExternal(parsed.toString());
     return { ok: true };
   });
+
+  ipcMain.handle("update:getState", async () =>
+    getUpdateController().getState(),
+  );
+  ipcMain.handle("update:check", async () => getUpdateController().check());
+  ipcMain.handle("update:download", async () =>
+    getUpdateController().download(),
+  );
+  ipcMain.handle("update:cancel", async () =>
+    getUpdateController().cancelDownload(),
+  );
+  ipcMain.handle("update:reveal", async () =>
+    getUpdateController().revealDownloaded(),
+  );
 
   // Posts + Local Workspace (local-first across unbound & multi-site accounts)
   const editHistory = createEditHistoryStore({
@@ -7067,6 +7133,7 @@ app.whenReady().then(async () => {
 
   await createMainWindow();
   updateWindowTitle(initialSites);
+  scheduleUpdateChecks();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -7079,6 +7146,8 @@ let quitCleanedUp = false;
 function cleanupBeforeQuit() {
   if (quitCleanedUp) return;
   quitCleanedUp = true;
+  if (updateTimer) clearInterval(updateTimer);
+  updateController?.cancelDownload();
   if (configWatchTimer) {
     clearTimeout(configWatchTimer);
     configWatchTimer = null;
