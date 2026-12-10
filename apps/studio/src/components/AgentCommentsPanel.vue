@@ -121,23 +121,7 @@
           }"
         >
           <div
-            v-if="
-              thread.scopeType === 'selection' &&
-              thread.anchorStatus === 'detached' &&
-              thread.anchor
-            "
-            class="agent-detail-anchor"
-            title="原文选区已改动"
-          >
-            <div class="agent-detail-anchor-meta">
-              <span class="badge badge-modified">原文已变动</span>
-            </div>
-            <div class="agent-anchor-quote">
-              {{ truncateText(thread.anchor.exact, 140) }}
-            </div>
-          </div>
-          <div
-            v-else-if="thread.scopeType === 'document'"
+            v-if="thread.scopeType === 'document'"
             class="agent-detail-anchor"
           >
             <div class="agent-detail-anchor-meta">
@@ -1643,11 +1627,6 @@ function buildDocumentSnapshot(): AgentDocumentSnapshotInput {
     localFilePath: props.docLocalFilePath ?? null,
     siteUrl: props.docSiteUrl ?? null,
   };
-}
-
-function truncateText(text: string, maxLen: number) {
-  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
-  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
 }
 
 function formatDuration(ms: number) {
