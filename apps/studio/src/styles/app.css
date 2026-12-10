@@ -206,26 +206,6 @@ textarea {
   opacity: 0.85;
 }
 
-.rail-alias-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.rail-alias-form {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.rail-alias-input {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 8px;
-  font-size: 12px;
-}
-
 .rail-status-dot {
   width: 7px;
   height: 7px;

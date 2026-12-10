@@ -82,23 +82,30 @@
                   <span
                     class="rail-status-dot"
                     :class="siteDotClass(site)"
-                    aria-hidden="true"
+                    role="img"
+                    :title="siteStatusLabel(site)"
+                    :aria-label="siteStatusLabel(site)"
                   />
                   <div style="min-width: 0; flex: 1">
                     <div class="rail-site-name truncate" :title="site.url">
                       {{ siteDisplayName(site.url, site.alias) }}
                     </div>
-                    <div class="rail-site-sub truncate">
+                    <div
+                      v-if="siteSubtitle(site)"
+                      class="rail-site-sub truncate"
+                    >
                       {{ siteSubtitle(site) }}
                     </div>
                   </div>
                 </div>
-                <span
-                  class="badge"
-                  :class="siteStatusBadgeClass(site)"
+                <button
+                  class="btn btn-quiet btn-xs"
+                  type="button"
+                  :disabled="removingUrl === site.url"
+                  @click="logoutSite(site.url)"
                 >
-                  {{ siteStatusLabel(site) }}
-                </span>
+                  {{ removingUrl === site.url ? "移除中..." : "移除" }}
+                </button>
               </div>
 
               <div
@@ -111,37 +118,13 @@
                 {{ getSiteState(site).error }}
               </div>
 
-              <form
-                v-if="editingAliasUrl === site.url"
-                class="rail-alias-form"
-                @submit.prevent="saveAlias(site.url)"
+              <div
+                v-if="
+                  getSiteState(site).state === 'offline' ||
+                  getSiteState(site).state === 'needs-auth'
+                "
+                class="rail-site-actions"
               >
-                <input
-                  :ref="(el) => setAliasInputRef(site.url, el)"
-                  v-model="aliasDraft"
-                  class="field-input rail-alias-input"
-                  placeholder="输入别名（留空清除）"
-                  :disabled="savingAlias"
-                  @keydown.esc.stop.prevent="cancelAliasEdit"
-                />
-                <button
-                  class="btn btn-primary btn-xs"
-                  type="submit"
-                  :disabled="savingAlias"
-                >
-                  {{ savingAlias ? "保存中" : "保存" }}
-                </button>
-                <button
-                  class="btn btn-quiet btn-xs"
-                  type="button"
-                  :disabled="savingAlias"
-                  @click="cancelAliasEdit"
-                >
-                  取消
-                </button>
-              </form>
-
-              <div class="rail-site-actions">
                 <button
                   v-if="getSiteState(site).state === 'offline'"
                   class="btn btn-quiet btn-xs"
@@ -151,27 +134,12 @@
                   重试
                 </button>
                 <button
-                  class="btn btn-quiet btn-xs"
-                  type="button"
-                  @click="startAliasEdit(site)"
-                >
-                  {{ site.alias ? "别名" : "设置别名" }}
-                </button>
-                <button
-                  class="btn btn-xs"
-                  :class="site.authType === 'none' ? 'btn-primary' : 'btn-quiet'"
+                  v-if="getSiteState(site).state === 'needs-auth'"
+                  class="btn btn-primary btn-xs"
                   type="button"
                   @click="reAuthSite(site)"
                 >
-                  {{ site.authType === "none" ? "去登录" : "重新登录" }}
-                </button>
-                <button
-                  class="btn btn-quiet btn-xs"
-                  type="button"
-                  :disabled="removingUrl === site.url"
-                  @click="logoutSite(site.url)"
-                >
-                  {{ removingUrl === site.url ? "移除中..." : "移除" }}
+                  去登录
                 </button>
               </div>
             </div>
@@ -276,16 +244,13 @@
 <script setup lang="ts">
 import {
   computed,
-  nextTick,
   onBeforeUnmount,
   onMounted,
   reactive,
   ref,
   watch,
-  type ComponentPublicInstance,
 } from "vue";
 import {
-  normalizeSiteAlias,
   siteDisplayName,
   siteHostLabel,
 } from "@mxr612/blog-cli/site-utils";
@@ -326,32 +291,15 @@ const removingUrl = ref<string | null>(null);
 const installing = ref(false);
 const installStatus = ref<InstallStatusView | null>(null);
 
-const editingAliasUrl = ref<string | null>(null);
-const aliasDraft = ref("");
-const savingAlias = ref(false);
-const aliasInputRefs = new Map<string, HTMLInputElement>();
-
 const siteStatuses = reactive<Record<string, SiteConnectionStatus>>({});
 let closeTimer: ReturnType<typeof setTimeout> | null = null;
 let verifySeq = 0;
-
-function setAliasInputRef(
-  siteUrl: string,
-  el: Element | ComponentPublicInstance | null,
-) {
-  if (el instanceof HTMLInputElement) {
-    aliasInputRefs.set(siteUrl, el);
-  } else {
-    aliasInputRefs.delete(siteUrl);
-  }
-}
 
 const sitesAuthSignature = computed(() =>
   props.config.sites.map((s) => `${s.url}\0${s.authType}`).join("|"),
 );
 
 watch(sitesAuthSignature, () => {
-  editingAliasUrl.value = null;
   void verifyAllConnections();
 });
 
@@ -451,13 +399,6 @@ function siteDotClass(site: StudioSiteEntry): string {
   return "idle";
 }
 
-function siteStatusBadgeClass(site: StudioSiteEntry): string {
-  const state = getSiteState(site).state;
-  if (state === "connected") return "badge-published";
-  if (state === "needs-auth") return "badge-modified";
-  return "";
-}
-
 function siteStatusLabel(site: StudioSiteEntry): string {
   const state = getSiteState(site).state;
   if (state === "connected") return "已连接";
@@ -469,8 +410,6 @@ function siteStatusLabel(site: StudioSiteEntry): string {
 function siteSubtitle(site: StudioSiteEntry): string {
   const state = getSiteState(site);
   const parts: string[] = [];
-  if (site.alias) parts.push(siteHostLabel(site.url));
-  else parts.push(site.url.replace(/^https?:\/\//i, ""));
   if (site.username) parts.push(site.username);
   if (
     state.state === "connected" &&
@@ -513,49 +452,6 @@ function togglePinned() {
   emit("update:pinned", next);
   if (!next) {
     hovered.value = false;
-  }
-}
-
-async function startAliasEdit(site: StudioSiteEntry) {
-  aliasDraft.value = site.alias ?? "";
-  editingAliasUrl.value = site.url;
-  emit("update:pinned", true);
-  await nextTick();
-  const input = aliasInputRefs.get(site.url);
-  input?.focus();
-  input?.select();
-}
-
-function cancelAliasEdit() {
-  editingAliasUrl.value = null;
-  aliasDraft.value = "";
-}
-
-async function saveAlias(siteUrl: string) {
-  if (savingAlias.value) return;
-  let normalized: string | undefined;
-  try {
-    normalized = normalizeSiteAlias(aliasDraft.value);
-  } catch (err) {
-    emit("toast", err instanceof Error ? err.message : String(err), "error");
-    return;
-  }
-  savingAlias.value = true;
-  try {
-    const next = await window.studio.renameSite({
-      url: siteUrl,
-      alias: normalized ?? null,
-    });
-    editingAliasUrl.value = null;
-    emit("updated", next);
-    emit(
-      "toast",
-      normalized ? `已设置站点别名「${normalized}」` : "已清除站点别名",
-    );
-  } catch (err) {
-    emit("toast", err instanceof Error ? err.message : String(err), "error");
-  } finally {
-    savingAlias.value = false;
   }
 }
 
@@ -749,10 +645,6 @@ function onPointerDown(event: PointerEvent) {
 
 function onKeyDown(event: KeyboardEvent) {
   if (event.key !== "Escape") return;
-  if (editingAliasUrl.value) {
-    cancelAliasEdit();
-    return;
-  }
   if (isOpen.value) {
     closePopover();
   }
