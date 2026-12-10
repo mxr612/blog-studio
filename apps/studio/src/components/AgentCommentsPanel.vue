@@ -49,35 +49,70 @@
             {{ composerError }}
           </div>
           <div class="agent-composer-footer">
-            <div
-              class="segmented agent-perm-segmented"
-              role="group"
-              aria-label="授权级别"
-              title="授权级别"
-            >
+            <div class="agent-footer-controls">
               <button
                 type="button"
-                title="只生成正文修改建议卡片，不允许直接改正文或执行本地命令"
-                :class="{ active: composerEditPermission === 'propose' }"
-                @click="setComposerPermission('propose')"
+                class="agent-footer-control-btn"
+                :class="{
+                  'is-open':
+                    activeFooterPopover?.kind === 'permission' &&
+                    activeFooterPopover?.targetId === '__composer__',
+                  'is-accent': composerEditPermission === 'auto',
+                }"
+                :title="`授权级别：${permissionLabel(composerEditPermission)}`"
+                :aria-expanded="
+                  activeFooterPopover?.kind === 'permission' &&
+                  activeFooterPopover?.targetId === '__composer__'
+                "
+                @click.stop="toggleFooterPopover('permission', '__composer__', $event)"
               >
-                建议
+                <svg
+                  viewBox="0 0 24 24"
+                  width="13"
+                  height="13"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z" />
+                </svg>
+                <span>{{ permissionLabel(composerEditPermission) }}</span>
               </button>
               <button
                 type="button"
-                title="直接改写正文或执行本地命令前会请求确认"
-                :class="{ active: composerEditPermission === 'ask' }"
-                @click="setComposerPermission('ask')"
+                class="agent-footer-control-btn"
+                :class="{
+                  'is-open':
+                    activeFooterPopover?.kind === 'thinking' &&
+                    activeFooterPopover?.targetId === '__composer__',
+                  'is-accent': thinkingLevel !== 'off',
+                }"
+                :title="`深度思考等级：${thinkingFullLabel(thinkingLevel)}`"
+                :aria-expanded="
+                  activeFooterPopover?.kind === 'thinking' &&
+                  activeFooterPopover?.targetId === '__composer__'
+                "
+                @click.stop="toggleFooterPopover('thinking', '__composer__', $event)"
               >
-                询问
-              </button>
-              <button
-                type="button"
-                title="允许直接改写正文与执行本地命令，改正文前自动留存历史"
-                :class="{ active: composerEditPermission === 'auto' }"
-                @click="setComposerPermission('auto')"
-              >
-                自动
+                <svg
+                  viewBox="0 0 24 24"
+                  width="13"
+                  height="13"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M9 18h6" />
+                  <path d="M10 21h4" />
+                  <path d="M12 3a6 6 0 0 0-3.7 10.7c.7.6 1.2 1.4 1.3 2.3h4.8c.1-.9.6-1.7 1.3-2.3A6 6 0 0 0 12 3z" />
+                </svg>
+                <span>{{ thinkingShortLabel(thinkingLevel) }}</span>
               </button>
             </div>
             <div class="agent-reply-actions">
@@ -961,37 +996,70 @@
               已排队 {{ getQueuedSteers(thread.id).length }} 条插话
             </div>
             <div class="agent-composer-footer">
-              <div
-                class="segmented agent-perm-segmented"
-                role="group"
-                aria-label="当前会话授权级别"
-                title="授权级别"
-              >
+              <div class="agent-footer-controls">
                 <button
                   type="button"
-                  title="只生成正文修改建议卡片，不允许直接改正文或执行本地命令"
+                  class="agent-footer-control-btn"
                   :class="{
-                    active: getThreadPermission(thread.id) === 'propose',
+                    'is-open':
+                      activeFooterPopover?.kind === 'permission' &&
+                      activeFooterPopover?.targetId === thread.id,
+                    'is-accent': getThreadPermission(thread.id) === 'auto',
                   }"
-                  @click="updateThreadPermission(thread.id, 'propose')"
+                  :title="`授权级别：${permissionLabel(getThreadPermission(thread.id))}`"
+                  :aria-expanded="
+                    activeFooterPopover?.kind === 'permission' &&
+                    activeFooterPopover?.targetId === thread.id
+                  "
+                  @click.stop="toggleFooterPopover('permission', thread.id, $event)"
                 >
-                  建议
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z" />
+                  </svg>
+                  <span>{{ permissionLabel(getThreadPermission(thread.id)) }}</span>
                 </button>
                 <button
                   type="button"
-                  title="直接改写正文或执行本地命令前会请求确认"
-                  :class="{ active: getThreadPermission(thread.id) === 'ask' }"
-                  @click="updateThreadPermission(thread.id, 'ask')"
+                  class="agent-footer-control-btn"
+                  :class="{
+                    'is-open':
+                      activeFooterPopover?.kind === 'thinking' &&
+                      activeFooterPopover?.targetId === thread.id,
+                    'is-accent': thinkingLevel !== 'off',
+                  }"
+                  :title="`深度思考等级：${thinkingFullLabel(thinkingLevel)}`"
+                  :aria-expanded="
+                    activeFooterPopover?.kind === 'thinking' &&
+                    activeFooterPopover?.targetId === thread.id
+                  "
+                  @click.stop="toggleFooterPopover('thinking', thread.id, $event)"
                 >
-                  询问
-                </button>
-                <button
-                  type="button"
-                  title="允许直接改写正文与执行本地命令，改正文前自动留存历史"
-                  :class="{ active: getThreadPermission(thread.id) === 'auto' }"
-                  @click="updateThreadPermission(thread.id, 'auto')"
-                >
-                  自动
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M9 18h6" />
+                    <path d="M10 21h4" />
+                    <path d="M12 3a6 6 0 0 0-3.7 10.7c.7.6 1.2 1.4 1.3 2.3h4.8c.1-.9.6-1.7 1.3-2.3A6 6 0 0 0 12 3z" />
+                  </svg>
+                  <span>{{ thinkingShortLabel(thinkingLevel) }}</span>
                 </button>
               </div>
               <div class="agent-reply-actions">
@@ -1024,6 +1092,97 @@
         </div>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="activeFooterPopover"
+        ref="footerPopoverRef"
+        class="agent-footer-popover"
+        :class="{ 'is-up': activeFooterPopover.openUp }"
+        :style="{
+          left: `${activeFooterPopover.left}px`,
+          top: `${activeFooterPopover.top}px`,
+        }"
+        role="menu"
+        :aria-label="
+          activeFooterPopover.kind === 'permission'
+            ? '授权级别'
+            : '深度思考等级'
+        "
+      >
+        <div class="agent-footer-popover-head">
+          {{
+            activeFooterPopover.kind === "permission"
+              ? "授权级别"
+              : "深度思考等级"
+          }}
+        </div>
+        <template v-if="activeFooterPopover.kind === 'permission'">
+          <button
+            v-for="opt in PERMISSION_OPTIONS"
+            :key="opt.value"
+            type="button"
+            role="menuitemradio"
+            class="agent-footer-popover-item"
+            :class="{ active: currentPopoverPermission === opt.value }"
+            :aria-checked="currentPopoverPermission === opt.value"
+            @click="onSelectPopoverPermission(opt.value)"
+          >
+            <span class="agent-footer-popover-copy">
+              <span class="agent-footer-popover-title">{{ opt.label }}</span>
+              <span class="agent-footer-popover-desc">{{ opt.desc }}</span>
+            </span>
+            <svg
+              v-if="currentPopoverPermission === opt.value"
+              class="agent-footer-popover-check"
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M5 12l5 5L20 7" />
+            </svg>
+          </button>
+        </template>
+        <template v-else>
+          <button
+            v-for="opt in THINKING_OPTIONS"
+            :key="opt.value"
+            type="button"
+            role="menuitemradio"
+            class="agent-footer-popover-item"
+            :class="{ active: thinkingLevel === opt.value }"
+            :aria-checked="thinkingLevel === opt.value"
+            @click="selectThinkingLevel(opt.value)"
+          >
+            <span class="agent-footer-popover-copy">
+              <span class="agent-footer-popover-title">{{ opt.label }}</span>
+              <span class="agent-footer-popover-desc">{{ opt.desc }}</span>
+            </span>
+            <svg
+              v-if="thinkingLevel === opt.value"
+              class="agent-footer-popover-check"
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M5 12l5 5L20 7" />
+            </svg>
+          </button>
+        </template>
+      </div>
+    </Teleport>
   </aside>
 </template>
 
@@ -1044,6 +1203,7 @@ import type {
   AgentEditPermission,
   AgentEditProposal,
   AgentStreamEvent,
+  AgentThinkingLevel,
   AgentTurnBlock,
   SelectionAnchor,
 } from "../types/studio";
@@ -1161,6 +1321,78 @@ const composerError = ref("");
 const composerEditPermission = ref<AgentEditPermission>(
   props.defaultEditPermission,
 );
+const thinkingLevel = ref<AgentThinkingLevel>("off");
+
+const PERMISSION_OPTIONS: ReadonlyArray<{
+  value: AgentEditPermission;
+  label: string;
+  desc: string;
+}> = [
+  {
+    value: "propose",
+    label: "建议",
+    desc: "仅生成正文修改建议卡片，只读本地文件与 Skill",
+  },
+  {
+    value: "ask",
+    label: "询问",
+    desc: "改写正文或执行本地命令前弹出确认",
+  },
+  {
+    value: "auto",
+    label: "自动",
+    desc: "直接改写正文并执行本地命令（改前留存历史）",
+  },
+];
+
+const THINKING_OPTIONS: ReadonlyArray<{
+  value: AgentThinkingLevel;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}> = [
+  {
+    value: "off",
+    label: "关闭",
+    shortLabel: "关",
+    desc: "响应最快，不开启深度思考",
+  },
+  {
+    value: "minimal",
+    label: "极简",
+    shortLabel: "极简",
+    desc: "极少量推理步骤",
+  },
+  {
+    value: "low",
+    label: "低",
+    shortLabel: "低",
+    desc: "轻量思考，兼顾速度",
+  },
+  {
+    value: "medium",
+    label: "中",
+    shortLabel: "中",
+    desc: "平衡推理深度与耗时",
+  },
+  {
+    value: "high",
+    label: "高",
+    shortLabel: "高",
+    desc: "深度推理，适合复杂结构与长文",
+  },
+];
+
+interface FooterPopoverState {
+  kind: "permission" | "thinking";
+  targetId: "__composer__" | string;
+  left: number;
+  top: number;
+  openUp: boolean;
+}
+const activeFooterPopover = ref<FooterPopoverState | null>(null);
+const footerPopoverRef = ref<HTMLElement | null>(null);
+
 const creatingComment = ref(false);
 const creatingCommentStreamActive = ref(false);
 const pendingClientRequestId = ref<string | null>(null);
@@ -1751,6 +1983,121 @@ async function loadThreads() {
 function setComposerPermission(permission: AgentEditPermission) {
   composerEditPermission.value = permission;
   emit("update-default-permission", permission);
+}
+
+function permissionLabel(perm: AgentEditPermission): string {
+  return (
+    PERMISSION_OPTIONS.find((item) => item.value === perm)?.label ?? "建议"
+  );
+}
+
+function thinkingShortLabel(level: AgentThinkingLevel): string {
+  return (
+    THINKING_OPTIONS.find((item) => item.value === level)?.shortLabel ?? "关"
+  );
+}
+
+function thinkingFullLabel(level: AgentThinkingLevel): string {
+  return THINKING_OPTIONS.find((item) => item.value === level)?.label ?? "关闭";
+}
+
+const currentPopoverPermission = computed<AgentEditPermission>(() => {
+  const pop = activeFooterPopover.value;
+  if (!pop) return props.defaultEditPermission;
+  return pop.targetId === "__composer__"
+    ? composerEditPermission.value
+    : getThreadPermission(pop.targetId);
+});
+
+function toggleFooterPopover(
+  kind: "permission" | "thinking",
+  targetId: "__composer__" | string,
+  event: MouseEvent,
+) {
+  const cur = activeFooterPopover.value;
+  if (cur && cur.kind === kind && cur.targetId === targetId) {
+    activeFooterPopover.value = null;
+    return;
+  }
+  const btn = event.currentTarget as HTMLElement | null;
+  if (!btn) return;
+  const rect = btn.getBoundingClientRect();
+  const estHeight = kind === "thinking" ? 260 : 180;
+  const openUp =
+    rect.top > estHeight + 16 || window.innerHeight - rect.bottom < estHeight + 16;
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - 236));
+  const top = openUp ? rect.top - 6 : rect.bottom + 6;
+  activeFooterPopover.value = {
+    kind,
+    targetId,
+    left,
+    top,
+    openUp,
+  };
+}
+
+function onSelectPopoverPermission(perm: AgentEditPermission) {
+  const pop = activeFooterPopover.value;
+  activeFooterPopover.value = null;
+  if (!pop) return;
+  if (pop.targetId === "__composer__") {
+    setComposerPermission(perm);
+  } else {
+    void updateThreadPermission(pop.targetId, perm);
+  }
+}
+
+async function syncThinkingLevelFromSettings() {
+  if (typeof window.studio?.getAgentSettings !== "function") return;
+  try {
+    const view = await window.studio.getAgentSettings();
+    thinkingLevel.value = view.thinkingLevel ?? "off";
+  } catch {
+    // Ignore transient settings read failure
+  }
+}
+
+async function selectThinkingLevel(level: AgentThinkingLevel) {
+  const prev = thinkingLevel.value;
+  activeFooterPopover.value = null;
+  if (prev === level) return;
+  thinkingLevel.value = level;
+  if (typeof window.studio?.saveAgentSettings !== "function") return;
+  try {
+    const saved = await window.studio.saveAgentSettings({
+      thinkingLevel: level,
+    });
+    thinkingLevel.value = saved.thinkingLevel ?? level;
+  } catch {
+    thinkingLevel.value = prev;
+  }
+}
+
+function onGlobalPopoverPointerDown(event: PointerEvent) {
+  if (!activeFooterPopover.value) return;
+  const target = event.target;
+  if (target instanceof Node && footerPopoverRef.value?.contains(target)) {
+    return;
+  }
+  if (target instanceof Element && target.closest(".agent-footer-control-btn")) {
+    return;
+  }
+  activeFooterPopover.value = null;
+}
+
+function onGlobalPopoverKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && activeFooterPopover.value) {
+    activeFooterPopover.value = null;
+  }
+}
+
+function onGlobalPopoverScroll(event: Event) {
+  if (!activeFooterPopover.value) return;
+  const target = event.target;
+  if (target instanceof Node && footerPopoverRef.value?.contains(target)) {
+    return;
+  }
+  activeFooterPopover.value = null;
 }
 
 async function updateThreadPermission(
@@ -2473,6 +2820,13 @@ watch(
   },
 );
 
+watch(
+  () => props.settingsConfigured,
+  () => {
+    void syncThinkingLevelFromSettings();
+  },
+);
+
 watch(composerVisible, async (visible) => {
   if (visible) {
     composerEditPermission.value = props.defaultEditPermission;
@@ -2484,12 +2838,20 @@ watch(composerVisible, async (visible) => {
 });
 
 onMounted(() => {
+  void syncThinkingLevelFromSettings();
   if (typeof window.studio?.onAgentEvent === "function") {
     unsubAgent = window.studio.onAgentEvent(handleAgentEvent);
   }
+  window.addEventListener("pointerdown", onGlobalPopoverPointerDown);
+  window.addEventListener("keydown", onGlobalPopoverKeydown);
+  window.addEventListener("scroll", onGlobalPopoverScroll, true);
 });
 
 onBeforeUnmount(() => {
+  activeFooterPopover.value = null;
+  window.removeEventListener("pointerdown", onGlobalPopoverPointerDown);
+  window.removeEventListener("keydown", onGlobalPopoverKeydown);
+  window.removeEventListener("scroll", onGlobalPopoverScroll, true);
   unsubAgent?.();
   unsubAgent = null;
   slotResizeObserver?.disconnect();

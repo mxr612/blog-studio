@@ -216,47 +216,30 @@
             </div>
           </template>
 
-          <div class="agent-settings-grid">
-            <div class="field-group">
-              <span class="field-label">Prompt Cache 策略</span>
-              <div class="segmented segmented-full" role="group" aria-label="Prompt Cache 策略">
-                <button
-                  type="button"
-                  :class="{ active: cacheRetention === 'short' }"
-                  @click="cacheRetention = 'short'"
-                >
-                  标准 (5m)
-                </button>
-                <button
-                  type="button"
-                  :class="{ active: cacheRetention === 'long' }"
-                  @click="cacheRetention = 'long'"
-                >
-                  长效 (1h)
-                </button>
-                <button
-                  type="button"
-                  :class="{ active: cacheRetention === 'none' }"
-                  @click="cacheRetention = 'none'"
-                >
-                  关闭
-                </button>
-              </div>
-            </div>
-
-            <div class="field-group">
-              <label class="field-label" for="agent-thinking-select">深度思考等级</label>
-              <select
-                id="agent-thinking-select"
-                v-model="thinkingLevel"
-                class="field-input"
+          <div class="field-group">
+            <span class="field-label">Prompt Cache 策略</span>
+            <div class="segmented segmented-full" role="group" aria-label="Prompt Cache 策略">
+              <button
+                type="button"
+                :class="{ active: cacheRetention === 'short' }"
+                @click="cacheRetention = 'short'"
               >
-                <option value="off">关闭（响应最快）</option>
-                <option value="minimal">极简 (minimal)</option>
-                <option value="low">低 (low)</option>
-                <option value="medium">中 (medium)</option>
-                <option value="high">高 (high)</option>
-              </select>
+                标准 (5m)
+              </button>
+              <button
+                type="button"
+                :class="{ active: cacheRetention === 'long' }"
+                @click="cacheRetention = 'long'"
+              >
+                长效 (1h)
+              </button>
+              <button
+                type="button"
+                :class="{ active: cacheRetention === 'none' }"
+                @click="cacheRetention = 'none'"
+              >
+                关闭
+              </button>
             </div>
           </div>
 
@@ -301,7 +284,6 @@ import type {
   AgentSettingsInput,
   AgentSettingsSource,
   AgentSettingsView,
-  AgentThinkingLevel,
   LocalPiConfigView,
 } from "../types/studio";
 
@@ -327,7 +309,6 @@ const localPi = ref<LocalPiConfigView | null>(null);
 const piProvider = ref("");
 const piModel = ref("");
 const cacheRetention = ref<AgentCacheRetention>("short");
-const thinkingLevel = ref<AgentThinkingLevel>("off");
 const saving = ref(false);
 const testing = ref(false);
 const rescanning = ref(false);
@@ -392,7 +373,6 @@ async function loadCurrent() {
     piModel.value = view.piModel ?? "";
     ensurePiSelectionSynced(localPi.value);
     cacheRetention.value = view.cacheRetention;
-    thinkingLevel.value = view.thinkingLevel;
     hasSavedApiKey.value = view.hasApiKey;
     savedApiKeyMask.value = view.apiKeyMask;
   } catch (err) {
@@ -467,7 +447,6 @@ function buildPayload(): AgentSettingsInput {
     piProvider: piProvider.value.trim(),
     piModel: piModel.value.trim(),
     cacheRetention: cacheRetention.value,
-    thinkingLevel: thinkingLevel.value,
   };
   if (clearApiKey.value) {
     payload.clearApiKey = true;
