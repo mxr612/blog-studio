@@ -9,7 +9,7 @@ import {
   fauxToolCall,
 } from "@mariozechner/pi-ai";
 import { Schema } from "@milkdown/kit/prose/model";
-import { StepMap } from "@milkdown/kit/prose/transform";
+import { StepMap, Transform } from "@milkdown/kit/prose/transform";
 import { afterEach, describe, expect, it } from "vitest";
 import { createWritingAgentCoordinator } from "../electron/agent/coordinator.mjs";
 import { openAgentDatabase } from "../electron/agent/db.mjs";
@@ -26,10 +26,13 @@ import {
 import { createWritingTools } from "../electron/agent/tools.mjs";
 import {
   buildBlockAnchorFromDoc,
+  buildCollapsedAnchorFromDoc,
   buildCommentDecorations,
+  buildSelectionAnchorFromDoc,
   findCodeBlocksInRange,
   findEnclosingCodeBlock,
   mapProseMirrorRangeThroughStepMaps,
+  resolveCommentRangeInDoc,
   stripMarkdownForAnchorMatch,
 } from "../src/editor/comment-anchor-feature";
 import { applyMarkdownEditProposal as applyRendererProposal } from "../src/utils/edit-proposal";
@@ -418,7 +421,7 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
     expect(res4.status).toBe("attached");
     expect(res4.anchor?.exact).toBe(next4);
 
-    // 5. Pure deletion of entire anchored span -> detached while preserving original quote
+    // 5. Pure deletion of entire anchored span -> collapses to a point at the deletion site
     const next5 = "前导段。\n\n\n\n后续段。";
     const res5 = rebaseAnchorForMarkdownEdit(
       body1,
@@ -426,9 +429,41 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       { startOffset: 6, endOffset: 14, replacement: "" },
       anchor1,
     );
-    expect(res5.status).toBe("detached");
+    expect(res5.status).toBe("attached");
     expect(res5.changed).toBe(true);
-    expect(res5.anchor?.exact).toBe("旧表述非常冗长。");
+    expect(res5.anchor?.exact).toBe("");
+    expect(res5.anchor?.prefix).toBe("前导段。\n\n");
+    expect(res5.anchor?.suffix).toBe("\n\n后续段。");
+    const point5 = resolveAnchorInMarkdown(next5, res5.anchor);
+    expect(point5.status).toBe("attached");
+    expect(point5.startOffset).toBe(6);
+    expect(point5.endOffset).toBe(6);
+
+    // 5b. Typing at the collapsed point re-fills the comment range
+    const next5b = "前导段。\n\n重写的句子。\n\n后续段。";
+    const res5b = rebaseAnchorForMarkdownEdit(
+      next5,
+      next5b,
+      { startOffset: 6, endOffset: 6, replacement: "重写的句子。" },
+      res5.anchor,
+    );
+    expect(res5b.status).toBe("attached");
+    expect(res5b.anchor?.exact).toBe("重写的句子。");
+
+    // 5c. Pure insertions touching either boundary are absorbed
+    const res5c = rebaseAnchorForMarkdownEdit(
+      body1,
+      "前导段。\n\n旧表述非常冗长。补充一句。\n\n后续段。",
+      { startOffset: 14, endOffset: 14, replacement: "补充一句。" },
+      anchor1,
+    );
+    expect(res5c.anchor?.exact).toBe("旧表述非常冗长。补充一句。");
+
+    // 5d. A collapsed anchor survives when its surroundings shift, located by prefix/suffix
+    const shifted = `新增的开头段落。\n\n${next5}`;
+    const point5d = resolveAnchorInMarkdown(shifted, res5.anchor);
+    expect(point5d.status).toBe("attached");
+    expect(point5d.startOffset).toBe("新增的开头段落。\n\n".length + 6);
 
     // 6. Disjoint edit strictly before anchor shifts approxCharOffset and stays attached
     const body6 = "# 引言\n\n前段内容。\n\n后段锚定句。";
@@ -615,8 +650,9 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       from: 13,
       to: 23,
     });
+    // Insertions touching either boundary are absorbed ("open" tags)
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([10, 0, 3])])).toEqual({
-      from: 13,
+      from: 10,
       to: 23,
     });
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([15, 0, 3])])).toEqual({
@@ -625,7 +661,16 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
     });
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([20, 0, 3])])).toEqual({
       from: 10,
+      to: 23,
+    });
+    // Replacing text that merely touches a boundary is not absorbed
+    expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([20, 2, 5])])).toEqual({
+      from: 10,
       to: 20,
+    });
+    expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([8, 2, 4])])).toEqual({
+      from: 12,
+      to: 22,
     });
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([12, 4, 6])])).toEqual({
       from: 10,
@@ -635,7 +680,71 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       from: 10,
       to: 16,
     });
-    expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([10, 10, 0])])).toBeNull();
+    // Deleting everything collapses to a point; typing there re-fills it
+    expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([10, 10, 0])])).toEqual({
+      from: 10,
+      to: 10,
+    });
+    expect(
+      mapProseMirrorRangeThroughStepMaps(10, 20, [
+        new StepMap([5, 15, 0]),
+        new StepMap([5, 0, 4]),
+      ]),
+    ).toEqual({ from: 5, to: 9 });
+  });
+
+  it("keeps editor comments as open-boundary ranges that collapse to a point and re-fill", () => {
+    const schema = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        paragraph: { group: "block", content: "text*" },
+        text: { inline: true },
+      },
+    });
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, [schema.text("前文铺垫。目标句子。后文收尾。")]),
+      schema.node("paragraph", null, [schema.text("第二段。")]),
+    ]);
+    // "目标句子。" occupies [6, 11)
+    const anchor = buildSelectionAnchorFromDoc(doc, 6, 11)!;
+    expect(anchor.exact).toBe("目标句子。");
+
+    // Delete the whole selection -> collapsed point, not lost
+    const del = new Transform(doc).delete(6, 11);
+    const collapsed = mapProseMirrorRangeThroughStepMaps(6, 11, del.mapping.maps)!;
+    expect(collapsed).toEqual({ from: 6, to: 6 });
+    const pointAnchor = buildCollapsedAnchorFromDoc(del.doc, collapsed.from);
+    expect(pointAnchor.exact).toBe("");
+    expect(pointAnchor.prefix.endsWith("前文铺垫。")).toBe(true);
+    expect(pointAnchor.suffix.startsWith("后文收尾。")).toBe(true);
+
+    // Rendered as a point widget that margin layout can measure
+    const decos = buildCommentDecorations(
+      del.doc,
+      [{ id: "cmt_pt", range: collapsed }],
+      null,
+    );
+    expect(decos.map((d) => d.spec?.key)).toEqual(["studio-comment-point:cmt_pt:0"]);
+    expect(decos[0]?.from).toBe(6);
+
+    // Reopening the doc (after unrelated edits before it) finds the junction again
+    const shifted = new Transform(del.doc).insert(1, schema.text("新开头，"));
+    expect(resolveCommentRangeInDoc(shifted.doc, pointAnchor)).toEqual({
+      from: 6 + 4,
+      to: 6 + 4,
+    });
+
+    // Typing at the point re-fills the range; typing at the end extends it
+    const retype = new Transform(del.doc).insert(6, schema.text("新句子。"));
+    const refilled = mapProseMirrorRangeThroughStepMaps(6, 6, retype.mapping.maps)!;
+    expect(retype.doc.textBetween(refilled.from, refilled.to)).toBe("新句子。");
+    const extend = new Transform(retype.doc).insert(refilled.to, schema.text("补充"));
+    const extended = mapProseMirrorRangeThroughStepMaps(
+      refilled.from,
+      refilled.to,
+      extend.mapping.maps,
+    )!;
+    expect(extend.doc.textBetween(extended.from, extended.to)).toBe("新句子。补充");
   });
 
   it("enforces Pi beforeToolCall editPermission policies (propose / ask / auto) for edit_article and updates doc + anchors", async () => {

@@ -336,9 +336,11 @@ export function createWritingTools(ctx) {
 
         const lines = threads.map((t) => {
           const scopeLabel = t.scopeType === "document" ? "全文" : "选区";
-          const quote = t.anchor?.exact
+          const quote = t.anchor?.exact?.trim()
             ? ` “${t.anchor.exact.slice(0, 48).replace(/\s+/g, " ")}”`
-            : "";
+            : t.scopeType === "selection" && t.anchor
+              ? " （选区内容已删除，批注保留在原位置）"
+              : "";
           return `- [${t.id}] (${scopeLabel}, ${t.status}) ${t.title || "未命名评论"}${quote}`;
         });
         return {

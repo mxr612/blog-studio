@@ -107,7 +107,11 @@
           <span class="badge badge-published">已解决</span>
         </div>
         <div class="agent-anchor-quote">
-          {{ truncateText(selectedDetail.anchor.exact, 140) }}
+          {{
+            selectedDetail.anchor.exact.trim()
+              ? truncateText(selectedDetail.anchor.exact, 140)
+              : "（选区内容已删除，批注保留在原位置）"
+          }}
         </div>
       </div>
       <div v-else class="agent-detail-anchor">

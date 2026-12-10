@@ -3037,6 +3037,46 @@ textarea {
   border-bottom-color: var(--accent);
 }
 
+/* Collapsed comment: its text was deleted, the two boundaries now meet here */
+.studio-comment-point {
+  display: inline-block;
+  width: 0;
+  height: 1.1em;
+  margin: 0 1px;
+  vertical-align: text-bottom;
+  border-left: 2px solid color-mix(in srgb, #c88719, transparent 15%);
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+}
+
+.studio-comment-point::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: -4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #c88719, transparent 15%);
+}
+
+.studio-comment-point.is-active {
+  border-left-color: var(--accent);
+}
+
+.studio-comment-point.is-active::before {
+  background: var(--accent);
+}
+
+:root.dark .studio-comment-point {
+  border-left-color: color-mix(in srgb, #e2b56c, transparent 20%);
+}
+
+:root.dark .studio-comment-point::before {
+  background: color-mix(in srgb, #e2b56c, transparent 20%);
+}
+
 .studio-comment-block-anchor {
   display: block;
   height: 0;
