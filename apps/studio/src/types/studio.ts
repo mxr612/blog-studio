@@ -463,6 +463,7 @@ export interface AgentSettingsView {
   source: AgentSettingsSource;
   provider: AgentProviderId;
   model: string;
+  models: string[];
   baseUrl: string;
   piProvider: string;
   piModel: string;
@@ -482,6 +483,7 @@ export interface AgentSettingsInput {
   source?: AgentSettingsSource;
   provider?: AgentProviderId;
   model?: string;
+  models?: string[];
   apiKey?: string;
   clearApiKey?: boolean;
   baseUrl?: string;
@@ -585,8 +587,9 @@ export interface AgentCommentThreadSummary {
   anchorStatus: "attached" | "detached";
   editPermission: AgentEditPermission;
   thinkingLevel?: AgentThinkingLevel;
-  piProvider?: string;
-  piModel?: string;
+  modelSource?: AgentSettingsSource | "";
+  modelProvider?: string;
+  modelId?: string;
   pendingProposalCount: number;
   isStreaming: boolean;
   usageStats: AgentThreadUsageStats;
@@ -1091,6 +1094,9 @@ export interface StudioApi {
   testAgentSettings: (
     payload?: AgentSettingsInput,
   ) => Promise<{ ok: boolean; model?: string; provider?: string; error?: string }>;
+  listAgentRemoteModels: (
+    payload?: AgentSettingsInput,
+  ) => Promise<{ ok: boolean; models?: string[]; error?: string }>;
   listAgentComments: (payload: {
     docKey: string;
     localFilePath?: string | null;
@@ -1110,8 +1116,8 @@ export interface StudioApi {
     anchor?: SelectionAnchor | null;
     editPermission?: AgentEditPermission;
     thinkingLevel?: AgentThinkingLevel;
-    piProvider?: string;
-    piModel?: string;
+    modelProvider?: string;
+    modelId?: string;
     prompt: string;
     clientRequestId?: string;
     document: AgentDocumentSnapshotInput;
@@ -1147,8 +1153,8 @@ export interface StudioApi {
     commentId: string;
     editPermission?: AgentEditPermission;
     thinkingLevel?: AgentThinkingLevel;
-    piProvider?: string;
-    piModel?: string;
+    modelProvider?: string;
+    modelId?: string;
   }) => Promise<AgentCommentThreadSummary | null>;
   deleteAgentComment: (payload: {
     docKey: string;

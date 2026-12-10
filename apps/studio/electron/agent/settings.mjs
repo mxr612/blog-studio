@@ -129,7 +129,26 @@ export function normalizeCacheRetention(value) {
  */
 export function normalizeSettingsSource(value) {
   const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
-  return normalized === "pi" ? "pi" : "app";
+  // Local Pi is the default model vendor for fresh installs
+  return normalized === "app" ? "app" : "pi";
+}
+
+/**
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+export function normalizeModelList(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  /** @type {string[]} */
+  const out = [];
+  for (const item of value) {
+    const id = typeof item === "string" ? item.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
 }
 
 /**
@@ -162,6 +181,7 @@ export function normalizeEditPermission(value) {
  *   source: "app" | "pi",
  *   provider: "anthropic" | "openai" | "google" | "deepseek" | "openai-compatible",
  *   model: string,
+ *   models: string[],
  *   apiKey: string,
  *   baseUrl: string,
  *   piProvider: string,
@@ -180,10 +200,14 @@ export function normalizeAgentSettings(raw) {
   const provider = normalizeAgentProvider(obj.provider);
   const preset = PRESET_MAP.get(provider) ?? AGENT_PROVIDER_PRESETS[0];
   const rawModel = typeof obj.model === "string" ? obj.model.trim() : "";
+  const models = normalizeModelList(obj.models);
+  const model = rawModel || models[0] || preset.defaultModel;
+  if (!models.includes(model)) models.unshift(model);
   return {
     source,
     provider,
-    model: rawModel || preset.defaultModel,
+    model,
+    models,
     apiKey: typeof obj.apiKey === "string" ? obj.apiKey.trim() : "",
     baseUrl:
       typeof obj.baseUrl === "string" ? obj.baseUrl.trim().replace(/\/+$/, "") : "",
@@ -222,6 +246,19 @@ export async function writeAgentSettings(
     ...current,
     ...(patch && typeof patch === "object" ? patch : {}),
   };
+
+  // Choosing an App vendor implies leaving local Pi mode
+  if (patch?.provider !== undefined && patch?.source === undefined) {
+    nextRaw.source = "app";
+  }
+  // Switching vendor without an explicit model list drops the stale list
+  if (
+    patch?.provider !== undefined &&
+    patch?.models === undefined &&
+    normalizeAgentProvider(patch.provider) !== current.provider
+  ) {
+    nextRaw.models = [];
+  }
 
   if (patch?.clearApiKey === true) {
     nextRaw.apiKey = "";
@@ -394,6 +431,7 @@ export function toPublicAgentSettings(settings, options = {}) {
     source: norm.source,
     provider: norm.provider,
     model: norm.model,
+    models: [...norm.models],
     baseUrl: norm.baseUrl,
     piProvider: norm.piProvider,
     piModel: norm.piModel,
@@ -408,6 +446,84 @@ export function toPublicAgentSettings(settings, options = {}) {
     presets: listProviderPresets(),
     localPi: localPi ? toPublicPiConfigView(localPi) : null,
   };
+}
+
+/**
+ * Fetch the upstream model list for an App-managed vendor.
+ * Never throws; failures are returned as `{ ok: false, error }`.
+ *
+ * @param {Record<string, unknown>} settings
+ * @param {{ fetchFn?: typeof fetch, timeoutMs?: number }} [options]
+ * @returns {Promise<{ ok: true, models: string[] } | { ok: false, error: string }>}
+ */
+export async function listUpstreamModels(settings, options = {}) {
+  const norm = normalizeAgentSettings({ ...settings, source: "app" });
+  const fetchFn = options.fetchFn ?? globalThis.fetch;
+  const preset = PRESET_MAP.get(norm.provider) ?? AGENT_PROVIDER_PRESETS[0];
+  const base = (norm.baseUrl || preset.defaultBaseUrl || "").replace(/\/+$/, "");
+  if (!base) return { ok: false, error: "请先填写 Base URL。" };
+  if (!norm.apiKey) return { ok: false, error: "请先填写 API Key。" };
+
+  /** @type {string} */
+  let url;
+  /** @type {Record<string, string>} */
+  let headers = {};
+  if (norm.provider === "anthropic") {
+    url = `${base.replace(/\/v1$/, "")}/v1/models?limit=1000`;
+    headers = { "x-api-key": norm.apiKey, "anthropic-version": "2023-06-01" };
+  } else if (norm.provider === "google") {
+    url = `${base}/models?pageSize=1000&key=${encodeURIComponent(norm.apiKey)}`;
+  } else {
+    url = `${base}/models`;
+    headers = { Authorization: `Bearer ${norm.apiKey}` };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
+  try {
+    const res = await fetchFn(url, { headers, signal: controller.signal });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return {
+        ok: false,
+        error: `上游返回 ${res.status}${text ? `：${text.slice(0, 200)}` : ""}`,
+      };
+    }
+    const json = /** @type {any} */ (await res.json());
+    /** @type {unknown[]} */
+    let ids;
+    if (norm.provider === "google") {
+      ids = (Array.isArray(json?.models) ? json.models : [])
+        .filter(
+          (m) =>
+            !Array.isArray(m?.supportedGenerationMethods) ||
+            m.supportedGenerationMethods.includes("generateContent"),
+        )
+        .map((m) => String(m?.name ?? "").replace(/^models\//, ""));
+    } else {
+      const list = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.models)
+          ? json.models
+          : [];
+      ids = list.map((m) => (typeof m === "string" ? m : (m?.id ?? m?.name)));
+    }
+    const models = normalizeModelList(ids).sort((a, b) => a.localeCompare(b));
+    if (models.length === 0) {
+      return { ok: false, error: "上游未返回可用模型。" };
+    }
+    return { ok: true, models };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      return { ok: false, error: "获取模型列表超时。" };
+    }
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

@@ -19,6 +19,7 @@ import {
 import { createLocalHarnessTools } from "./local-tools.mjs";
 import {
   defaultAgentSettingsPath,
+  listUpstreamModels,
   readAgentSettings,
   resolveEffectiveAgentRuntime,
   resolvePiModel,
@@ -409,6 +410,7 @@ function estimateMessagesChars(messages) {
  *   onEvent?: (event: any) => void,
  *   streamFn?: import("@mariozechner/pi-agent-core").StreamFn,
  *   completeFn?: typeof completeSimple,
+ *   fetchFn?: typeof fetch,
  *   modelResolver?: (settings: any) => import("@mariozechner/pi-ai").Model<any>,
  *   now?: () => number,
  * }} [options]
@@ -438,8 +440,6 @@ export function createWritingAgentCoordinator(options = {}) {
   let lastKnownDefaultPermission = "propose";
   /** @type {"off" | "minimal" | "low" | "medium" | "high"} */
   let lastKnownDefaultThinkingLevel = "off";
-  let lastKnownDefaultPiProvider = "";
-  let lastKnownDefaultPiModel = "";
 
   function normalizeEditPermission(value) {
     return value === "ask" || value === "auto" || value === "propose"
@@ -468,12 +468,52 @@ export function createWritingAgentCoordinator(options = {}) {
     lastKnownDefaultThinkingLevel =
       normalizeThinkingLevelOrNull(settings?.thinkingLevel) ??
       lastKnownDefaultThinkingLevel;
-    if (typeof settings?.piProvider === "string") {
-      lastKnownDefaultPiProvider = settings.piProvider.trim();
+  }
+
+  /**
+   * Resolve the concrete vendor model the current settings point at, as
+   * `{ source, provider, model }`, so a new thread can freeze it.
+   */
+  function resolveDefaultThreadModel(settings) {
+    if (settings.source === "pi") {
+      const selection = resolveActivePiSelection(
+        readLocalPiConfig({ piAgentDir, env }),
+        { piProvider: settings.piProvider, piModel: settings.piModel },
+      );
+      return {
+        source: "pi",
+        provider:
+          normalizeOptionalString(selection.providerId) ||
+          normalizeOptionalString(settings.piProvider),
+        model:
+          normalizeOptionalString(selection.model?.id) ||
+          normalizeOptionalString(settings.piModel),
+      };
     }
-    if (typeof settings?.piModel === "string") {
-      lastKnownDefaultPiModel = settings.piModel.trim();
+    return {
+      source: "app",
+      provider: settings.provider,
+      model: normalizeOptionalString(settings.model),
+    };
+  }
+
+  /**
+   * Overlay a thread's frozen model onto settings in-memory (never persisted).
+   * Falls back to global settings when the thread belongs to another vendor.
+   */
+  function overlayThreadModel(settings, thread) {
+    const provider = normalizeOptionalString(thread?.modelProvider);
+    const model = normalizeOptionalString(thread?.modelId);
+    if (!provider || !model || thread?.modelSource !== settings.source) {
+      return settings;
     }
+    if (settings.source === "pi") {
+      return { ...settings, piProvider: provider, piModel: model };
+    }
+    if (provider === settings.provider) {
+      return { ...settings, model };
+    }
+    return settings;
   }
 
   function rebaseDocAnchorsAfterEdit(scope, docKey, commentId, appliedEdit) {
@@ -567,8 +607,9 @@ export function createWritingAgentCoordinator(options = {}) {
       thinkingLevel:
         normalizeThinkingLevelOrNull(thread.thinkingLevel) ??
         lastKnownDefaultThinkingLevel,
-      piProvider: normalizeOptionalString(thread.piProvider),
-      piModel: normalizeOptionalString(thread.piModel),
+      modelSource: thread.modelSource ?? "",
+      modelProvider: normalizeOptionalString(thread.modelProvider),
+      modelId: normalizeOptionalString(thread.modelId),
       pendingProposalCount,
       isStreaming: activeRuns.has(thread.id),
       usageStats: thread.usageStats,
@@ -591,6 +632,20 @@ export function createWritingAgentCoordinator(options = {}) {
     const view = toPublicAgentSettings(saved, { localPi, piAgentDir, env });
     emit({ type: "settings_changed", settings: view });
     return view;
+  }
+
+  async function listRemoteModels(overridePatch) {
+    const stored = await readAgentSettings(settingsPath);
+    const typedKey =
+      typeof overridePatch?.apiKey === "string" ? overridePatch.apiKey.trim() : "";
+    return listUpstreamModels(
+      {
+        ...stored,
+        ...(overridePatch ?? {}),
+        apiKey: typedKey || (overridePatch?.clearApiKey ? "" : stored.apiKey),
+      },
+      { fetchFn: options.fetchFn },
+    );
   }
 
   async function testSettings(overridePatch) {
@@ -779,19 +834,11 @@ export function createWritingAgentCoordinator(options = {}) {
       normalizeThinkingLevelOrNull(thread.thinkingLevel) ??
       normalizeThinkingLevelOrNull(settings.thinkingLevel) ??
       lastKnownDefaultThinkingLevel;
-    const threadPiProvider = normalizeOptionalString(thread.piProvider);
-    const threadPiModel = normalizeOptionalString(thread.piModel);
 
     // Overlay per-thread settings in-memory for this turn without mutating global defaults
     const turnSettings = {
-      ...settings,
+      ...overlayThreadModel(settings, thread),
       thinkingLevel: threadThinking,
-      ...(settings.source === "pi" && threadPiProvider && threadPiModel
-        ? {
-            piProvider: threadPiProvider,
-            piModel: threadPiModel,
-          }
-        : {}),
     };
 
     const runtime = resolveEffectiveAgentRuntime(turnSettings, {
@@ -1331,36 +1378,25 @@ export function createWritingAgentCoordinator(options = {}) {
       normalizeThinkingLevelOrNull(settings.thinkingLevel) ??
       lastKnownDefaultThinkingLevel;
 
-    const reqPiProvider = normalizeOptionalString(input?.piProvider);
-    const reqPiModel = normalizeOptionalString(input?.piModel);
-    let threadPiProvider = null;
-    let threadPiModel = null;
-    if (reqPiProvider && reqPiModel) {
-      threadPiProvider = reqPiProvider;
-      threadPiModel = reqPiModel;
-    } else if (settings.source === "pi") {
-      const localPi = readLocalPiConfig({ piAgentDir, env });
-      const selection = resolveActivePiSelection(localPi, {
-        piProvider: settings.piProvider || lastKnownDefaultPiProvider,
-        piModel: settings.piModel || lastKnownDefaultPiModel,
-      });
-      threadPiProvider =
-        normalizeOptionalString(selection.providerId) ||
-        normalizeOptionalString(settings.piProvider) ||
-        null;
-      threadPiModel =
-        normalizeOptionalString(selection.model?.id) ||
-        normalizeOptionalString(settings.piModel) ||
-        null;
-    }
+    const reqModelProvider = normalizeOptionalString(input?.modelProvider);
+    const reqModelId = normalizeOptionalString(input?.modelId);
+    const threadModel =
+      reqModelProvider && reqModelId
+        ? {
+            source: settings.source,
+            provider: reqModelProvider,
+            model: reqModelId,
+          }
+        : resolveDefaultThreadModel(settings);
 
     const thread = db.createThread(scope, docKey, {
       scopeType,
       anchor,
       editPermission: threadPerm,
       thinkingLevel: threadThinking,
-      piProvider: threadPiProvider,
-      piModel: threadPiModel,
+      modelSource: threadModel.source,
+      modelProvider: threadModel.provider || null,
+      modelId: threadModel.model || null,
       title: summarizeTitleFromPrompt(prompt, anchor),
       lastSeenDocRevision: Number(input?.document?.docRevision ?? 0),
       lastSeenBody: String(input?.document?.body ?? ""),
@@ -1543,12 +1579,8 @@ export function createWritingAgentCoordinator(options = {}) {
     if ((thread.usageStats?.turns ?? 0) === 0) return;
 
     const settings = await readAgentSettings(settingsPath);
-    const threadPiProvider = normalizeOptionalString(thread.piProvider);
-    const threadPiModel = normalizeOptionalString(thread.piModel);
     const runtime = resolveEffectiveAgentRuntime(
-      settings.source === "pi" && threadPiProvider && threadPiModel
-        ? { ...settings, piProvider: threadPiProvider, piModel: threadPiModel }
-        : settings,
+      overlayThreadModel(settings, thread),
       {
         piAgentDir,
         env,
@@ -1689,16 +1721,25 @@ export function createWritingAgentCoordinator(options = {}) {
       settingsPatch.thinkingLevel = thinking;
     }
 
-    if (rawPatch.piProvider !== undefined || rawPatch.piModel !== undefined) {
-      const provider = normalizeOptionalString(rawPatch.piProvider);
-      const model = normalizeOptionalString(rawPatch.piModel);
+    if (
+      rawPatch.modelProvider !== undefined ||
+      rawPatch.modelId !== undefined
+    ) {
+      const provider = normalizeOptionalString(rawPatch.modelProvider);
+      const model = normalizeOptionalString(rawPatch.modelId);
       if (!provider || !model) {
-        throw new Error("无效的本机 Pi 模型配置");
+        throw new Error("无效的模型配置");
       }
-      dbPatch.piProvider = provider;
-      dbPatch.piModel = model;
-      settingsPatch.piProvider = provider;
-      settingsPatch.piModel = model;
+      const current = await readAgentSettings(settingsPath);
+      dbPatch.modelSource = current.source;
+      dbPatch.modelProvider = provider;
+      dbPatch.modelId = model;
+      if (current.source === "pi") {
+        settingsPatch.piProvider = provider;
+        settingsPatch.piModel = model;
+      } else if (provider === current.provider) {
+        settingsPatch.model = model;
+      }
     }
 
     if (Object.keys(dbPatch).length === 0) {
@@ -1827,6 +1868,7 @@ export function createWritingAgentCoordinator(options = {}) {
     getSettings,
     saveSettings,
     testSettings,
+    listRemoteModels,
     listComments,
     getComment,
     createComment,

@@ -30,37 +30,34 @@
             {{ statusNotice.message }}
           </div>
 
+          <!-- 1. Vendor type (local Pi is the default option) -->
           <div class="field-group">
-            <span class="field-label">配置来源</span>
-            <div
-              class="segmented segmented-full"
-              style="grid-template-columns: repeat(2, minmax(0, 1fr))"
-              role="group"
-              aria-label="配置来源"
+            <label class="field-label" for="agent-vendor-select">模型供应商</label>
+            <select
+              id="agent-vendor-select"
+              :value="vendor"
+              class="field-input"
+              @change="onVendorChange(($event.target as HTMLSelectElement).value)"
             >
-              <button
-                type="button"
-                :class="{ active: source === 'app' }"
-                @click="switchSource('app')"
-              >
-                App 独立配置
-              </button>
-              <button
-                type="button"
-                :class="{ active: source === 'pi' }"
-                @click="switchSource('pi')"
-              >
-                直读本机 Pi{{
+              <option value="pi">
+                本机 Pi（默认）{{
                   localPi && localPi.providers.length > 0
-                    ? ` (${localPi.providers.length})`
+                    ? ` · ${localPi.providers.length} 个服务商`
                     : ""
                 }}
-              </button>
-            </div>
+              </option>
+              <option
+                v-for="preset in presets"
+                :key="preset.id"
+                :value="preset.id"
+              >
+                {{ preset.label }}
+              </option>
+            </select>
           </div>
 
-          <!-- Local Pi Mode -->
-          <template v-if="source === 'pi'">
+          <!-- Local Pi -->
+          <template v-if="vendor === 'pi'">
             <div class="agent-pi-status-box">
               <div class="field-row" style="justify-content: space-between; gap: 8px">
                 <span class="agent-pi-dir truncate" :title="localPi?.dirPath">
@@ -86,60 +83,33 @@
               class="agent-settings-note error"
             >
               未在本机 <code>~/.pi/agent</code> 中发现可用模型配置。请确认存在
-              <code>models.json</code> 或 <code>auth.json</code>，或切换为「App 独立配置」。
+              <code>models.json</code> 或 <code>auth.json</code>，或改选其他模型供应商。
             </div>
-
             <div v-else class="agent-field-hint">
               已扫描到 {{ localPi.providers.length }} 个服务商（{{
                 piAuthedProviderCount
               }}
-              个已鉴权）、共 {{ piModelCount }} 个模型。模型可直接在实际评论会话底部切换，新建会话默认沿用上次手动选择。
+              个已鉴权）、共 {{ piModelCount }} 个模型。模型可在评论会话底部切换，新建会话默认沿用上次手动选择。
             </div>
           </template>
 
-          <!-- App Standalone Mode -->
+          <!-- App-managed vendor -->
           <template v-else>
+            <!-- 2. Base URL -->
             <div class="field-group">
-              <label class="field-label" for="agent-provider-select">模型服务商</label>
-              <select
-                id="agent-provider-select"
-                v-model="provider"
-                class="field-input"
-                @change="onProviderChange"
-              >
-                <option
-                  v-for="preset in presets"
-                  :key="preset.id"
-                  :value="preset.id"
-                >
-                  {{ preset.label }}
-                </option>
-              </select>
-            </div>
-
-            <div class="field-group">
-              <label class="field-label" for="agent-model-input">模型 ID</label>
+              <label class="field-label" for="agent-baseurl-input">
+                Base URL{{ vendor === "openai-compatible" ? "（必填）" : "（可选，代理或自定义端点）" }}
+              </label>
               <input
-                id="agent-model-input"
-                v-model="model"
+                id="agent-baseurl-input"
+                v-model="baseUrl"
                 class="field-input"
-                :placeholder="activePreset?.defaultModel || '输入模型 ID'"
-                required
+                :placeholder="activePreset?.defaultBaseUrl || 'https://api.example.com/v1'"
+                :required="vendor === 'openai-compatible'"
               />
-              <div v-if="activePreset?.models.length" class="modal-presets">
-                <button
-                  v-for="m in activePreset.models"
-                  :key="m"
-                  type="button"
-                  class="pill-btn"
-                  :class="{ active: model.trim() === m }"
-                  @click="model = m"
-                >
-                  {{ m }}
-                </button>
-              </div>
             </div>
 
+            <!-- 3. API Key -->
             <div class="field-group">
               <div class="field-row" style="justify-content: space-between">
                 <label class="field-label" for="agent-apikey-input">API Key</label>
@@ -166,20 +136,59 @@
               </span>
             </div>
 
+            <!-- 4. Models (multiple) -->
             <div class="field-group">
-              <label class="field-label" for="agent-baseurl-input">
-                Base URL{{ provider === "openai-compatible" ? "（必填）" : "（可选，代理或自定义端点）" }}
-              </label>
+              <div class="field-row" style="justify-content: space-between">
+                <label class="field-label" for="agent-model-input">
+                  模型（{{ models.length }}）
+                </label>
+                <button
+                  type="button"
+                  class="btn btn-quiet btn-xs"
+                  :disabled="fetchingModels"
+                  @click="fetchUpstreamModels"
+                >
+                  {{ fetchingModels ? "获取中..." : "获取模型列表" }}
+                </button>
+              </div>
+              <div v-if="models.length > 0" class="agent-model-chips">
+                <span v-for="m in models" :key="m" class="agent-model-chip">
+                  <span class="truncate">{{ m }}</span>
+                  <button
+                    type="button"
+                    class="agent-model-chip-remove"
+                    :aria-label="`移除 ${m}`"
+                    @click="removeModel(m)"
+                  >
+                    ✕
+                  </button>
+                </span>
+              </div>
               <input
-                id="agent-baseurl-input"
-                v-model="baseUrl"
+                id="agent-model-input"
+                v-model="modelInput"
                 class="field-input"
-                :placeholder="activePreset?.defaultBaseUrl || 'https://api.example.com/v1'"
-                :required="provider === 'openai-compatible'"
+                placeholder="输入模型 ID 回车添加，或筛选下方候选"
+                @keydown.enter.prevent="addModel(modelInput)"
               />
+              <div v-if="candidateModels.length > 0" class="agent-model-candidates">
+                <button
+                  v-for="m in candidateModels"
+                  :key="m"
+                  type="button"
+                  class="pill-btn"
+                  @click="addModel(m)"
+                >
+                  + {{ m }}
+                </button>
+              </div>
+              <span class="agent-field-hint">
+                可添加多个模型，在评论会话底部切换使用。
+              </span>
             </div>
           </template>
 
+          <!-- 5. Prompt cache -->
           <div class="field-group">
             <span class="field-label">Prompt Cache 策略</span>
             <div class="segmented segmented-full" role="group" aria-label="Prompt Cache 策略">
@@ -246,10 +255,11 @@ import type {
   AgentProviderId,
   AgentProviderPreset,
   AgentSettingsInput,
-  AgentSettingsSource,
   AgentSettingsView,
   LocalPiConfigView,
 } from "../types/studio";
+
+type VendorId = "pi" | AgentProviderId;
 
 const props = defineProps<{
   open: boolean;
@@ -260,24 +270,37 @@ const emit = defineEmits<{
   saved: [settings: AgentSettingsView];
 }>();
 
-const source = ref<AgentSettingsSource>("app");
+const vendor = ref<VendorId>("pi");
 const presets = ref<AgentProviderPreset[]>([]);
-const provider = ref<AgentProviderId>("anthropic");
-const model = ref("claude-sonnet-4-5");
+const baseUrl = ref("");
+const models = ref<string[]>([]);
+const defaultModel = ref("");
+const modelInput = ref("");
+const fetchedModels = ref<string[]>([]);
 const apiKeyInput = ref("");
 const clearApiKey = ref(false);
 const hasSavedApiKey = ref(false);
 const savedApiKeyMask = ref("");
-const baseUrl = ref("");
 const localPi = ref<LocalPiConfigView | null>(null);
 const cacheRetention = ref<AgentCacheRetention>("short");
 const saving = ref(false);
 const testing = ref(false);
 const rescanning = ref(false);
+const fetchingModels = ref(false);
 const statusNotice = ref<{ kind: "ok" | "error"; message: string } | null>(null);
 
-const activePreset = computed(
-  () => presets.value.find((p) => p.id === provider.value) ?? presets.value[0],
+// Last saved App vendor config, restored when switching back to it
+const savedApp = ref<{
+  provider: AgentProviderId;
+  baseUrl: string;
+  models: string[];
+  model: string;
+} | null>(null);
+
+const activePreset = computed(() =>
+  vendor.value === "pi"
+    ? null
+    : (presets.value.find((p) => p.id === vendor.value) ?? null),
 );
 
 const piAuthedProviderCount = computed(
@@ -291,6 +314,21 @@ const piModelCount = computed(() =>
   ),
 );
 
+const candidateModels = computed(() => {
+  const selected = new Set(models.value);
+  const filter = modelInput.value.trim().toLowerCase();
+  const pool = [...fetchedModels.value, ...(activePreset.value?.models ?? [])];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of pool) {
+    if (selected.has(id) || seen.has(id)) continue;
+    if (filter && !id.toLowerCase().includes(filter)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+});
+
 const apiKeyPlaceholder = computed(() => {
   if (clearApiKey.value) return "将清除已保存的 API Key，可输入新 Key";
   if (hasSavedApiKey.value) {
@@ -299,26 +337,57 @@ const apiKeyPlaceholder = computed(() => {
   return "输入 API Key";
 });
 
+function applyAppConfig(provider: AgentProviderId) {
+  const saved = savedApp.value;
+  if (saved && saved.provider === provider) {
+    baseUrl.value = saved.baseUrl;
+    models.value = [...saved.models];
+    defaultModel.value = saved.model;
+  } else {
+    const preset = presets.value.find((p) => p.id === provider);
+    baseUrl.value = "";
+    models.value = preset?.defaultModel ? [preset.defaultModel] : [];
+    defaultModel.value = preset?.defaultModel ?? "";
+  }
+  fetchedModels.value = [];
+  modelInput.value = "";
+}
+
 async function loadCurrent() {
   statusNotice.value = null;
   apiKeyInput.value = "";
   clearApiKey.value = false;
+  modelInput.value = "";
+  fetchedModels.value = [];
   try {
     const view = await window.studio.getAgentSettings();
-    source.value = view.source ?? "app";
     presets.value = view.presets ?? [];
-    provider.value = view.provider;
-    model.value = view.model;
-    baseUrl.value = view.baseUrl ?? "";
     localPi.value = view.localPi ?? null;
     cacheRetention.value = view.cacheRetention;
     hasSavedApiKey.value = view.hasApiKey;
     savedApiKeyMask.value = view.apiKeyMask;
+    savedApp.value = {
+      provider: view.provider,
+      baseUrl: view.baseUrl ?? "",
+      models: view.models?.length ? [...view.models] : [view.model],
+      model: view.model,
+    };
+    vendor.value = view.source === "pi" ? "pi" : view.provider;
+    applyAppConfig(view.provider);
   } catch (err) {
     statusNotice.value = {
       kind: "error",
       message: err instanceof Error ? err.message : String(err),
     };
+  }
+}
+
+function onVendorChange(next: string) {
+  const prev = vendor.value;
+  vendor.value = next as VendorId;
+  statusNotice.value = null;
+  if (next !== "pi" && next !== prev) {
+    applyAppConfig(next as AgentProviderId);
   }
 }
 
@@ -346,18 +415,17 @@ async function rescanPi() {
   }
 }
 
-function switchSource(next: AgentSettingsSource) {
-  source.value = next;
-  statusNotice.value = null;
+function addModel(raw: string) {
+  const id = raw.trim();
+  if (!id) return;
+  if (!models.value.includes(id)) {
+    models.value = [...models.value, id];
+  }
+  modelInput.value = "";
 }
 
-function onProviderChange() {
-  const preset = activePreset.value;
-  if (preset) {
-    model.value = preset.defaultModel;
-    baseUrl.value = "";
-  }
-  statusNotice.value = null;
+function removeModel(id: string) {
+  models.value = models.value.filter((m) => m !== id);
 }
 
 function markClearKey() {
@@ -366,11 +434,16 @@ function markClearKey() {
 }
 
 function buildPayload(): AgentSettingsInput {
+  if (vendor.value === "pi") {
+    return { source: "pi", cacheRetention: cacheRetention.value };
+  }
+  const list = [...models.value];
   const payload: AgentSettingsInput = {
-    source: source.value,
-    provider: provider.value,
-    model: model.value.trim(),
+    source: "app",
+    provider: vendor.value,
     baseUrl: baseUrl.value.trim(),
+    models: list,
+    model: list.includes(defaultModel.value) ? defaultModel.value : list[0],
     cacheRetention: cacheRetention.value,
   };
   if (clearApiKey.value) {
@@ -381,23 +454,55 @@ function buildPayload(): AgentSettingsInput {
   return payload;
 }
 
+function validateAppModels(): boolean {
+  if (vendor.value !== "pi" && models.value.length === 0) {
+    statusNotice.value = { kind: "error", message: "请至少添加一个模型。" };
+    return false;
+  }
+  return true;
+}
+
+async function fetchUpstreamModels() {
+  if (fetchingModels.value || vendor.value === "pi") return;
+  if (typeof window.studio?.listAgentRemoteModels !== "function") return;
+  fetchingModels.value = true;
+  statusNotice.value = null;
+  try {
+    const payload = buildPayload();
+    delete payload.models;
+    delete payload.model;
+    const res = await window.studio.listAgentRemoteModels(payload);
+    if (res.ok && res.models) {
+      fetchedModels.value = res.models;
+      statusNotice.value = {
+        kind: "ok",
+        message: `已获取 ${res.models.length} 个上游模型，点击下方候选添加。`,
+      };
+    } else {
+      statusNotice.value = { kind: "error", message: res.error || "获取失败" };
+    }
+  } catch (err) {
+    statusNotice.value = {
+      kind: "error",
+      message: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    fetchingModels.value = false;
+  }
+}
+
 async function testConnection() {
-  if (testing.value) return;
+  if (testing.value || !validateAppModels()) return;
   testing.value = true;
   statusNotice.value = null;
   try {
     const res = await window.studio.testAgentSettings(buildPayload());
-    if (res.ok) {
-      statusNotice.value = {
-        kind: "ok",
-        message: `连接成功（${res.provider ?? ""} · ${res.model ?? ""}）`,
-      };
-    } else {
-      statusNotice.value = {
-        kind: "error",
-        message: res.error || "连接失败",
-      };
-    }
+    statusNotice.value = res.ok
+      ? {
+          kind: "ok",
+          message: `连接成功（${res.provider ?? ""} · ${res.model ?? ""}）`,
+        }
+      : { kind: "error", message: res.error || "连接失败" };
   } catch (err) {
     statusNotice.value = {
       kind: "error",
@@ -409,7 +514,7 @@ async function testConnection() {
 }
 
 async function save() {
-  if (saving.value) return;
+  if (saving.value || !validateAppModels()) return;
   saving.value = true;
   statusNotice.value = null;
   try {
@@ -433,7 +538,7 @@ async function save() {
 
 function onKeyDown(event: KeyboardEvent) {
   if (event.key === "Escape" && props.open) {
-    emit('close');
+    emit("close");
   }
 }
 
