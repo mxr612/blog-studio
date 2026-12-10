@@ -52,101 +52,35 @@
             <div class="agent-footer-controls">
               <button
                 type="button"
-                class="agent-footer-control-btn"
-                :class="{
-                  'is-open':
-                    activeFooterPopover?.kind === 'permission' &&
-                    activeFooterPopover?.targetId === '__composer__',
-                  'is-accent': composerEditPermission === 'auto',
-                }"
-                :title="`授权级别：${permissionLabel(composerEditPermission)}`"
-                :aria-expanded="
-                  activeFooterPopover?.kind === 'permission' &&
-                  activeFooterPopover?.targetId === '__composer__'
-                "
-                @click.stop="toggleFooterPopover('permission', '__composer__', $event)"
+                class="agent-footer-control-btn agent-footer-settings-btn"
+                :class="{ 'is-open': isFooterOpen('__composer__') }"
+                :title="footerSettingsTitle('__composer__')"
+                :aria-expanded="isFooterOpen('__composer__')"
+                aria-haspopup="menu"
+                @click.stop="toggleFooterPopover('__composer__', $event)"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z" />
-                </svg>
-                <span>{{ permissionLabel(composerEditPermission) }}</span>
-              </button>
-              <button
-                type="button"
-                class="agent-footer-control-btn"
-                :class="{
-                  'is-open':
-                    activeFooterPopover?.kind === 'thinking' &&
-                    activeFooterPopover?.targetId === '__composer__',
-                  'is-accent': composerThinkingLevel !== 'off',
-                }"
-                :title="`深度思考等级：${thinkingFullLabel(composerThinkingLevel)}`"
-                :aria-expanded="
-                  activeFooterPopover?.kind === 'thinking' &&
-                  activeFooterPopover?.targetId === '__composer__'
-                "
-                @click.stop="toggleFooterPopover('thinking', '__composer__', $event)"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M9 18h6" />
-                  <path d="M10 21h4" />
-                  <path d="M12 3a6 6 0 0 0-3.7 10.7c.7.6 1.2 1.4 1.3 2.3h4.8c.1-.9.6-1.7 1.3-2.3A6 6 0 0 0 12 3z" />
-                </svg>
-                <span>{{ thinkingShortLabel(composerThinkingLevel) }}</span>
-              </button>
-              <button
-                v-if="flatModels.length > 0"
-                type="button"
-                class="agent-footer-control-btn"
-                :class="{
-                  'is-open':
-                    activeFooterPopover?.kind === 'model' &&
-                    activeFooterPopover?.targetId === '__composer__',
-                }"
-                :title="modelTitle(composerModelSelection)"
-                :aria-expanded="
-                  activeFooterPopover?.kind === 'model' &&
-                  activeFooterPopover?.targetId === '__composer__'
-                "
-                @click.stop="toggleFooterPopover('model', '__composer__', $event)"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="7" y="7" width="10" height="10" rx="2" />
-                  <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" />
-                </svg>
+                <PermissionIcon
+                  class="agent-perm-icon"
+                  :class="`is-${footerPermission('__composer__')}`"
+                  :permission="footerPermission('__composer__')"
+                />
                 <span class="agent-footer-control-model-label">{{
-                  modelShortLabel(composerModelSelection)
+                  footerSummary('__composer__')
                 }}</span>
+                <svg
+                  class="agent-footer-chevron"
+                  viewBox="0 0 24 24"
+                  width="11"
+                  height="11"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
               </button>
             </div>
             <div class="agent-reply-actions">
@@ -1033,101 +967,35 @@
               <div class="agent-footer-controls">
                 <button
                   type="button"
-                  class="agent-footer-control-btn"
-                  :class="{
-                    'is-open':
-                      activeFooterPopover?.kind === 'permission' &&
-                      activeFooterPopover?.targetId === thread.id,
-                    'is-accent': getThreadPermission(thread.id) === 'auto',
-                  }"
-                  :title="`授权级别：${permissionLabel(getThreadPermission(thread.id))}`"
-                  :aria-expanded="
-                    activeFooterPopover?.kind === 'permission' &&
-                    activeFooterPopover?.targetId === thread.id
-                  "
-                  @click.stop="toggleFooterPopover('permission', thread.id, $event)"
+                  class="agent-footer-control-btn agent-footer-settings-btn"
+                  :class="{ 'is-open': isFooterOpen(thread.id) }"
+                  :title="footerSettingsTitle(thread.id)"
+                  :aria-expanded="isFooterOpen(thread.id)"
+                  aria-haspopup="menu"
+                  @click.stop="toggleFooterPopover(thread.id, $event)"
                 >
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="13"
-                    height="13"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z" />
-                  </svg>
-                  <span>{{ permissionLabel(getThreadPermission(thread.id)) }}</span>
-                </button>
-                <button
-                  type="button"
-                  class="agent-footer-control-btn"
-                  :class="{
-                    'is-open':
-                      activeFooterPopover?.kind === 'thinking' &&
-                      activeFooterPopover?.targetId === thread.id,
-                    'is-accent': getThreadThinkingLevel(thread.id) !== 'off',
-                  }"
-                  :title="`深度思考等级：${thinkingFullLabel(getThreadThinkingLevel(thread.id))}`"
-                  :aria-expanded="
-                    activeFooterPopover?.kind === 'thinking' &&
-                    activeFooterPopover?.targetId === thread.id
-                  "
-                  @click.stop="toggleFooterPopover('thinking', thread.id, $event)"
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="13"
-                    height="13"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M9 18h6" />
-                    <path d="M10 21h4" />
-                    <path d="M12 3a6 6 0 0 0-3.7 10.7c.7.6 1.2 1.4 1.3 2.3h4.8c.1-.9.6-1.7 1.3-2.3A6 6 0 0 0 12 3z" />
-                  </svg>
-                  <span>{{ thinkingShortLabel(getThreadThinkingLevel(thread.id)) }}</span>
-                </button>
-                <button
-                  v-if="flatModels.length > 0"
-                  type="button"
-                  class="agent-footer-control-btn"
-                  :class="{
-                    'is-open':
-                      activeFooterPopover?.kind === 'model' &&
-                      activeFooterPopover?.targetId === thread.id,
-                  }"
-                  :title="modelTitle(getThreadModelSelection(thread.id))"
-                  :aria-expanded="
-                    activeFooterPopover?.kind === 'model' &&
-                    activeFooterPopover?.targetId === thread.id
-                  "
-                  @click.stop="toggleFooterPopover('model', thread.id, $event)"
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="13"
-                    height="13"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect x="7" y="7" width="10" height="10" rx="2" />
-                    <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" />
-                  </svg>
+                  <PermissionIcon
+                    class="agent-perm-icon"
+                    :class="`is-${footerPermission(thread.id)}`"
+                    :permission="footerPermission(thread.id)"
+                  />
                   <span class="agent-footer-control-model-label">{{
-                    modelShortLabel(getThreadModelSelection(thread.id))
+                    footerSummary(thread.id)
                   }}</span>
+                  <svg
+                    class="agent-footer-chevron"
+                    viewBox="0 0 24 24"
+                    width="11"
+                    height="11"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
                 </button>
               </div>
               <div class="agent-reply-actions">
@@ -1165,155 +1033,94 @@
       <div
         v-if="activeFooterPopover"
         ref="footerPopoverRef"
-        class="agent-footer-popover"
-        :class="{
-          'is-up': activeFooterPopover.openUp,
-          'is-model': activeFooterPopover.kind === 'model',
-        }"
+        class="agent-footer-popover agent-settings-popover"
+        :class="{ 'is-up': activeFooterPopover.openUp }"
         :style="{
           left: `${activeFooterPopover.left}px`,
           top: `${activeFooterPopover.top}px`,
         }"
-        role="menu"
-        :aria-label="
-          activeFooterPopover.kind === 'permission'
-            ? '授权级别'
-            : activeFooterPopover.kind === 'thinking'
-              ? '深度思考等级'
-              : '选择模型'
-        "
+        role="dialog"
+        aria-label="会话设置"
       >
-        <div class="agent-footer-popover-head">
-          {{
-            activeFooterPopover.kind === "permission"
-              ? "授权级别"
-              : activeFooterPopover.kind === "thinking"
-                ? "深度思考等级"
-                : "选择模型"
-          }}
-        </div>
-        <template v-if="activeFooterPopover.kind === 'permission'">
-          <button
-            v-for="opt in PERMISSION_OPTIONS"
-            :key="opt.value"
-            type="button"
-            role="menuitemradio"
-            class="agent-footer-popover-item"
-            :class="{ active: currentPopoverPermission === opt.value }"
-            :aria-checked="currentPopoverPermission === opt.value"
-            @click="onSelectPopoverPermission(opt.value)"
-          >
-            <span class="agent-footer-popover-copy">
-              <span class="agent-footer-popover-title">{{ opt.label }}</span>
-              <span class="agent-footer-popover-desc">{{ opt.desc }}</span>
-            </span>
-            <svg
-              v-if="currentPopoverPermission === opt.value"
-              class="agent-footer-popover-check"
-              viewBox="0 0 24 24"
-              width="14"
-              height="14"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
+        <template v-if="flatModels.length > 0">
+          <div class="agent-footer-popover-head">模型</div>
+          <div class="agent-settings-popover-models" role="menu">
+            <button
+              v-for="opt in flatModels"
+              :key="opt.key"
+              type="button"
+              role="menuitemradio"
+              class="agent-footer-popover-item"
+              :class="{
+                active: isPopoverModelActive(opt.providerId, opt.modelId),
+                'is-unauthed': !opt.hasAuth,
+              }"
+              :aria-checked="isPopoverModelActive(opt.providerId, opt.modelId)"
+              :title="`${opt.providerLabel} · ${opt.modelId}`"
+              @click="onSelectPopoverModel(opt.providerId, opt.modelId)"
             >
-              <path d="M5 12l5 5L20 7" />
-            </svg>
-          </button>
+              <svg
+                class="agent-footer-popover-check"
+                :style="{
+                  visibility: isPopoverModelActive(opt.providerId, opt.modelId)
+                    ? 'visible'
+                    : 'hidden',
+                }"
+                viewBox="0 0 24 24"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M5 12l5 5L20 7" />
+              </svg>
+              <span class="agent-footer-popover-title">{{ opt.modelName }}</span>
+              <span class="agent-footer-popover-meta">
+                {{ opt.providerLabel }}{{ opt.hasAuth ? "" : " · 缺少凭据" }}
+              </span>
+            </button>
+          </div>
+          <div class="agent-settings-popover-divider" />
         </template>
-        <template v-else-if="activeFooterPopover.kind === 'thinking'">
+
+        <div class="agent-footer-popover-head">思考强度</div>
+        <div class="agent-settings-popover-segmented" role="radiogroup" aria-label="思考强度">
           <button
             v-for="opt in THINKING_OPTIONS"
             :key="opt.value"
             type="button"
-            role="menuitemradio"
-            class="agent-footer-popover-item"
+            role="radio"
             :class="{ active: currentPopoverThinking === opt.value }"
             :aria-checked="currentPopoverThinking === opt.value"
+            :title="opt.desc"
             @click="onSelectPopoverThinking(opt.value)"
           >
-            <span class="agent-footer-popover-copy">
-              <span class="agent-footer-popover-title">{{ opt.label }}</span>
-              <span class="agent-footer-popover-desc">{{ opt.desc }}</span>
-            </span>
-            <svg
-              v-if="currentPopoverThinking === opt.value"
-              class="agent-footer-popover-check"
-              viewBox="0 0 24 24"
-              width="14"
-              height="14"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M5 12l5 5L20 7" />
-            </svg>
+            {{ opt.shortLabel }}
           </button>
-        </template>
-        <template v-else>
-          <div v-if="flatModels.length === 0" class="agent-footer-popover-empty">
-            <span>暂无可用模型</span>
-            <button
-              type="button"
-              class="btn btn-quiet btn-xs"
-              @click="
-                activeFooterPopover = null;
-                emit('open-settings');
-              "
-            >
-              前往设置
-            </button>
-          </div>
+        </div>
+
+        <div class="agent-footer-popover-head">授权</div>
+        <div class="agent-settings-popover-segmented" role="radiogroup" aria-label="授权级别">
           <button
-            v-for="opt in flatModels"
-            :key="opt.key"
+            v-for="opt in PERMISSION_OPTIONS"
+            :key="opt.value"
             type="button"
-            role="menuitemradio"
-            class="agent-footer-popover-item"
-            :class="{
-              active:
-                currentPopoverModelSelection.providerId === opt.providerId &&
-                currentPopoverModelSelection.modelId === opt.modelId,
-              'is-unauthed': !opt.hasAuth,
-            }"
-            :aria-checked="
-              currentPopoverModelSelection.providerId === opt.providerId &&
-              currentPopoverModelSelection.modelId === opt.modelId
-            "
-            @click="onSelectPopoverModel(opt.providerId, opt.modelId)"
+            role="radio"
+            :class="{ active: currentPopoverPermission === opt.value }"
+            :aria-checked="currentPopoverPermission === opt.value"
+            @click="onSelectPopoverPermission(opt.value)"
           >
-            <span class="agent-footer-popover-copy">
-              <span class="agent-footer-popover-title">{{ opt.modelName }}</span>
-              <span class="agent-footer-popover-desc">
-                {{ opt.providerLabel }}{{ opt.reasoning ? " · 推理" : "" }}{{ opt.hasAuth ? "" : " · 缺少凭据" }}
-              </span>
-            </span>
-            <svg
-              v-if="
-                currentPopoverModelSelection.providerId === opt.providerId &&
-                currentPopoverModelSelection.modelId === opt.modelId
-              "
-              class="agent-footer-popover-check"
-              viewBox="0 0 24 24"
-              width="14"
-              height="14"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M5 12l5 5L20 7" />
-            </svg>
+            <PermissionIcon :permission="opt.value" />
+            <span>{{ opt.label }}</span>
           </button>
-        </template>
+        </div>
+        <div class="agent-settings-popover-desc">
+          {{ permissionDesc(currentPopoverPermission) }}
+        </div>
       </div>
     </Teleport>
   </aside>
@@ -1322,12 +1129,14 @@
 <script setup lang="ts">
 import {
   computed,
+  h,
   nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
   watch,
   type ComponentPublicInstance,
+  type FunctionalComponent,
 } from "vue";
 import type {
   AgentCommentThreadDetail,
@@ -1349,6 +1158,39 @@ import {
   type AnchoredCommentLayoutItem,
 } from "../utils/comment-layout";
 import { stepTypewriterLength } from "../utils/typewriter";
+
+/** Distinct stroke icons per edit permission: propose = speech bubble, ask = shield-question, auto = bolt. */
+const PERMISSION_ICON_PATHS: Record<AgentEditPermission, string[]> = {
+  propose: ["M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"],
+  ask: [
+    "M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z",
+    "M10 9.5a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2V13",
+    "M12 16h.01",
+  ],
+  auto: ["M13 3L5 14h6l-1 7 8-11h-6l1-7z"],
+};
+
+const PermissionIcon: FunctionalComponent<{ permission: AgentEditPermission }> = (
+  iconProps,
+) =>
+  h(
+    "svg",
+    {
+      viewBox: "0 0 24 24",
+      width: 13,
+      height: 13,
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.8,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    },
+    (PERMISSION_ICON_PATHS[iconProps.permission] ?? PERMISSION_ICON_PATHS.propose).map(
+      (d) => h("path", { d }),
+    ),
+  );
+PermissionIcon.props = ["permission"];
 
 type LiveTurnBlock =
   | {
@@ -1531,7 +1373,6 @@ const THINKING_OPTIONS: ReadonlyArray<{
 ];
 
 interface FooterPopoverState {
-  kind: "permission" | "thinking" | "model";
   targetId: "__composer__" | string;
   left: number;
   top: number;
@@ -2298,66 +2139,96 @@ function modelShortLabel(selection: ModelSelectionDisplay): string {
   return selection.modelName || selection.modelId || "选择模型";
 }
 
-function modelTitle(selection: ModelSelectionDisplay): string {
-  if (!selection.modelId) return "选择模型";
-  return `模型：${selection.providerLabel} · ${selection.modelName}`;
+function permissionDesc(perm: AgentEditPermission): string {
+  return PERMISSION_OPTIONS.find((item) => item.value === perm)?.desc ?? "";
+}
+
+function footerPermission(targetId: string): AgentEditPermission {
+  return targetId === "__composer__"
+    ? composerEditPermission.value
+    : getThreadPermission(targetId);
+}
+
+function footerThinking(targetId: string): AgentThinkingLevel {
+  return targetId === "__composer__"
+    ? composerThinkingLevel.value
+    : getThreadThinkingLevel(targetId);
+}
+
+function footerModel(targetId: string): ModelSelectionDisplay {
+  return targetId === "__composer__"
+    ? composerModelSelection.value
+    : getThreadModelSelection(targetId);
+}
+
+/** Compact button text: "<model> · <thinking>" (thinking omitted when off). */
+function footerSummary(targetId: string): string {
+  const level = footerThinking(targetId);
+  const thinking = level === "off" ? "" : thinkingShortLabel(level);
+  if (flatModels.value.length === 0) {
+    return thinking ? `思考 ${thinking}` : "设置";
+  }
+  const model = modelShortLabel(footerModel(targetId));
+  return thinking ? `${model} · ${thinking}` : model;
+}
+
+function footerSettingsTitle(targetId: string): string {
+  const parts = [
+    `授权：${permissionLabel(footerPermission(targetId))}`,
+    `思考强度：${thinkingFullLabel(footerThinking(targetId))}`,
+  ];
+  const model = footerModel(targetId);
+  if (flatModels.value.length > 0 && model.modelId) {
+    parts.unshift(`模型：${model.providerLabel} · ${model.modelName}`);
+  }
+  return parts.join("\n");
+}
+
+function isFooterOpen(targetId: string): boolean {
+  return activeFooterPopover.value?.targetId === targetId;
+}
+
+function isPopoverModelActive(providerId: string, modelId: string): boolean {
+  const sel = currentPopoverModelSelection.value;
+  return sel.providerId === providerId && sel.modelId === modelId;
 }
 
 const currentPopoverPermission = computed<AgentEditPermission>(() => {
   const pop = activeFooterPopover.value;
-  if (!pop) return props.defaultEditPermission;
-  return pop.targetId === "__composer__"
-    ? composerEditPermission.value
-    : getThreadPermission(pop.targetId);
+  return pop ? footerPermission(pop.targetId) : props.defaultEditPermission;
 });
 
 const currentPopoverThinking = computed<AgentThinkingLevel>(() => {
   const pop = activeFooterPopover.value;
-  if (!pop) return defaultThinkingLevel.value;
-  return pop.targetId === "__composer__"
-    ? composerThinkingLevel.value
-    : getThreadThinkingLevel(pop.targetId);
+  return pop ? footerThinking(pop.targetId) : defaultThinkingLevel.value;
 });
 
 const currentPopoverModelSelection = computed<ModelSelectionDisplay>(() => {
   const pop = activeFooterPopover.value;
-  if (!pop) return resolveDefaultModelSelection();
-  return pop.targetId === "__composer__"
-    ? composerModelSelection.value
-    : getThreadModelSelection(pop.targetId);
+  return pop ? footerModel(pop.targetId) : resolveDefaultModelSelection();
 });
 
-function toggleFooterPopover(
-  kind: "permission" | "thinking" | "model",
-  targetId: "__composer__" | string,
-  event: MouseEvent,
-) {
-  const cur = activeFooterPopover.value;
-  if (cur && cur.kind === kind && cur.targetId === targetId) {
+function toggleFooterPopover(targetId: "__composer__" | string, event: MouseEvent) {
+  if (activeFooterPopover.value?.targetId === targetId) {
     activeFooterPopover.value = null;
     return;
   }
   const btn = event.currentTarget as HTMLElement | null;
   if (!btn) return;
   const rect = btn.getBoundingClientRect();
-  const popWidth = kind === "model" ? 268 : 224;
-  const estHeight = kind === "model" ? 320 : kind === "thinking" ? 260 : 180;
+  const popWidth = 272;
+  const modelRows = Math.min(flatModels.value.length, 8);
+  const estHeight = 190 + (modelRows > 0 ? 40 + modelRows * 30 : 0);
   const openUp =
     rect.top > estHeight + 16 || window.innerHeight - rect.bottom < estHeight + 16;
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - popWidth - 12));
   const top = openUp ? rect.top - 6 : rect.bottom + 6;
-  activeFooterPopover.value = {
-    kind,
-    targetId,
-    left,
-    top,
-    openUp,
-  };
+  activeFooterPopover.value = { targetId, left, top, openUp };
 }
 
+// Selections keep the combined panel open so several settings can be adjusted at once
 function onSelectPopoverPermission(perm: AgentEditPermission) {
   const pop = activeFooterPopover.value;
-  activeFooterPopover.value = null;
   if (!pop) return;
   if (pop.targetId === "__composer__") {
     setComposerPermission(perm);
@@ -2368,7 +2239,6 @@ function onSelectPopoverPermission(perm: AgentEditPermission) {
 
 function onSelectPopoverThinking(level: AgentThinkingLevel) {
   const pop = activeFooterPopover.value;
-  activeFooterPopover.value = null;
   if (!pop) return;
   if (pop.targetId === "__composer__") {
     void setComposerThinkingLevel(level);
@@ -2379,7 +2249,6 @@ function onSelectPopoverThinking(level: AgentThinkingLevel) {
 
 function onSelectPopoverModel(providerId: string, modelId: string) {
   const pop = activeFooterPopover.value;
-  activeFooterPopover.value = null;
   if (!pop) return;
   if (pop.targetId === "__composer__") {
     void setComposerModel(providerId, modelId);
