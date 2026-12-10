@@ -1509,4 +1509,281 @@ describe("App offline and multi-site mount flows", () => {
       confirmSpy.mockRestore();
     }
   });
+
+  it("does not flash 待同步 while typing, autosaving, or syncing online; only enters 待同步 when connection fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const siteA = makeSite("https://mxr612.io", {
+        alias: "mxr612.io",
+        isDefault: true,
+      });
+      const publishedItem: StudioPostItem = {
+        id: "post-mxr-1",
+        docId: "doc_online_1",
+        siteUrl: siteA.url,
+        targetSites: [siteA.url],
+        siteBindings: [
+          {
+            siteUrl: siteA.url,
+            siteAlias: "mxr612.io",
+            siteName: "mxr612.io",
+            postId: "post-mxr-1",
+            slug: "online-post",
+            status: "published",
+            publishedAt: "2026-12-09T10:00:00.000Z",
+            updatedAt: "2026-12-09T10:00:00.000Z",
+            publicPath: "/blog/online-post",
+            hasDraft: false,
+            draftUpdatedAt: null,
+            syncState: "synced",
+          },
+        ],
+        slug: "online-post",
+        title: "在线编辑不闪待同步测试",
+        summary: "",
+        body: "Initial body",
+        status: "published",
+        tags: [],
+        bibliography: "",
+        citationStyle: "apa",
+        publishedAt: "2026-12-09T10:00:00.000Z",
+        updatedAt: "2026-12-09T10:00:00.000Z",
+        translationStatus: "missing",
+        publicPath: "/blog/online-post",
+        key: "doc:doc_online_1",
+        localFilePath: "/tmp/posts/local/online-post.md",
+        localFilename: "online-post.md",
+        syncState: "synced",
+      };
+
+      let resolveSync!: (value: unknown) => void;
+      const saveDraftMulti = vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveSync = resolve;
+          }),
+      );
+
+      window.studio = makeStudioMock({
+        getConfig: vi.fn().mockResolvedValue(makeConfig([siteA])),
+        listPosts: vi.fn().mockResolvedValue({
+          items: [publishedItem],
+          localOnly: false,
+          remoteOk: true,
+          authenticated: true,
+          remoteError: null,
+          siteStatuses: [
+            {
+              url: siteA.url,
+              alias: "mxr612.io",
+              name: "mxr612.io",
+              authenticated: true,
+              remoteOk: true,
+              remoteError: null,
+              postsEnabled: true,
+            },
+          ],
+          workspaceDir: "/tmp/posts/local",
+          baseUrl: siteA.url,
+        }),
+        readLocalFile: vi.fn().mockResolvedValue({
+          filePath: "/tmp/posts/local/online-post.md",
+          title: "在线编辑不闪待同步测试",
+          body: "Initial body",
+          status: "published",
+          tags: [],
+          publishedAt: "2026-12-09T10:00:00.000Z",
+        }),
+        saveLocalFile: vi.fn().mockResolvedValue({
+          filePath: "/tmp/posts/local/online-post.md",
+          id: "post-mxr-1",
+          docId: "doc_online_1",
+        }),
+        saveDraftMulti,
+      });
+
+      activeWrapper = mount(App, {
+        global: {
+          stubs: { Teleport: true },
+        },
+      });
+      await flushPromises();
+
+      const publishedPill = activeWrapper
+        .findAll(".filter-pills .pill-btn")
+        .find((b) => b.text().trim() === "已发布");
+      await publishedPill!.trigger("click");
+      await flushPromises();
+
+      await activeWrapper.find(".post-item").trigger("click");
+      await flushPromises();
+
+      // Typing immediately: draft.dirty = true -> must NOT turn pending while online
+      const editor = activeWrapper.find<HTMLTextAreaElement>(".mock-crepe-editor");
+      await editor.setValue("Updated body while online");
+      await flushPromises();
+
+      const chipWhileTyping = activeWrapper.find(".doc-sites-row .doc-site-chip");
+      expect(chipWhileTyping.classes()).toContain("site-tone-published");
+      expect(chipWhileTyping.classes()).not.toContain("site-tone-pending");
+      expect(chipWhileTyping.text()).not.toContain("待同步");
+      expect(chipWhileTyping.text()).toContain("已发布 · 草稿");
+      expect(activeWrapper.find(".post-item .badge-site").classes()).not.toContain(
+        "site-tone-pending",
+      );
+
+      // Local autosave runs (800ms) -> still must NOT turn pending
+      await vi.advanceTimersByTimeAsync(900);
+      await flushPromises();
+      expect(
+        activeWrapper.find(".doc-sites-row .doc-site-chip").classes(),
+      ).not.toContain("site-tone-pending");
+      expect(activeWrapper.find(".post-item .badge-site").classes()).not.toContain(
+        "site-tone-pending",
+      );
+
+      // Auto-sync starts (1200ms) and is in-flight -> still must NOT turn pending
+      await vi.advanceTimersByTimeAsync(1300);
+      await flushPromises();
+      expect(saveDraftMulti).toHaveBeenCalledTimes(1);
+      expect(
+        activeWrapper.find(".doc-sites-row .doc-site-chip").classes(),
+      ).not.toContain("site-tone-pending");
+      expect(
+        activeWrapper.find(".doc-sites-row .doc-site-chip").text(),
+      ).not.toContain("待同步");
+
+      // Only once saveDraftMulti reports confirmed connection failure does it enter 待同步
+      resolveSync({
+        ok: false,
+        docId: "doc_online_1",
+        localFilePath: "/tmp/posts/local/online-post.md",
+        targetSites: [siteA.url],
+        siteBindings: [
+          {
+            ...publishedItem.siteBindings[0]!,
+            syncState: "modified",
+            offline: true,
+          },
+        ],
+        results: [
+          {
+            siteUrl: siteA.url,
+            ok: false,
+            error: "Request to https://mxr612.io failed: fetch failed",
+          },
+        ],
+        uploadedImageCount: 0,
+      });
+      await flushPromises();
+
+      const chipAfterFail = activeWrapper.find(".doc-sites-row .doc-site-chip");
+      expect(chipAfterFail.classes()).toContain("site-tone-pending");
+      expect(chipAfterFail.text()).toContain("待同步");
+      expect(activeWrapper.find(".post-item .badge-site").classes()).toContain(
+        "site-tone-pending",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows 同步中 without yellow 待同步 while bindPostSite is in flight, then switches to 草稿 on success", async () => {
+    const siteA = makeSite("https://mxr612.io", {
+      alias: "mxr612.io",
+      isDefault: true,
+    });
+    let resolveBind!: (value: unknown) => void;
+    const bindPostSite = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveBind = resolve;
+        }),
+    );
+
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([siteA])),
+      listPosts: vi.fn().mockResolvedValue({
+        items: [],
+        localOnly: false,
+        remoteOk: true,
+        authenticated: true,
+        remoteError: null,
+        siteStatuses: [
+          {
+            url: siteA.url,
+            alias: "mxr612.io",
+            name: "mxr612.io",
+            authenticated: true,
+            remoteOk: true,
+            remoteError: null,
+            postsEnabled: true,
+          },
+        ],
+        workspaceDir: "/tmp/posts/local",
+        baseUrl: siteA.url,
+      }),
+      bindPostSite,
+    });
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const newBtn = activeWrapper
+      .findAll("button")
+      .find((b) => b.text().includes("新建文章"));
+    await newBtn!.trigger("click");
+    await flushPromises();
+
+    await activeWrapper.find(".doc-site-add-btn").trigger("click");
+    await flushPromises();
+    await activeWrapper
+      .find<HTMLInputElement>('.site-picker-popover input[type="checkbox"]')
+      .setValue(true);
+    await flushPromises();
+
+    // While bindPostSite is in flight: shows 同步中... in gray draft tone, NOT yellow site-tone-pending
+    const inflightChip = activeWrapper.find(".doc-site-chip.is-planned");
+    expect(inflightChip.exists()).toBe(true);
+    expect(inflightChip.text()).toContain("同步中...");
+    expect(inflightChip.classes()).toContain("site-tone-draft");
+    expect(inflightChip.classes()).not.toContain("site-tone-pending");
+
+    resolveBind({
+      ok: true,
+      docId: "doc_bind_ok",
+      localFilePath: "/tmp/posts/local/new-draft.md",
+      targetSites: [siteA.url],
+      siteBindings: [
+        {
+          siteUrl: siteA.url,
+          siteAlias: "mxr612.io",
+          siteName: "mxr612.io",
+          postId: "post-new-1",
+          slug: "draft-1234",
+          status: "draft",
+          publishedAt: null,
+          updatedAt: "2026-12-09T23:50:00.000Z",
+          publicPath: "",
+          hasDraft: false,
+          draftUpdatedAt: null,
+          syncState: "synced",
+        },
+      ],
+      uploadedImageCount: 0,
+    });
+    await flushPromises();
+
+    const boundChip = activeWrapper.find(".doc-sites-row .doc-site-chip");
+    expect(boundChip.classes()).toContain("site-tone-draft");
+    expect(boundChip.classes()).not.toContain("site-tone-pending");
+    expect(boundChip.text()).toContain("草稿");
+    const sidebarBadge = activeWrapper.find(".post-item .badge-site");
+    expect(sidebarBadge.classes()).toContain("site-tone-draft");
+    expect(sidebarBadge.classes()).not.toContain("site-tone-pending");
+  });
 });

@@ -381,15 +381,24 @@ describe("resolveZoteroSyncDecision", () => {
 });
 
 describe("resolveSiteChipVisualState", () => {
-  it("maps every site state to solid/dashed and gray/yellow/green/purple tones", () => {
+  it("maps every site state to solid/dashed and gray/yellow/green/purple tones without transient pending", () => {
     expect(resolveSiteChipVisualState({ localOnly: true })).toEqual({
       tone: "draft",
+      dashed: true,
+    });
+    expect(resolveSiteChipVisualState({ bound: false, syncing: true })).toEqual({
+      tone: "draft",
+      dashed: true,
+    });
+    expect(resolveSiteChipVisualState({ bound: false, syncing: false })).toEqual({
+      tone: "pending",
       dashed: true,
     });
     expect(resolveSiteChipVisualState({ bound: false })).toEqual({
       tone: "pending",
       dashed: true,
     });
+    // Online modified bound posts keep their status tone with dashed border instead of yellow pending
     expect(
       resolveSiteChipVisualState({
         bound: true,
@@ -397,7 +406,33 @@ describe("resolveSiteChipVisualState", () => {
         hasDraft: false,
         syncState: "modified",
       }),
+    ).toEqual({ tone: "published", dashed: true });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "draft",
+        hasDraft: false,
+        syncState: "modified",
+      }),
+    ).toEqual({ tone: "draft", dashed: true });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "published",
+        hasDraft: false,
+        syncState: "modified",
+        offline: true,
+      }),
     ).toEqual({ tone: "pending", dashed: true });
+    expect(
+      resolveSiteChipVisualState({
+        bound: true,
+        status: "published",
+        hasDraft: false,
+        syncState: "synced",
+        offline: true,
+      }),
+    ).toEqual({ tone: "published", dashed: false });
     expect(
       resolveSiteChipVisualState({
         bound: true,
@@ -651,6 +686,66 @@ describe("buildPostContextMenuSections", () => {
       canRemoveFromSite: false,
       canCancelTarget: true,
       chipState: { tone: "pending", dashed: true },
+    });
+  });
+
+  it("keeps online dirty/busy sites out of pending and marks confirmed offline sites pending", () => {
+    const sections = buildPostContextMenuSections({
+      item: {
+        status: "published",
+        targetSites: [
+          "https://online-dirty.example.com",
+          "https://binding-now.example.com",
+          "https://offline-unsynced.example.com",
+        ],
+        siteBindings: [
+          {
+            siteUrl: "https://online-dirty.example.com",
+            postId: "p1",
+            status: "published",
+            publishedAt: "2026-12-09T10:00:00.000Z",
+            publicPath: "/posts/a",
+            hasDraft: false,
+            syncState: "modified",
+          },
+          {
+            siteUrl: "https://offline-unsynced.example.com",
+            postId: "p2",
+            status: "hidden",
+            publishedAt: "2026-12-09T10:00:00.000Z",
+            publicPath: "/posts/b",
+            hasDraft: false,
+            syncState: "modified",
+            offline: true,
+          },
+        ],
+      },
+      resolveSiteName,
+      isScheduled,
+      isActiveDirty: true,
+      isSiteOffline: (url) => url === "https://offline-unsynced.example.com",
+      busySiteUrls: {
+        "https://online-dirty.example.com": "unbinding",
+        "https://binding-now.example.com": "binding",
+      },
+    });
+
+    expect(sections).toHaveLength(3);
+    expect(sections[0]).toMatchObject({
+      siteName: "online-dirty.example.com",
+      statusText: "已发布 · 草稿",
+      chipState: { tone: "published", dashed: true },
+    });
+    expect(sections[1]).toMatchObject({
+      siteName: "offline-unsynced.example.com",
+      statusText: "待同步",
+      chipState: { tone: "pending", dashed: true },
+    });
+    expect(sections[2]).toMatchObject({
+      siteName: "binding-now.example.com",
+      bound: false,
+      statusText: "同步中...",
+      chipState: { tone: "draft", dashed: true },
     });
   });
 

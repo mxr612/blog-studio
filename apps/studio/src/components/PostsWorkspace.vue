@@ -386,8 +386,13 @@
                 <span
                   v-for="url in pendingTargetSites"
                   :key="`plan:${url}`"
-                  class="doc-site-chip is-planned site-tone-pending is-dashed"
-                  :title="`${url} (${busySiteUrls[url] === 'binding' ? '同步中' : '待同步'})`"
+                  class="doc-site-chip is-planned is-dashed"
+                  :class="
+                    busySiteUrls[url] === 'binding'
+                      ? 'site-tone-draft'
+                      : 'site-tone-pending'
+                  "
+                  :title="`${url} (${busySiteUrls[url] === 'binding' ? '同步中...' : '待同步'})`"
                 >
                   <span>{{ siteDisplayForUrl(url) }}</span>
                   <span class="doc-site-chip-status">{{
@@ -1400,6 +1405,7 @@ const contextMenuSections = computed<PostContextMenuSiteSection[]>(() => {
     resolveSiteName: siteDisplayForUrl,
     isScheduled: isScheduledTimestamp,
     isActiveDirty: isSelected(item) && draft.dirty,
+    isSiteOffline: (url) => !remoteOkForSite(url),
     busySiteUrls,
   });
 });
@@ -1425,27 +1431,52 @@ function itemHasLiveUnpublishedDraft(item: {
   );
 }
 
+function isSiteConfirmedOffline(
+  siteUrl: string,
+  bindingOffline?: boolean,
+): boolean {
+  return Boolean(bindingOffline || !remoteOkForSite(siteUrl));
+}
+
+function updateSiteReachability(
+  siteUrl: string,
+  ok: boolean,
+  error: string | null = null,
+) {
+  const idx = siteStatuses.value.findIndex((s) => s.url === siteUrl);
+  if (idx < 0) return;
+  const prev = siteStatuses.value[idx]!;
+  siteStatuses.value[idx] = {
+    ...prev,
+    remoteOk: ok,
+    remoteError: ok ? null : (error ?? prev.remoteError ?? "offline"),
+  };
+}
+
 function boundSiteChipState(b: PostSiteBinding): SiteChipVisualState {
-  const isBusy = Boolean(busySiteUrls[b.siteUrl]);
-  const isPending =
-    isBusy ||
-    draft.dirty ||
-    b.syncState === "modified" ||
-    b.syncState === "local-only";
+  const syncState = b.syncState ?? "synced";
+  const offline = isSiteConfirmedOffline(b.siteUrl, b.offline);
+  const hasUnsynced =
+    syncState === "modified" || syncState === "local-only";
+  const hasDraft = Boolean(
+    b.hasDraft || (isLiveStatus(b.status) && (draft.dirty || hasUnsynced)),
+  );
   return resolveSiteChipVisualState({
     bound: true,
     status: b.status,
-    hasDraft: b.hasDraft,
-    syncState: b.syncState,
-    pendingSync: isPending,
+    hasDraft,
+    syncState,
+    offline,
+    pendingSync: Boolean(offline && (draft.dirty || hasUnsynced)),
   });
 }
 
 function boundSiteChipStatusText(b: PostSiteBinding): string {
   if (busySiteUrls[b.siteUrl] === "unbinding") return "解除中...";
-  if (boundSiteChipState(b).tone === "pending") return "待同步";
+  const state = boundSiteChipState(b);
+  if (state.tone === "pending") return "待同步";
   const base = statusLabel(b.status, b.publishedAt);
-  if (isLiveStatus(b.status) && b.hasDraft) return `${base} · 草稿`;
+  if (isLiveStatus(b.status) && state.dashed) return `${base} · 草稿`;
   return base;
 }
 
@@ -1492,15 +1523,21 @@ function itemSiteBadges(item: StudioPostItem): {
   }> = [
     ...bound.map((b) => {
       const label = siteDisplayForUrl(b.siteUrl);
-      const isPending =
-        activeSelected &&
-        (draft.dirty || Boolean(busySiteUrls[b.siteUrl]));
+      const syncState = b.syncState ?? "synced";
+      const offline = isSiteConfirmedOffline(b.siteUrl, b.offline);
+      const hasUnsynced =
+        syncState === "modified" || syncState === "local-only";
+      const activeDirty = activeSelected && draft.dirty;
+      const hasDraft = Boolean(
+        b.hasDraft || (isLiveStatus(b.status) && (activeDirty || hasUnsynced)),
+      );
       const state = resolveSiteChipVisualState({
         bound: true,
         status: b.status,
-        hasDraft: b.hasDraft,
-        syncState: b.syncState,
-        pendingSync: isPending,
+        hasDraft,
+        syncState,
+        offline,
+        pendingSync: Boolean(offline && (activeDirty || hasUnsynced)),
       });
       return {
         key: `b:${b.siteUrl}`,
@@ -1516,13 +1553,17 @@ function itemSiteBadges(item: StudioPostItem): {
     }),
     ...planned.map((u) => {
       const label = siteDisplayForUrl(u);
-      const state = resolveSiteChipVisualState({ bound: false });
+      const isBinding = activeSelected && busySiteUrls[u] === "binding";
+      const state = resolveSiteChipVisualState({
+        bound: false,
+        syncing: isBinding,
+      });
       return {
         key: `p:${u}`,
         label,
         tone: state.tone,
         dashed: state.dashed,
-        title: `${label} · 待同步`,
+        title: isBinding ? `${label} · 同步中...` : `${label} · 待同步`,
       };
     }),
   ];
@@ -3268,6 +3309,7 @@ async function bindSiteToDraft(siteUrl: string) {
 
       if (!res.ok) {
         if (res.offline) {
+          updateSiteReachability(siteUrl, false, res.error ?? "offline");
           emit(
             "toast",
             `无法连接 ${siteDisplayForUrl(siteUrl)}，联网后将自动同步草稿`,
@@ -3275,10 +3317,16 @@ async function bindSiteToDraft(siteUrl: string) {
         } else {
           emit("toast", res.error || "同步草稿到站点失败", "error");
         }
-      } else if ((res.uploadedImageCount ?? 0) > 0) {
-        emit("toast", `已将草稿及 ${res.uploadedImageCount} 张图片同步到 ${siteDisplayForUrl(siteUrl)}`);
-      } else if (!res.alreadyBound) {
-        emit("toast", `已将草稿同步到 ${siteDisplayForUrl(siteUrl)}`);
+      } else {
+        updateSiteReachability(siteUrl, true);
+        if ((res.uploadedImageCount ?? 0) > 0) {
+          emit(
+            "toast",
+            `已将草稿及 ${res.uploadedImageCount} 张图片同步到 ${siteDisplayForUrl(siteUrl)}`,
+          );
+        } else if (!res.alreadyBound) {
+          emit("toast", `已将草稿同步到 ${siteDisplayForUrl(siteUrl)}`);
+        }
       }
 
       if (editSeq !== sentSeq) {
@@ -3810,10 +3858,22 @@ async function onPublishModalSubmit(payload: {
 
     nowMs.value = Date.now();
     publishModalResults.value = res.results;
+    for (const r of res.results) {
+      if (r.ok) {
+        updateSiteReachability(r.siteUrl, true);
+      } else if (!r.authInvalid) {
+        updateSiteReachability(r.siteUrl, false, r.error ?? null);
+      }
+    }
     const okCount = res.results.filter((r) => r.ok).length;
     const failResults = res.results.filter((r) => !r.ok);
     if (okCount > 0) {
       remoteOk.value = res.ok;
+    } else if (
+      res.results.length > 0 &&
+      res.results.every((r) => !r.ok && !r.authInvalid)
+    ) {
+      remoteOk.value = false;
     }
 
     const sameActiveDoc =
@@ -4534,6 +4594,7 @@ async function runSingleAutoSave() {
       const pendingBindings = snap.siteBindings.map((b) => ({
         ...b,
         syncState: "modified" as const,
+        offline: Boolean(b.offline || !remoteOkForSite(b.siteUrl)),
         ...(isLiveStatus(b.status) ? { hasDraft: true } : {}),
       }));
       if (pendingBindings.length > 0) {
@@ -4707,9 +4768,21 @@ async function syncCurrentDraft() {
         originSiteUrl: draft.siteUrl || null,
       });
 
+      for (const r of res.results) {
+        if (r.ok) {
+          updateSiteReachability(r.siteUrl, true);
+        } else if (!r.authInvalid) {
+          updateSiteReachability(r.siteUrl, false, r.error ?? null);
+        }
+      }
       const anyOk = res.results.some((r) => r.ok);
       if (anyOk) {
         remoteOk.value = res.ok;
+      } else if (
+        res.results.length > 0 &&
+        res.results.every((r) => !r.ok && !r.authInvalid)
+      ) {
+        remoteOk.value = false;
       }
       if (hasActiveDoc.value && docSession === sessionAtStart && res.post) {
         syncLiveEditor();
@@ -4748,8 +4821,8 @@ async function syncCurrentDraft() {
         draft.sourceLocale = res.post.sourceLocale ?? draft.sourceLocale;
         draft.translationStatus = res.post.translationStatus;
         draft.translations = res.post.translations;
-        draft.localFilePath = res.localFilePath;
         activeKey.value = res.post.key;
+        draft.localFilePath = res.localFilePath;
 
         const hasStagedDraft = Boolean(
           isLiveStatus(res.post.status) &&
@@ -4822,10 +4895,85 @@ async function syncCurrentDraft() {
           draft.dirty = true;
           scheduleAutoSave();
         }
+      } else if (hasActiveDoc.value && docSession === sessionAtStart) {
+        draft.docId = res.docId ?? draft.docId;
+        draft.localFilePath = res.localFilePath || draft.localFilePath;
+        const failedSet = new Set(
+          res.results.filter((r) => !r.ok).map((r) => r.siteUrl),
+        );
+        if (res.siteBindings.length > 0) {
+          draft.siteBindings = res.siteBindings.map((b) => ({ ...b }));
+        } else if (failedSet.size > 0 && draft.siteBindings.length > 0) {
+          draft.siteBindings = draft.siteBindings.map((b) =>
+            failedSet.has(b.siteUrl)
+              ? { ...b, syncState: "modified" as const, offline: true }
+              : b,
+          );
+        }
+        draft.targetSites = resolveEffectiveTargetSites({
+          targetSites: res.targetSites?.length ? res.targetSites : draft.targetSites,
+          siteBindings: draft.siteBindings,
+          siteUrl: draft.siteUrl,
+        });
+        const listPath = draft.localFilePath || snapLocalPath;
+        if (listPath) {
+          upsertLocalPostInList(
+            {
+              ...captureDocSnapshot(),
+              id: draft.id,
+              docId: draft.docId || null,
+              siteUrl: draft.siteUrl || null,
+              targetSites: [...draft.targetSites],
+              siteBindings: draft.siteBindings.map((b) => ({ ...b })),
+              updatedAt: draft.updatedAt || new Date().toISOString(),
+              publicPath: draft.publicPath,
+              translationStatus: draft.translationStatus,
+              translations: draft.translations,
+              sourceLocale: draft.sourceLocale,
+              activeKeySnap: activeKey.value,
+            },
+            listPath,
+            "modified",
+          );
+        }
       }
     } catch (err) {
       if (!isAuthError(err) && isNetworkError(err)) {
         remoteOk.value = false;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (hasActiveDoc.value && docSession === sessionAtStart) {
+          for (const b of draft.siteBindings) {
+            updateSiteReachability(b.siteUrl, false, errMsg);
+          }
+          if (draft.siteBindings.length > 0) {
+            draft.siteBindings = draft.siteBindings.map((b) => ({
+              ...b,
+              syncState: "modified" as const,
+              offline: true,
+            }));
+          }
+          const listPath = draft.localFilePath || snapLocalPath;
+          if (listPath) {
+            upsertLocalPostInList(
+              {
+                ...captureDocSnapshot(),
+                id: draft.id,
+                docId: draft.docId || null,
+                siteUrl: draft.siteUrl || null,
+                targetSites: [...draft.targetSites],
+                siteBindings: draft.siteBindings.map((b) => ({ ...b })),
+                updatedAt: draft.updatedAt || new Date().toISOString(),
+                publicPath: draft.publicPath,
+                translationStatus: draft.translationStatus,
+                translations: draft.translations,
+                sourceLocale: draft.sourceLocale,
+                activeKeySnap: activeKey.value,
+              },
+              listPath,
+              "modified",
+            );
+          }
+        }
       }
     } finally {
       syncingDraft.value = false;
