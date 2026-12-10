@@ -26,6 +26,9 @@ import {
 import { createWritingTools } from "../electron/agent/tools.mjs";
 import {
   buildBlockAnchorFromDoc,
+  buildCommentDecorations,
+  findCodeBlocksInRange,
+  findEnclosingCodeBlock,
   mapProseMirrorRangeThroughStepMaps,
   stripMarkdownForAnchorMatch,
 } from "../src/editor/comment-anchor-feature";
@@ -1254,5 +1257,138 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
         '- [x] 关于 [Blog Studio](https://github.com/mxr612/blog-studio "Title") 的 `inline` 与 Skill\\&Cli \\*说明\\*',
       ),
     ).toBe("关于 Blog Studio 的 inline 与 Skill&Cli *说明*");
+  });
+
+  it("locates code blocks, builds aggregated anchor widgets + node highlights, and resolves fenced code anchors", () => {
+    const schema = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        paragraph: { group: "block", content: "text*" },
+        code_block: { group: "block", code: true, content: "text*" },
+        text: { inline: true },
+      },
+    });
+    const pNode = schema.node("paragraph", null, schema.text("前文段落。"));
+    const cbNode = schema.node(
+      "code_block",
+      null,
+      schema.text("const a = 1;\nconst b = 2;"),
+    );
+    const doc = schema.node("doc", null, [pNode, cbNode]);
+
+    const codeBlockPos = pNode.nodeSize;
+    const codeBlockEnd = codeBlockPos + cbNode.nodeSize;
+
+    const enclosing = findEnclosingCodeBlock(doc, codeBlockPos + 3);
+    expect(enclosing?.pos).toBe(codeBlockPos);
+    expect(enclosing?.node.type.name).toBe("code_block");
+    expect(findEnclosingCodeBlock(doc, 2)).toBeNull();
+
+    expect(
+      findCodeBlocksInRange(doc, 2, codeBlockPos + 6).map((c) => c.pos),
+    ).toEqual([codeBlockPos]);
+
+    // Single comment inside code_block emits a widget anchor + node decoration
+    const singleDecos = buildCommentDecorations(
+      doc,
+      [{ id: "cmt_1", range: { from: codeBlockPos + 1, to: codeBlockPos + 12 } }],
+      null,
+    );
+    const singleWidgets = singleDecos.filter(
+      (d) => d.spec?.key === "studio-code-anchor:cmt_1",
+    );
+    expect(singleWidgets).toHaveLength(1);
+    expect(singleWidgets[0]?.from).toBe(codeBlockPos);
+
+    const singleNodeDecos = singleDecos.filter(
+      (d) =>
+        (d as unknown as { type?: { attrs?: Record<string, string> } }).type
+          ?.attrs?.["data-code-comment-ids"] !== undefined,
+    );
+    expect(singleNodeDecos).toHaveLength(1);
+    expect(singleNodeDecos[0]?.from).toBe(codeBlockPos);
+    expect(singleNodeDecos[0]?.to).toBe(codeBlockEnd);
+    expect(
+      (singleNodeDecos[0] as unknown as { type: { attrs: Record<string, string> } })
+        .type.attrs,
+    ).toMatchObject({
+      class: "studio-code-block-comment-highlight",
+      "data-code-comment-ids": "cmt_1",
+    });
+
+    // Two comments in the same code_block + one active + one paragraph comment
+    const multiDecos = buildCommentDecorations(
+      doc,
+      [
+        { id: "cmt_1", range: { from: codeBlockPos + 1, to: codeBlockPos + 12 } },
+        {
+          id: "cmt_2",
+          range: { from: codeBlockPos + 14, to: codeBlockEnd - 1 },
+        },
+        { id: "cmt_p", range: { from: 1, to: 5 } },
+      ],
+      "cmt_2",
+    );
+    expect(
+      multiDecos.some((d) => d.spec?.key === "studio-code-anchor:cmt_1"),
+    ).toBe(true);
+    expect(
+      multiDecos.some((d) => d.spec?.key === "studio-code-anchor:cmt_2"),
+    ).toBe(true);
+
+    const mergedNodeDecos = multiDecos.filter(
+      (d) =>
+        (d as unknown as { type?: { attrs?: Record<string, string> } }).type
+          ?.attrs?.["data-code-comment-ids"] !== undefined,
+    );
+    expect(mergedNodeDecos).toHaveLength(1);
+    expect(
+      (mergedNodeDecos[0] as unknown as { type: { attrs: Record<string, string> } })
+        .type.attrs,
+    ).toMatchObject({
+      class: "studio-code-block-comment-highlight is-active",
+      "data-code-comment-ids": "cmt_1 cmt_2",
+    });
+
+    const inlineParaDecos = multiDecos.filter(
+      (d) =>
+        (d as unknown as { type?: { attrs?: Record<string, string> } }).type
+          ?.attrs?.["data-comment-id"] === "cmt_p",
+    );
+    expect(inlineParaDecos).toHaveLength(1);
+    expect(
+      multiDecos.some((d) => d.spec?.key === "studio-code-anchor:cmt_p"),
+    ).toBe(false);
+
+    // Strip fenced delimiters & resolve/rebase fenced code anchor
+    expect(
+      stripMarkdownForAnchorMatch("```ts\nconst a = 1;\nconst b = 2;\n```"),
+    ).toBe("const a = 1; const b = 2;");
+
+    const md = "前文段落。\n\n```ts\nconst a = 1;\nconst b = 2;\n```";
+    const resolved = resolveAnchorInMarkdown(md, {
+      exact: "const a = 1;\nconst b = 2;",
+      approxCharOffset: 6,
+    });
+    expect(resolved.status).toBe("attached");
+    const editStart = md.indexOf("const b = 2;");
+    const nextMd = `${md.slice(0, editStart)}const b = 3;\n\`\`\``;
+    const rebased = rebaseAnchorForMarkdownEdit(
+      md,
+      nextMd,
+      {
+        startOffset: editStart,
+        endOffset: editStart + "const b = 2;".length,
+        replacement: "const b = 3;",
+      },
+      { exact: "const a = 1;\nconst b = 2;", approxCharOffset: 6 },
+    );
+    expect(rebased.status).toBe("attached");
+    expect(stripMarkdownForAnchorMatch(rebased.anchor?.exact ?? "")).toBe(
+      "const a = 1; const b = 3;",
+    );
+    expect(resolveAnchorInMarkdown(nextMd, rebased.anchor).status).toBe(
+      "attached",
+    );
   });
 });

@@ -93,9 +93,15 @@ function buildIndexedDocText(doc: ProseNode): IndexedDocText {
 }
 
 export function stripMarkdownForAnchorMatch(raw: string): string {
-  const withoutLinks = String(raw ?? "")
+  const withoutFenceLines = String(raw ?? "")
     .replace(/\r\n?/g, "\n")
-    .replace(/\[([^\]\n]+)\]\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)/g, "$1");
+    .split("\n")
+    .filter((line) => !/^\s*(?:```+|~~~+)[^\n]*$/.test(line))
+    .join("\n");
+  const withoutLinks = withoutFenceLines.replace(
+    /\[([^\]\n]+)\]\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)/g,
+    "$1",
+  );
   return withoutLinks
     .split("\n")
     .map((line) =>
@@ -267,6 +273,175 @@ export function mapProseMirrorRangeThroughStepMaps(
   return curTo > curFrom ? { from: curFrom, to: curTo } : null;
 }
 
+export function findEnclosingCodeBlock(
+  doc: ProseNode,
+  pos: number,
+): { pos: number; node: ProseNode } | null {
+  const clamped = Math.max(0, Math.min(pos, doc.content.size));
+  const $pos = doc.resolve(clamped);
+  for (let d = $pos.depth; d >= 1; d -= 1) {
+    const node = $pos.node(d);
+    if (node.type.name === "code_block") {
+      return { pos: $pos.before(d), node };
+    }
+  }
+  return null;
+}
+
+export function findCodeBlocksInRange(
+  doc: ProseNode,
+  from: number,
+  to: number,
+): Array<{ pos: number; node: ProseNode }> {
+  const safeFrom = Math.max(0, Math.min(from, doc.content.size));
+  const safeTo = Math.max(safeFrom, Math.min(to, doc.content.size));
+  const byPos = new Map<number, ProseNode>();
+
+  const enclosingFrom = findEnclosingCodeBlock(doc, safeFrom);
+  if (enclosingFrom) {
+    byPos.set(enclosingFrom.pos, enclosingFrom.node);
+  }
+  if (safeTo > safeFrom) {
+    doc.nodesBetween(safeFrom, safeTo, (node, pos) => {
+      if (node.type.name === "code_block") {
+        byPos.set(pos, node);
+        return false;
+      }
+      return true;
+    });
+  }
+
+  return Array.from(byPos.entries()).map(([pos, node]) => ({ pos, node }));
+}
+
+export function buildCommentDecorations(
+  doc: ProseNode,
+  entries: ReadonlyArray<{ id: string; range: { from: number; to: number } }>,
+  activeCommentId: string | null,
+): Decoration[] {
+  const decos: Decoration[] = [];
+  const codeBlockMeta = new Map<
+    number,
+    { pos: number; end: number; ids: string[]; isActive: boolean }
+  >();
+
+  for (const { id, range } of entries) {
+    const isActive = id === activeCommentId;
+    const startCb = findEnclosingCodeBlock(doc, range.from);
+    const overlappedCbs = findCodeBlocksInRange(doc, range.from, range.to);
+
+    if (startCb) {
+      // CodeMirror code_block NodeViews have no contentDOM, so Decoration.inline
+      // produces no DOM element inside them. Emit a zero-height widget anchor at
+      // startCb.pos so DOM measurements locate the block margin slot reliably.
+      decos.push(
+        Decoration.widget(
+          startCb.pos,
+          () => {
+            const el = document.createElement("div");
+            el.className = "studio-comment-block-anchor";
+            el.setAttribute("data-comment-id", id);
+            el.setAttribute("aria-hidden", "true");
+            return el;
+          },
+          {
+            side: 1,
+            ignoreSelection: true,
+            key: `studio-code-anchor:${id}`,
+          },
+        ),
+      );
+    }
+
+    if (!startCb || range.to > startCb.pos + startCb.node.nodeSize - 1) {
+      decos.push(
+        Decoration.inline(range.from, range.to, {
+          class: isActive
+            ? "studio-comment-highlight is-active"
+            : "studio-comment-highlight",
+          "data-comment-id": id,
+        }),
+      );
+    }
+
+    for (const cb of overlappedCbs) {
+      const existing = codeBlockMeta.get(cb.pos);
+      if (existing) {
+        if (!existing.ids.includes(id)) existing.ids.push(id);
+        if (isActive) existing.isActive = true;
+      } else {
+        codeBlockMeta.set(cb.pos, {
+          pos: cb.pos,
+          end: cb.pos + cb.node.nodeSize,
+          ids: [id],
+          isActive,
+        });
+      }
+    }
+  }
+
+  for (const meta of codeBlockMeta.values()) {
+    decos.push(
+      Decoration.node(meta.pos, meta.end, {
+        class: meta.isActive
+          ? "studio-code-block-comment-highlight is-active"
+          : "studio-code-block-comment-highlight",
+        "data-code-comment-ids": meta.ids.join(" "),
+      }),
+    );
+  }
+
+  return decos;
+}
+
+function resolveCodeBlockLineElement(
+  view: EditorView,
+  cb: { pos: number; node: ProseNode },
+  targetPos: number,
+): { blockEl: HTMLElement; lineEl: HTMLElement | null } | null {
+  const blockDom = view.nodeDOM(cb.pos);
+  if (!(blockDom instanceof HTMLElement)) return null;
+  const clampedTarget = Math.max(
+    cb.pos + 1,
+    Math.min(targetPos, cb.pos + cb.node.nodeSize - 1),
+  );
+  const lineIdx = Math.max(
+    0,
+    view.state.doc.textBetween(cb.pos + 1, clampedTarget, "\n").split("\n")
+      .length - 1,
+  );
+  const lines = blockDom.querySelectorAll<HTMLElement>(".cm-content > .cm-line");
+  return {
+    blockEl: blockDom,
+    lineEl: lines[lineIdx] ?? null,
+  };
+}
+
+export function getSelectionViewportTop(view: EditorView): number | undefined {
+  const { from } = view.state.selection;
+  const cb = findEnclosingCodeBlock(view.state.doc, from);
+  if (cb) {
+    const resolved = resolveCodeBlockLineElement(view, cb, from);
+    if (resolved) {
+      if (resolved.lineEl) {
+        const lineRect = resolved.lineEl.getBoundingClientRect();
+        if (lineRect.height > 0 || lineRect.top > 0) {
+          return lineRect.top;
+        }
+      }
+      const blockRect = resolved.blockEl.getBoundingClientRect();
+      if (blockRect.height > 0 || blockRect.top > 0) {
+        return blockRect.top;
+      }
+    }
+  }
+  try {
+    return view.coordsAtPos(from).top;
+  } catch {
+    return undefined;
+  }
+}
+
 function computeDecorations(
   doc: ProseNode,
   comments: CommentHighlightInput[],
@@ -284,26 +459,21 @@ function computeDecorations(
   }
 
   const indexed = buildIndexedDocText(doc);
-  const decos: Decoration[] = [];
+  const entries: Array<{ id: string; range: { from: number; to: number } }> = [];
 
   for (const item of openComments) {
     if (!item.anchor) continue;
     const range = findBestMatchRange(indexed, item.anchor);
     if (!range) continue;
     rangeByCommentId.set(item.id, range);
-    const isActive = item.id === activeCommentId;
-    decos.push(
-      Decoration.inline(range.from, range.to, {
-        class: isActive
-          ? "studio-comment-highlight is-active"
-          : "studio-comment-highlight",
-        "data-comment-id": item.id,
-      }),
-    );
+    entries.push({ id: item.id, range });
   }
 
   return {
-    decorations: DecorationSet.create(doc, decos),
+    decorations: DecorationSet.create(
+      doc,
+      buildCommentDecorations(doc, entries, activeCommentId),
+    ),
     rangeByCommentId,
   };
 }
@@ -448,7 +618,10 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
           if (tr.docChanged) {
             const isUserEdit = tr.getMeta("addToHistory") !== false;
             const nextComments: CommentHighlightInput[] = [];
-            const decos: Decoration[] = [];
+            const renderedEntries: Array<{
+              id: string;
+              range: { from: number; to: number };
+            }> = [];
             const rangeByCommentId = new Map<string, { from: number; to: number }>();
             const pendingUpdates: CommentAnchorUpdate[] = [];
             let indexedDoc: IndexedDocText | null = null;
@@ -497,15 +670,7 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
                 }
 
                 rangeByCommentId.set(item.id, mapped);
-                const isActive = item.id === prev.activeCommentId;
-                decos.push(
-                  Decoration.inline(mapped.from, mapped.to, {
-                    class: isActive
-                      ? "studio-comment-highlight is-active"
-                      : "studio-comment-highlight",
-                    "data-comment-id": item.id,
-                  }),
-                );
+                renderedEntries.push({ id: item.id, range: mapped });
 
                 const nextTrimmed = anchorSnapshot.exact.trim();
                 const prevTrimmed = item.anchor.exact.trim();
@@ -530,15 +695,7 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
                 const recovered = findBestMatchRange(indexedDoc, item.anchor);
                 if (recovered) {
                   rangeByCommentId.set(item.id, recovered);
-                  const isActive = item.id === prev.activeCommentId;
-                  decos.push(
-                    Decoration.inline(recovered.from, recovered.to, {
-                      class: isActive
-                        ? "studio-comment-highlight is-active"
-                        : "studio-comment-highlight",
-                      "data-comment-id": item.id,
-                    }),
-                  );
+                  renderedEntries.push({ id: item.id, range: recovered });
                   if (isUserEdit) {
                     pendingUpdates.push({
                       commentId: item.id,
@@ -555,7 +712,14 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
             return {
               comments: nextComments,
               activeCommentId: prev.activeCommentId,
-              decorations: DecorationSet.create(newState.doc, decos),
+              decorations: DecorationSet.create(
+                newState.doc,
+                buildCommentDecorations(
+                  newState.doc,
+                  renderedEntries,
+                  prev.activeCommentId,
+                ),
+              ),
               rangeByCommentId,
               pendingUpdates,
             };
@@ -595,6 +759,42 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
             return;
           }
           const { from, to } = editorView.state.selection;
+          const enclosingCb = findEnclosingCodeBlock(editorView.state.doc, from);
+          if (enclosingCb) {
+            const startInfo = resolveCodeBlockLineElement(
+              editorView,
+              enclosingCb,
+              from,
+            );
+            if (startInfo) {
+              const endInfo = resolveCodeBlockLineElement(
+                editorView,
+                enclosingCb,
+                to,
+              );
+              const fallbackRect = startInfo.blockEl.getBoundingClientRect();
+              const rawStart = startInfo.lineEl?.getBoundingClientRect();
+              const startRect =
+                rawStart && (rawStart.height > 0 || rawStart.top > 0)
+                  ? rawStart
+                  : fallbackRect;
+              const rawEnd = endInfo?.lineEl?.getBoundingClientRect();
+              const endRect =
+                rawEnd && (rawEnd.height > 0 || rawEnd.top > 0)
+                  ? rawEnd
+                  : startRect;
+              controller.onSelectionChange({
+                anchor,
+                coords: {
+                  left: Math.min(startRect.left, endRect.left),
+                  right: Math.max(startRect.right, endRect.right),
+                  top: Math.min(startRect.top, endRect.top),
+                  bottom: Math.max(startRect.bottom, endRect.bottom),
+                },
+              });
+              return;
+            }
+          }
           try {
             const startCoords = editorView.coordsAtPos(from);
             const endCoords = editorView.coordsAtPos(to);
@@ -667,8 +867,30 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
             return null;
           }
           const x = editorRect.left + editorRect.width / 2;
-          if (!(view.root.elementFromPoint(x, clientY) instanceof Element)) {
+          const hitEl = view.root.elementFromPoint(x, clientY);
+          if (!(hitEl instanceof Element)) {
             return null;
+          }
+          const hoveredCodeBlockEl = hitEl.closest(".milkdown-code-block");
+          if (
+            hoveredCodeBlockEl instanceof HTMLElement &&
+            view.dom.contains(hoveredCodeBlockEl)
+          ) {
+            let matchedCodeBlock: HoveredBlockInfo | null = null;
+            view.state.doc.descendants((node, pos) => {
+              if (matchedCodeBlock) return false;
+              if (
+                node.type.name === "code_block" &&
+                view.nodeDOM(pos) === hoveredCodeBlockEl
+              ) {
+                if (buildBlockAnchorFromDoc(view.state.doc, pos, node)) {
+                  matchedCodeBlock = { pos, node, el: hoveredCodeBlockEl };
+                }
+                return false;
+              }
+              return true;
+            });
+            if (matchedCodeBlock) return matchedCodeBlock;
           }
           try {
             const coordsResult = view.posAtCoords({ left: x, top: clientY });
@@ -859,6 +1081,25 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
           commentBtnEl.addEventListener("click", onButtonClick);
         }
 
+        const onCodeBlockClick = (event: MouseEvent) => {
+          const target = event.target;
+          if (!(target instanceof Element)) return;
+          const cbEl = target.closest(
+            ".milkdown-code-block[data-code-comment-ids]",
+          );
+          if (!cbEl) return;
+          const ids = (cbEl.getAttribute("data-code-comment-ids") ?? "")
+            .split(/\s+/)
+            .filter((id) => id && id !== "__pending_selection__");
+          if (
+            ids.length > 0 &&
+            (!latestActiveId || !ids.includes(latestActiveId))
+          ) {
+            controller.onSelectComment(ids[0]!);
+          }
+        };
+        editorView.dom.addEventListener("click", onCodeBlockClick);
+
         controller.setActionsCallback?.({
           refreshHighlights: (comments, activeCommentId) => {
             latestComments = comments;
@@ -885,12 +1126,30 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
             const pluginState = COMMENT_ANCHOR_KEY.getState(boundView.state);
             const range = pluginState?.rangeByCommentId.get(commentId);
             if (!range) return false;
-            const tr = boundView.state.tr
-              .setSelection(
-                TextSelection.create(boundView.state.doc, range.from, range.to),
-              )
-              .setMeta("addToHistory", false);
-            boundView.dispatch(tr);
+            try {
+              const tr = boundView.state.tr
+                .setSelection(
+                  TextSelection.create(boundView.state.doc, range.from, range.to),
+                )
+                .setMeta("addToHistory", false);
+              boundView.dispatch(tr);
+            } catch {
+              // Selection may not map directly into an uninitialized NodeView
+            }
+            const cb = findEnclosingCodeBlock(boundView.state.doc, range.from);
+            if (cb) {
+              const resolved = resolveCodeBlockLineElement(
+                boundView,
+                cb,
+                range.from,
+              );
+              const scrollTarget = resolved?.lineEl ?? resolved?.blockEl ?? null;
+              scrollTarget?.scrollIntoView({
+                block: "center",
+                behavior: "smooth",
+              });
+              return true;
+            }
             try {
               const dom = boundView.domAtPos(range.from).node;
               const el =
@@ -933,6 +1192,7 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
               pointerRaf = 0;
             }
             clearHideTimer();
+            editorView.dom.removeEventListener("click", onCodeBlockClick);
             editorView.dom.removeEventListener("pointermove", onEditorPointerMove);
             editorView.dom.removeEventListener("pointerleave", onEditorPointerLeave);
             editorView.dom.removeEventListener("keydown", onEditorHideEvent);

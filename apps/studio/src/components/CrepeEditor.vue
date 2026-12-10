@@ -135,6 +135,7 @@ import {
 import {
   buildSelectionAnchorFromView,
   createCommentAnchorFeature,
+  getSelectionViewportTop,
   STUDIO_COMMENT_ICON_SVG,
   type CommentAnchorFeatureActions,
   type CommentAnchorUpdate,
@@ -739,12 +740,7 @@ async function mountEditor() {
               const view = ctx.get(editorViewCtx);
               const anchor = buildSelectionAnchorFromView(view);
               if (!anchor) return;
-              let topCoord: number | undefined;
-              try {
-                topCoord = view.coordsAtPos(view.state.selection.from).top;
-              } catch {
-                topCoord = undefined;
-              }
+              const topCoord = getSelectionViewportTop(view);
               hideCrepeToolbar(view);
               emit("create-selection-comment", anchor, topCoord);
             },
@@ -974,17 +970,17 @@ function onEditorKeydown(event: KeyboardEvent) {
   if (props.readonly) return;
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m") {
     const view = liveView();
-    if (!view || !view.hasFocus()) return;
+    if (!view) return;
+    const activeEl = document.activeElement;
+    const focusInEditor =
+      view.hasFocus() ||
+      (activeEl instanceof Node && view.dom.contains(activeEl));
+    if (!focusInEditor) return;
     const anchor = commentAnchorActions?.getCurrentSelectionAnchor();
     if (anchor) {
       event.preventDefault();
       hideCrepeToolbar(view);
-      let topCoord: number | undefined;
-      try {
-        topCoord = view.coordsAtPos(view.state.selection.from).top;
-      } catch {
-        topCoord = undefined;
-      }
+      const topCoord = getSelectionViewportTop(view);
       emit("create-selection-comment", anchor, topCoord);
     }
   }

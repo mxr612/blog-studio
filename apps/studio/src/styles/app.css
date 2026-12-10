@@ -3064,6 +3064,47 @@ textarea {
   border-bottom-color: var(--accent);
 }
 
+.studio-comment-block-anchor {
+  display: block;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.milkdown .milkdown-code-block.studio-code-block-comment-highlight {
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, #c88719, transparent 22%),
+    0 0 0 1px color-mix(in srgb, #e5a93c, transparent 58%);
+  background: color-mix(in srgb, #e5a93c, var(--crepe-color-surface) 92%);
+  transition:
+    box-shadow 0.15s ease,
+    background 0.15s ease;
+}
+
+.milkdown .milkdown-code-block.studio-code-block-comment-highlight.is-active {
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 0 0 1px color-mix(in srgb, var(--accent), transparent 38%);
+  background: color-mix(in srgb, var(--accent), var(--crepe-color-surface) 90%);
+}
+
+:root.dark .milkdown .milkdown-code-block.studio-code-block-comment-highlight {
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, #e2b56c, transparent 25%),
+    0 0 0 1px color-mix(in srgb, #e2b56c, transparent 62%);
+  background: color-mix(in srgb, #e2b56c, var(--crepe-color-surface) 92%);
+}
+
+:root.dark .milkdown .milkdown-code-block.studio-code-block-comment-highlight.is-active {
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 0 0 1px color-mix(in srgb, var(--accent), transparent 36%);
+  background: color-mix(in srgb, var(--accent), var(--crepe-color-surface) 88%);
+}
+
 .milkdown .studio-block-comment-handle[data-show="false"] {
   opacity: 0;
   pointer-events: none;
