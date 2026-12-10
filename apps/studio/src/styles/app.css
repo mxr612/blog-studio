@@ -3496,6 +3496,124 @@ textarea {
   opacity: 0.65;
 }
 
+/* Merged conversation settings button: permission icon + "model · thinking" */
+.agent-footer-settings-btn {
+  gap: 5px;
+  max-width: 100%;
+  padding: 0 6px;
+}
+
+.agent-footer-settings-btn .agent-footer-control-model-label {
+  max-width: 150px;
+}
+
+.agent-footer-chevron {
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+
+.agent-perm-icon {
+  flex-shrink: 0;
+}
+
+.agent-perm-icon.is-ask {
+  color: var(--warning, #b7791f);
+}
+
+.agent-perm-icon.is-auto {
+  color: var(--accent);
+}
+
+.agent-settings-popover {
+  width: 272px;
+  padding: 6px;
+  gap: 3px;
+}
+
+.agent-settings-popover-models {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.agent-settings-popover .agent-footer-popover-item {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 5px 8px;
+}
+
+.agent-settings-popover .agent-footer-popover-check {
+  margin-top: 0;
+}
+
+.agent-settings-popover .agent-footer-popover-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-footer-popover-meta {
+  flex-shrink: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.agent-settings-popover-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border);
+}
+
+.agent-settings-popover-segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 2px;
+  margin: 0 2px 4px;
+  border-radius: 8px;
+  background: var(--panel-alt);
+}
+
+.agent-settings-popover-segmented button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.agent-settings-popover-segmented button:hover {
+  color: var(--text);
+}
+
+.agent-settings-popover-segmented button.active {
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+.agent-settings-popover-desc {
+  padding: 0 8px 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 .agent-footer-popover-head {
   padding: 4px 8px 5px;
   font-size: 10.5px;
