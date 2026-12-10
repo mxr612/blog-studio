@@ -260,42 +260,6 @@
             </div>
           </div>
 
-          <div class="field-group">
-            <span class="field-label">授权策略</span>
-            <div class="segmented segmented-full" role="group" aria-label="授权策略">
-              <button
-                type="button"
-                :class="{ active: editPermission === 'propose' }"
-                @click="editPermission = 'propose'"
-              >
-                建议
-              </button>
-              <button
-                type="button"
-                :class="{ active: editPermission === 'ask' }"
-                @click="editPermission = 'ask'"
-              >
-                执行前询问
-              </button>
-              <button
-                type="button"
-                :class="{ active: editPermission === 'auto' }"
-                @click="editPermission = 'auto'"
-              >
-                自动执行
-              </button>
-            </div>
-            <span class="agent-field-hint">
-              {{
-                editPermission === "propose"
-                  ? "仅生成正文修改建议卡片，允许只读读取本地文件与 Skill，不允许直接改正文或执行本地 CLI 命令。"
-                  : editPermission === "ask"
-                    ? "助手尝试直接改写正文或执行本地 CLI 命令前，会在评论内弹出确认卡片（经 Pi beforeToolCall 拦截鉴权）。"
-                    : "允许助手直接改写正文并执行本地 CLI 命令；每次修改正文前会自动保存本地编辑历史。"
-              }}
-            </span>
-          </div>
-
           <div class="modal-footer">
             <button
               type="button"
@@ -332,7 +296,6 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type {
   AgentCacheRetention,
-  AgentEditPermission,
   AgentProviderId,
   AgentProviderPreset,
   AgentSettingsInput,
@@ -365,7 +328,6 @@ const piProvider = ref("");
 const piModel = ref("");
 const cacheRetention = ref<AgentCacheRetention>("short");
 const thinkingLevel = ref<AgentThinkingLevel>("off");
-const editPermission = ref<AgentEditPermission>("propose");
 const saving = ref(false);
 const testing = ref(false);
 const rescanning = ref(false);
@@ -431,7 +393,6 @@ async function loadCurrent() {
     ensurePiSelectionSynced(localPi.value);
     cacheRetention.value = view.cacheRetention;
     thinkingLevel.value = view.thinkingLevel;
-    editPermission.value = view.editPermission ?? "propose";
     hasSavedApiKey.value = view.hasApiKey;
     savedApiKeyMask.value = view.apiKeyMask;
   } catch (err) {
@@ -507,7 +468,6 @@ function buildPayload(): AgentSettingsInput {
     piModel: piModel.value.trim(),
     cacheRetention: cacheRetention.value,
     thinkingLevel: thinkingLevel.value,
-    editPermission: editPermission.value,
   };
   if (clearApiKey.value) {
     payload.clearApiKey = true;
