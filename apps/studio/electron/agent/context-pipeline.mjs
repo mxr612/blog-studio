@@ -149,7 +149,11 @@ function buildTurnContextText({
         if (resolved.contextBefore) {
           parts.push(`前文语境：...${resolved.contextBefore.slice(-120)}`);
         }
-        parts.push(`选中原文：\n\`\`\`\n${resolved.matchedText}\n\`\`\``);
+        parts.push(
+          resolved.matchedText
+            ? `选中原文：\n\`\`\`\n${resolved.matchedText}\n\`\`\``
+            : `选中原文：（原选区内容已被删除，批注保留在 L${resolved.startLine} 前后文交界处；新写在此处的内容会归入本选区）`,
+        );
         if (resolved.contextAfter) {
           parts.push(`后文语境：${resolved.contextAfter.slice(0, 120)}...`);
         }
@@ -168,7 +172,9 @@ function buildTurnContextText({
         }
       } else {
         parts.push("状态：原文选区已被修改或删除（已分离）");
-        parts.push(`原选中文本：\n\`\`\`\n${thread.anchor.exact}\n\`\`\``);
+        if (String(thread.anchor.exact ?? "").trim()) {
+          parts.push(`原选中文本：\n\`\`\`\n${thread.anchor.exact}\n\`\`\``);
+        }
       }
     } else {
       parts.push("");
@@ -227,7 +233,11 @@ function buildTurnContextText({
     anchorStatus = resolved.status;
     if (resolved.status === "attached") {
       parts.push(`当前选区重定位：L${resolved.startLine}-L${resolved.endLine}`);
-      parts.push(`当前选区文本：\n\`\`\`\n${resolved.matchedText}\n\`\`\``);
+      parts.push(
+        resolved.matchedText
+          ? `当前选区文本：\n\`\`\`\n${resolved.matchedText}\n\`\`\``
+          : `当前选区文本：（原选区内容已被删除，批注保留在 L${resolved.startLine} 前后文交界处）`,
+      );
       const headingIdx = findHeadingIndexForLine(outline, resolved.startLine);
       const nearby = findNearbyNotes(activeNotes, {
         startLine: resolved.startLine,

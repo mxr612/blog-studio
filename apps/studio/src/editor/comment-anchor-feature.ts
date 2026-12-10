@@ -145,12 +145,85 @@ function normalizeIndexedTextWithMap(text: string): {
   return { normalized: normalized.trimEnd(), origIndexMap };
 }
 
+/**
+ * A comment whose selected text was deleted keeps an empty `exact` and is
+ * located by the junction of its `prefix` and `suffix`, so any anchor counts.
+ */
+function isLocatableAnchor(
+  anchor: SelectionAnchor | null | undefined,
+): anchor is SelectionAnchor {
+  return Boolean(anchor);
+}
+
+function indexToPmPos(indexed: IndexedDocText, idx: number, preferLeft: boolean) {
+  if (preferLeft && idx > 0) {
+    const prev = indexed.pmPos[idx - 1];
+    if (prev !== undefined && indexed.text[idx - 1] !== "\n") return prev + 1;
+  }
+  const at = indexed.pmPos[idx];
+  if (at !== undefined) return at;
+  const last = indexed.pmPos[indexed.pmPos.length - 1];
+  return last === undefined ? null : last + 1;
+}
+
+function findCollapsedRange(
+  indexed: IndexedDocText,
+  anchor: SelectionAnchor,
+): { from: number; to: number } | null {
+  const text = indexed.text;
+  const prefix = String(anchor.prefix ?? "").replace(/\r\n?/g, "\n");
+  const suffix = String(anchor.suffix ?? "").replace(/\r\n?/g, "\n");
+  const approx = Number(anchor.approxCharOffset ?? 0);
+
+  if (!prefix.trim() && !suffix.trim()) {
+    if (text.length === 0) return null;
+    const idx = Math.max(0, Math.min(text.length, approx));
+    const pos = indexToPmPos(indexed, idx, true);
+    return pos === null ? null : { from: pos, to: pos };
+  }
+
+  for (const len of [64, 24, 8]) {
+    const pTail = prefix.slice(-len).trimStart();
+    const sHead = suffix.slice(0, len).trimEnd();
+    let best: { idx: number; score: number; viaPrefix: boolean } | null = null;
+    const consider = (idx: number, viaPrefix: boolean) => {
+      let score = 0;
+      if (pTail && text.slice(Math.max(0, idx - pTail.length), idx) === pTail) {
+        score += pTail.length * 2;
+      }
+      if (sHead && text.startsWith(sHead, idx)) score += sHead.length * 2;
+      score -= Math.abs(idx - approx) * 0.001;
+      if (!best || score > best.score) best = { idx, score, viaPrefix };
+    };
+    if (pTail) {
+      let i = text.indexOf(pTail);
+      while (i >= 0) {
+        consider(i + pTail.length, true);
+        i = text.indexOf(pTail, i + 1);
+      }
+    }
+    if (sHead) {
+      let i = text.indexOf(sHead);
+      while (i >= 0) {
+        consider(i, false);
+        i = text.indexOf(sHead, i + 1);
+      }
+    }
+    if (best) {
+      const hit = best as { idx: number; viaPrefix: boolean };
+      const pos = indexToPmPos(indexed, hit.idx, hit.viaPrefix);
+      return pos === null ? null : { from: pos, to: pos };
+    }
+  }
+  return null;
+}
+
 function findBestMatchRange(
   indexed: IndexedDocText,
   anchor: SelectionAnchor,
 ): { from: number; to: number } | null {
   const exact = String(anchor.exact ?? "").replace(/\r\n?/g, "\n");
-  if (!exact.trim()) return null;
+  if (!exact.trim()) return findCollapsedRange(indexed, anchor);
 
   const approx = Number(anchor.approxCharOffset ?? 0);
   const occurrences: number[] = [];
@@ -230,6 +303,23 @@ function findBestMatchRange(
   return to > from ? { from, to } : null;
 }
 
+/**
+ * Map a comment range through edits as if it were delimited by two "open"
+ * tags: insertions touching either boundary extend the range, and deleting
+ * everything inside collapses it to a point instead of losing it.
+ *
+ * `from` sticks left (assoc -1) and `to` sticks right (assoc 1), matching
+ * ProseMirror semantics: a pure insertion at a boundary is absorbed, while a
+ * replacement of text that merely touches the boundary is not.
+ */
+/** Locate a stored anchor (text quote or collapsed point) in a document. */
+export function resolveCommentRangeInDoc(
+  doc: ProseNode,
+  anchor: SelectionAnchor,
+): { from: number; to: number } | null {
+  return findBestMatchRange(buildIndexedDocText(doc), anchor);
+}
+
 export function mapProseMirrorRangeThroughStepMaps(
   from: number,
   to: number,
@@ -237,40 +327,16 @@ export function mapProseMirrorRangeThroughStepMaps(
 ): { from: number; to: number } | null {
   let curFrom = from;
   let curTo = to;
+  if (curTo < curFrom) return null;
 
   for (const stepMap of maps) {
-    if (curTo <= curFrom) return null;
-    let nextFrom = stepMap.map(curFrom, 1);
-    let nextTo = stepMap.map(curTo, -1);
-    let deletedFully = false;
-
-    stepMap.forEach((oldStart, oldEnd, newStart, newEnd) => {
-      if (deletedFully) return;
-      if (oldEnd <= oldStart) return;
-      if (oldEnd <= curFrom || oldStart >= curTo) return;
-
-      if (oldStart <= curFrom && oldEnd >= curTo) {
-        if (newEnd > newStart) {
-          nextFrom = newStart;
-          nextTo = newEnd;
-        } else {
-          deletedFully = true;
-        }
-      } else if (oldStart <= curFrom && oldEnd > curFrom) {
-        nextFrom = newStart;
-      } else if (oldStart < curTo && oldEnd >= curTo) {
-        nextTo = newEnd;
-      }
-    });
-
-    if (deletedFully || nextTo <= nextFrom) {
-      return null;
-    }
+    const nextFrom = stepMap.map(curFrom, -1);
+    const nextTo = stepMap.map(curTo, 1);
     curFrom = nextFrom;
-    curTo = nextTo;
+    curTo = Math.max(nextFrom, nextTo);
   }
 
-  return curTo > curFrom ? { from: curFrom, to: curTo } : null;
+  return { from: curFrom, to: curTo };
 }
 
 export function findEnclosingCodeBlock(
@@ -353,7 +419,32 @@ export function buildCommentDecorations(
       );
     }
 
-    if (!startCb || range.to > startCb.pos + startCb.node.nodeSize - 1) {
+    if (range.to <= range.from) {
+      // Collapsed comment (its text was deleted): keep a point marker where the
+      // two boundaries now meet so typing there re-fills the range.
+      if (!startCb) {
+        decos.push(
+          Decoration.widget(
+            range.from,
+            () => {
+              const el = document.createElement("span");
+              el.className = isActive
+                ? "studio-comment-point is-active"
+                : "studio-comment-point";
+              el.setAttribute("data-comment-id", id);
+              el.setAttribute("contenteditable", "false");
+              el.title = "批注原文已删除，在此处输入的内容会归入该批注";
+              return el;
+            },
+            {
+              side: -1,
+              ignoreSelection: true,
+              key: `studio-comment-point:${id}:${isActive ? 1 : 0}`,
+            },
+          ),
+        );
+      }
+    } else if (!startCb || range.to > startCb.pos + startCb.node.nodeSize - 1) {
       decos.push(
         Decoration.inline(range.from, range.to, {
           class: isActive
@@ -451,7 +542,7 @@ function computeDecorations(
   rangeByCommentId: Map<string, { from: number; to: number }>;
 } {
   const openComments = comments.filter(
-    (c) => c.status === "open" && c.anchor && c.anchor.exact.trim().length > 0,
+    (c) => c.status === "open" && isLocatableAnchor(c.anchor),
   );
   const rangeByCommentId = new Map<string, { from: number; to: number }>();
   if (openComments.length === 0) {
@@ -523,6 +614,25 @@ export function buildSelectionAnchorFromDoc(
     suffix,
     headingPath,
     approxCharOffset,
+  };
+}
+
+/** Anchor for a comment whose range collapsed to a single position. */
+export function buildCollapsedAnchorFromDoc(
+  doc: ProseNode,
+  pos: number,
+): SelectionAnchor {
+  const safe = Math.max(0, Math.min(pos, doc.content.size));
+  return {
+    exact: "",
+    prefix: doc
+      .textBetween(Math.max(0, safe - 96), safe, "\n", " ")
+      .slice(-64),
+    suffix: doc
+      .textBetween(safe, Math.min(doc.content.size, safe + 96), "\n", " ")
+      .slice(0, 64),
+    headingPath: extractHeadingPathAt(doc, safe),
+    approxCharOffset: doc.textBetween(0, safe, "\n", " ").length,
   };
 }
 
@@ -628,7 +738,7 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
             const docSize = newState.doc.content.size;
 
             for (const item of prev.comments) {
-              if (item.status !== "open" || !item.anchor || !item.anchor.exact.trim()) {
+              if (item.status !== "open" || !isLocatableAnchor(item.anchor)) {
                 nextComments.push(item);
                 continue;
               }
@@ -644,17 +754,13 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
                 if (mapped) {
                   const clampedFrom = Math.max(0, Math.min(mapped.from, docSize));
                   const clampedTo = Math.max(clampedFrom, Math.min(mapped.to, docSize));
-                  mapped = clampedTo > clampedFrom ? { from: clampedFrom, to: clampedTo } : null;
-                  if (mapped) {
-                    anchorSnapshot = buildSelectionAnchorFromDoc(
-                      newState.doc,
-                      mapped.from,
-                      mapped.to,
-                    );
-                    if (!anchorSnapshot) {
-                      mapped = null;
-                    }
-                  }
+                  mapped = { from: clampedFrom, to: clampedTo };
+                  // Deleted (or whitespace-only) content collapses to a point
+                  anchorSnapshot =
+                    (clampedTo > clampedFrom
+                      ? buildSelectionAnchorFromDoc(newState.doc, clampedFrom, clampedTo)
+                      : null) ??
+                    buildCollapsedAnchorFromDoc(newState.doc, clampedFrom);
                 }
 
                 if (!mapped || !anchorSnapshot) {
@@ -675,10 +781,19 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
                 const nextTrimmed = anchorSnapshot.exact.trim();
                 const prevTrimmed = item.anchor.exact.trim();
                 const prevStripped = stripMarkdownForAnchorMatch(item.anchor.exact);
+                // A collapsed anchor is identified only by its surroundings, so
+                // keep them fresh while the text around the point is edited.
+                const collapsedContextChanged =
+                  !nextTrimmed &&
+                  !prevTrimmed &&
+                  (anchorSnapshot.prefix.slice(-24) !==
+                    String(item.anchor.prefix ?? "").slice(-24) ||
+                    anchorSnapshot.suffix.slice(0, 24) !==
+                      String(item.anchor.suffix ?? "").slice(0, 24));
                 if (
                   isUserEdit &&
-                  nextTrimmed !== prevTrimmed &&
-                  nextTrimmed !== prevStripped
+                  ((nextTrimmed !== prevTrimmed && nextTrimmed !== prevStripped) ||
+                    collapsedContextChanged)
                 ) {
                   nextComments.push({ ...item, anchor: anchorSnapshot });
                   pendingUpdates.push({

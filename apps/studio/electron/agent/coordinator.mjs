@@ -552,7 +552,12 @@ export function createWritingAgentCoordinator(options = {}) {
         appliedEdit,
         note.anchor,
       );
-      if (rebased.changed && rebased.status === "attached") {
+      // Inline notes are line hints, not boundaries; drop them with their text
+      if (
+        rebased.changed &&
+        rebased.status === "attached" &&
+        rebased.anchor?.exact?.trim()
+      ) {
         db.upsertNote(scope, docKey, {
           id: note.id,
           sectionHeading: note.sectionHeading,

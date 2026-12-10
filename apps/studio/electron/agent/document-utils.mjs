@@ -417,6 +417,49 @@ function stripFormattingWithIndexMap(text) {
  *   approxCharOffset?: number,
  * } | null | undefined} anchor
  */
+/**
+ * Find the junction of `prefix` and `suffix` for a collapsed anchor, trying
+ * progressively shorter context so rendered-text anchors (from the editor)
+ * still match Markdown source. Returns `null` when neither side is found.
+ *
+ * @param {string} text
+ * @param {string} prefix
+ * @param {string} suffix
+ * @param {number} approx
+ * @returns {number | null}
+ */
+function findCollapsedAnchorOffset(text, prefix, suffix, approx) {
+  if (!prefix.trim() && !suffix.trim()) {
+    return Math.max(0, Math.min(text.length, Math.round(approx)));
+  }
+  for (const len of [64, 24, 8]) {
+    const pTail = prefix.slice(-len).trimStart();
+    const sHead = suffix.slice(0, len).trimEnd();
+    let bestOffset = -1;
+    let bestScore = -Infinity;
+    const consider = (offset) => {
+      let score = 0;
+      if (pTail && text.slice(Math.max(0, offset - pTail.length), offset) === pTail) {
+        score += pTail.length * 2;
+      }
+      if (sHead && text.startsWith(sHead, offset)) score += sHead.length * 2;
+      score -= Math.abs(offset - approx) * 0.001;
+      if (score > bestScore) {
+        bestScore = score;
+        bestOffset = offset;
+      }
+    };
+    if (pTail) {
+      for (const occ of findAllOccurrences(text, pTail)) consider(occ + pTail.length);
+    }
+    if (sHead) {
+      for (const occ of findAllOccurrences(text, sHead)) consider(occ);
+    }
+    if (bestOffset >= 0) return bestOffset;
+  }
+  return null;
+}
+
 export function resolveAnchorInMarkdown(markdown, anchor) {
   const text = String(markdown ?? "").replace(/\r\n?/g, "\n");
   const exact = typeof anchor?.exact === "string" ? anchor.exact.replace(/\r\n?/g, "\n") : "";
@@ -426,19 +469,6 @@ export function resolveAnchorInMarkdown(markdown, anchor) {
     typeof anchor?.approxCharOffset === "number" && Number.isFinite(anchor.approxCharOffset)
       ? anchor.approxCharOffset
       : 0;
-
-  if (!exact.trim()) {
-    return {
-      status: /** @type {const} */ ("detached"),
-      startOffset: -1,
-      endOffset: -1,
-      startLine: 0,
-      endLine: 0,
-      matchedText: "",
-      contextBefore: prefix,
-      contextAfter: suffix,
-    };
-  }
 
   const { lineStarts } = splitLinesWithOffsets(text);
   const buildAttached = (startOffset, endOffset) => ({
@@ -451,6 +481,23 @@ export function resolveAnchorInMarkdown(markdown, anchor) {
     contextBefore: text.slice(Math.max(0, startOffset - 96), startOffset),
     contextAfter: text.slice(endOffset, Math.min(text.length, endOffset + 96)),
   });
+
+  if (!exact.trim()) {
+    // Collapsed anchor: its text was deleted; locate the point where the
+    // prefix ends and the suffix begins.
+    const point = findCollapsedAnchorOffset(text, prefix, suffix, approx);
+    if (point !== null) return buildAttached(point, point);
+    return {
+      status: /** @type {const} */ ("detached"),
+      startOffset: -1,
+      endOffset: -1,
+      startLine: 0,
+      endLine: 0,
+      matchedText: "",
+      contextBefore: prefix,
+      contextAfter: suffix,
+    };
+  }
 
   // Tier 1 & Tier 2: exact substring match scored by surroundings + proximity
   const exactMatches = findAllOccurrences(text, exact);
@@ -924,12 +971,20 @@ export function rebaseAnchorForMarkdownEdit(prevBody, nextBody, edit, anchor) {
   let newStart = anchorStart;
   let newEnd = anchorEnd;
 
-  if (effStart >= anchorEnd) {
-    // Disjoint edit strictly after anchor
+  // The anchor behaves like two open tags: a pure insertion touching either
+  // boundary is absorbed into the range, and deleting everything inside
+  // collapses it to a point instead of detaching it.
+  const isPureInsertion = effStart === effEnd;
+
+  if (isPureInsertion && effStart >= anchorStart && effStart <= anchorEnd) {
+    newStart = anchorStart;
+    newEnd = anchorEnd + delta;
+  } else if (effStart >= anchorEnd) {
+    // Disjoint edit after anchor
     newStart = anchorStart;
     newEnd = anchorEnd;
   } else if (effEnd <= anchorStart) {
-    // Disjoint edit strictly before anchor
+    // Disjoint edit before anchor
     newStart = anchorStart + delta;
     newEnd = anchorEnd + delta;
   } else if (effReplacement.length === 0) {
@@ -953,11 +1008,8 @@ export function rebaseAnchorForMarkdownEdit(prevBody, nextBody, edit, anchor) {
   }
 
   if (newEnd <= newStart) {
-    return {
-      changed: true,
-      status: /** @type {const} */ ("detached"),
-      anchor,
-    };
+    // Everything inside was deleted: collapse to a point at the deletion site
+    newEnd = newStart;
   }
 
   const nextExact = normalizedNext.slice(newStart, newEnd);
