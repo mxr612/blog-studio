@@ -896,6 +896,29 @@ textarea {
   pointer-events: none;
 }
 
+.topbar-mode-btn {
+  height: 30px;
+  padding: 0 9px;
+  gap: 5px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.topbar-mode-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent), transparent 65%);
+}
+
+.topbar-mode-icon {
+  width: 14px;
+  height: 14px;
+  display: block;
+  flex-shrink: 0;
+}
+
 .btn-danger {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger), transparent 60%);
@@ -1916,6 +1939,39 @@ textarea {
 .document-sheet.has-doc-references .crepe-host .milkdown .ProseMirror {
   padding: 4px 0 48px !important;
   min-height: 200px;
+}
+
+.markdown-source-wrap {
+  padding-top: 8px;
+  padding-bottom: 120px;
+}
+
+.document-sheet.has-doc-references .markdown-source-wrap {
+  padding-bottom: 24px;
+}
+
+.markdown-source-input {
+  display: block;
+  width: 100%;
+  min-height: 460px;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.75;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  padding: 0;
+  margin: 0;
+}
+
+.markdown-source-input::placeholder {
+  color: color-mix(in srgb, var(--muted), transparent 35%);
 }
 
 .crepe-host .milkdown .ProseMirror:not(.virtual-cursor-enabled) {
