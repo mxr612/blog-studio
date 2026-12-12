@@ -330,31 +330,38 @@ function findCollapsedRange(
   );
 }
 
-function buildBigramCounts(str: string): Map<string, number> {
-  const counts = new Map<string, number>();
-  if (str.length < 2) {
-    if (str.length === 1) counts.set(str, 1);
-    return counts;
-  }
+/**
+ * Encode adjacent UTF-16 code-unit pairs as 32-bit integers to avoid substring allocations.
+ */
+function buildBigramCodeCounts(str: string): Map<number, number> {
+  const counts = new Map<number, number>();
   for (let i = 0; i < str.length - 1; i += 1) {
-    const bg = str.slice(i, i + 2);
-    counts.set(bg, (counts.get(bg) ?? 0) + 1);
+    const code = (str.charCodeAt(i) << 16) | str.charCodeAt(i + 1);
+    counts.set(code, (counts.get(code) ?? 0) + 1);
   }
   return counts;
 }
 
-function diceBigramSimilarity(a: string, b: string): number {
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
-  const mapA = buildBigramCounts(a);
-  const mapB = buildBigramCounts(b);
+function diceRangeAgainstNeedleMap(
+  hay: string,
+  start: number,
+  end: number,
+  needleLen: number,
+  needleMap: Map<number, number>,
+): number {
+  const len = end - start;
+  if (needleLen < 2 || len < 2) return 0;
+  const candCounts = new Map<number, number>();
   let overlap = 0;
-  for (const [bg, countA] of mapA) {
-    const countB = mapB.get(bg) ?? 0;
-    if (countB > 0) overlap += Math.min(countA, countB);
+  for (let i = start; i < end - 1; i += 1) {
+    const code = (hay.charCodeAt(i) << 16) | hay.charCodeAt(i + 1);
+    const targetCount = needleMap.get(code) ?? 0;
+    if (targetCount === 0) continue;
+    const nextCount = (candCounts.get(code) ?? 0) + 1;
+    candCounts.set(code, nextCount);
+    if (nextCount <= targetCount) overlap += 1;
   }
-  const total = a.length - 1 + (b.length - 1);
+  const total = needleLen - 1 + (len - 1);
   return total > 0 ? (2 * overlap) / total : 0;
 }
 
@@ -381,39 +388,216 @@ function boundedLevenshteinDistance(a: string, b: string): number {
   return prev[m] ?? Math.max(n, m);
 }
 
-function computeQuoteSimilarity(needle: string, cand: string): number {
-  const dice = diceBigramSimilarity(needle, cand);
-  if (dice < 0.45) return dice;
-  const maxLen = Math.max(needle.length, cand.length);
-  if (maxLen <= 320) {
-    const editSim = 1 - boundedLevenshteinDistance(needle, cand) / maxLen;
-    return 0.45 * dice + 0.55 * editSim;
+function computeProseFuzzyContextAdjustment(
+  hay: string,
+  sIdx: number,
+  eIdx: number,
+  cleanPrefix: string,
+  cleanSuffix: string,
+  origPos: number,
+  approx: number,
+): number {
+  let ctxBonus = 0;
+  if (cleanPrefix) {
+    const pTail = cleanPrefix.slice(-16);
+    const actualBefore = hay
+      .slice(Math.max(0, sIdx - pTail.length - 1), sIdx)
+      .trimEnd();
+    if (
+      pTail &&
+      actualBefore.endsWith(pTail.slice(-Math.min(8, pTail.length)))
+    ) {
+      ctxBonus += 0.04;
+    }
   }
-  return dice;
+  if (cleanSuffix) {
+    const sHead = cleanSuffix.slice(0, 16);
+    const actualAfter = hay.slice(eIdx, eIdx + sHead.length + 1).trimStart();
+    if (
+      sHead &&
+      actualAfter.startsWith(sHead.slice(0, Math.min(8, sHead.length)))
+    ) {
+      ctxBonus += 0.04;
+    }
+  }
+  return ctxBonus - Math.abs(origPos - approx) * 0.00001;
+}
+
+const MAX_PROSE_FUZZY_BOUNDARIES = 48;
+const MAX_PROSE_FUZZY_HINT_BOUNDARIES = 20;
+
+function addProseSnippetBoundaryHits(
+  regionStr: string,
+  regionStart: number,
+  snippet: string,
+  maxHits: number,
+  targetSet: Set<number>,
+  offsetAdd: number,
+  fromEnd = false,
+): number {
+  if (!snippet || targetSet.size >= MAX_PROSE_FUZZY_HINT_BOUNDARIES) return 0;
+  let added = 0;
+  if (!fromEnd) {
+    let fromIdx = 0;
+    while (added < maxHits && targetSet.size < MAX_PROSE_FUZZY_HINT_BOUNDARIES) {
+      const hit = regionStr.indexOf(snippet, fromIdx);
+      if (hit < 0) break;
+      targetSet.add(regionStart + hit + offsetAdd);
+      added += 1;
+      fromIdx = hit + 1;
+    }
+  } else {
+    let fromIdx = regionStr.length;
+    while (
+      added < maxHits &&
+      targetSet.size < MAX_PROSE_FUZZY_HINT_BOUNDARIES &&
+      fromIdx >= 0
+    ) {
+      const hit = regionStr.lastIndexOf(snippet, fromIdx);
+      if (hit < 0) break;
+      targetSet.add(regionStart + hit + offsetAdd);
+      added += 1;
+      fromIdx = hit - 1;
+    }
+  }
+  return added;
+}
+
+function mergeProseBoundedBoundaries(
+  prioritySet: Set<number>,
+  structSet: Set<number>,
+  regionStart: number,
+  regionEnd: number,
+): number[] {
+  const out = new Set<number>(prioritySet);
+  const remainingBudget = Math.max(0, MAX_PROSE_FUZZY_BOUNDARIES - out.size);
+  if (remainingBudget > 0 && structSet.size > 0) {
+    const structArr = [...structSet]
+      .filter((p) => !out.has(p))
+      .sort((a, b) => a - b);
+    if (structArr.length <= remainingBudget) {
+      for (const p of structArr) out.add(p);
+    } else {
+      const step = structArr.length / remainingBudget;
+      for (let k = 0; k < remainingBudget; k += 1) {
+        const val =
+          structArr[Math.min(structArr.length - 1, Math.floor(k * step))];
+        if (val !== undefined) out.add(val);
+      }
+    }
+  }
+  // Sparse stride fallback for long punctuation-free CJK stretches so Stage 2 polish can land
+  if (out.size < 12 && regionEnd - regionStart >= 16) {
+    const targetCount = 16 - out.size;
+    const span = regionEnd - regionStart;
+    for (let k = 1; k <= targetCount; k += 1) {
+      out.add(regionStart + Math.round((span * k) / (targetCount + 1)));
+    }
+  }
+  return [...out].sort((a, b) => a - b);
 }
 
 function collectFuzzyBoundaries(
   hay: string,
   regionStart: number,
   regionEnd: number,
+  needle: string,
+  cleanPrefix: string,
+  cleanSuffix: string,
 ): { starts: number[]; ends: number[] } {
-  const starts = new Set<number>([regionStart]);
-  const ends = new Set<number>([regionEnd]);
+  const regionStr = hay.slice(regionStart, regionEnd);
+  const priorityStarts = new Set<number>([regionStart]);
+  const priorityEnds = new Set<number>([regionEnd]);
+
+  for (const len of [6, 3, 2]) {
+    if (needle.length >= len) {
+      addProseSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        needle.slice(0, len),
+        3,
+        priorityStarts,
+        0,
+        false,
+      );
+      addProseSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        needle.slice(-len),
+        3,
+        priorityEnds,
+        len,
+        true,
+      );
+    }
+  }
+  for (const len of [8, 4]) {
+    if (cleanPrefix.length >= len) {
+      addProseSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        cleanPrefix.slice(-len),
+        2,
+        priorityStarts,
+        len,
+        false,
+      );
+      addProseSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        cleanPrefix.slice(-len),
+        2,
+        priorityStarts,
+        len,
+        true,
+      );
+    }
+    if (cleanSuffix.length >= len) {
+      addProseSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        cleanSuffix.slice(0, len),
+        2,
+        priorityEnds,
+        0,
+        false,
+      );
+      addProseSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        cleanSuffix.slice(0, len),
+        2,
+        priorityEnds,
+        0,
+        true,
+      );
+    }
+  }
+
+  const structStarts = new Set<number>();
+  const structEnds = new Set<number>();
   for (let i = regionStart; i < regionEnd; i += 1) {
     const ch = hay[i] ?? "";
     if (/[\s.,;:!?，。；：！？、'"()（）[\]【】]/.test(ch)) {
-      if (i > regionStart) ends.add(i);
-      if (i + 1 < regionEnd) starts.add(i + 1);
-      if (i + 1 <= regionEnd) ends.add(i + 1);
-    }
-    if (/[\u4e00-\u9fff]/.test(ch)) {
-      starts.add(i);
-      ends.add(i + 1);
+      if (i > regionStart) structEnds.add(i);
+      if (i + 1 < regionEnd) structStarts.add(i + 1);
+      if (i + 1 <= regionEnd) structEnds.add(i + 1);
     }
   }
+
   return {
-    starts: [...starts].sort((a, b) => a - b),
-    ends: [...ends].sort((a, b) => a - b),
+    starts: mergeProseBoundedBoundaries(
+      priorityStarts,
+      structStarts,
+      regionStart,
+      regionEnd,
+    ),
+    ends: mergeProseBoundedBoundaries(
+      priorityEnds,
+      structEnds,
+      regionStart,
+      regionEnd,
+    ),
   };
 }
 
@@ -423,10 +607,10 @@ function findFuzzyRangeInProseDoc(
   prefix: string,
   suffix: string,
   approx: number,
+  precomputedNormalized: { normalized: string; origIndexMap: number[] } | null = null,
 ): { from: number; to: number } | null {
-  const { normalized: hay, origIndexMap } = normalizeIndexedTextWithMap(
-    indexed.text,
-  );
+  const { normalized: hay, origIndexMap } =
+    precomputedNormalized ?? normalizeIndexedTextWithMap(indexed.text);
   if (needle.length < 6 || hay.length < 6) return null;
 
   let searchStart = 0;
@@ -445,8 +629,8 @@ function findFuzzyRangeInProseDoc(
     searchEnd = Math.min(hay.length, approxNorm + 15_000);
   }
 
-  const needleBigrams = new Set(buildBigramCounts(needle).keys());
-  if (needleBigrams.size === 0) return null;
+  const needleMap = buildBigramCodeCounts(needle);
+  if (needleMap.size === 0) return null;
 
   const winLen = Math.max(needle.length, Math.round(needle.length * 1.35) + 8);
   const stride = Math.max(4, Math.floor(needle.length / 4));
@@ -454,12 +638,12 @@ function findFuzzyRangeInProseDoc(
   for (let pos = searchStart; pos < searchEnd; pos += stride) {
     const end = Math.min(searchEnd, pos + winLen);
     if (end - pos < Math.max(4, Math.floor(needle.length * 0.45))) break;
-    const slice = hay.slice(pos, end);
     let hits = 0;
-    for (let j = 0; j < slice.length - 1; j += 1) {
-      if (needleBigrams.has(slice.slice(j, j + 2))) hits += 1;
+    for (let j = pos; j < end - 1; j += 1) {
+      const code = (hay.charCodeAt(j) << 16) | hay.charCodeAt(j + 1);
+      if (needleMap.has(code)) hits += 1;
     }
-    const containment = hits / needleBigrams.size;
+    const containment = hits / needleMap.size;
     if (containment >= 0.35) {
       seeds.push({ start: pos, end, score: containment });
     }
@@ -480,7 +664,7 @@ function findFuzzyRangeInProseDoc(
       continue;
     }
     topSeeds.push(seed);
-    if (topSeeds.length >= 8) break;
+    if (topSeeds.length >= 6) break;
   }
 
   const cleanPrefix = prefix ? stripMarkdownForAnchorMatch(prefix) : "";
@@ -491,56 +675,187 @@ function findFuzzyRangeInProseDoc(
     Math.ceil(needle.length * 1.75),
   );
 
-  let best: { start: number; end: number; totalScore: number } | null = null;
+  // Stage 1: monotonic incremental Dice scan over bounded candidate boundaries
+  const coarseCandidates: Array<{
+    start: number;
+    end: number;
+    totalScore: number;
+  }> = [];
   const seenPairs = new Set<string>();
 
   for (const seed of topSeeds) {
     const regStart = Math.max(searchStart, seed.start - 18);
     const regEnd = Math.min(searchEnd, seed.end + 18);
-    const { starts, ends } = collectFuzzyBoundaries(hay, regStart, regEnd);
+    const { starts, ends } = collectFuzzyBoundaries(
+      hay,
+      regStart,
+      regEnd,
+      needle,
+      cleanPrefix,
+      cleanSuffix,
+    );
 
     for (const sIdx of starts) {
       if ((hay[sIdx] ?? "") === " ") continue;
+      const candCounts = new Map<number, number>();
+      let overlap = 0;
+      let cursor = sIdx;
+
       for (const eIdx of ends) {
         const len = eIdx - sIdx;
-        if (len < minCandLen || len > maxCandLen) continue;
+        if (len < minCandLen) continue;
+        if (len > maxCandLen) break;
+
+        while (cursor < eIdx - 1) {
+          const code =
+            (hay.charCodeAt(cursor) << 16) | hay.charCodeAt(cursor + 1);
+          const targetCount = needleMap.get(code) ?? 0;
+          if (targetCount > 0) {
+            const nextCount = (candCounts.get(code) ?? 0) + 1;
+            candCounts.set(code, nextCount);
+            if (nextCount <= targetCount) overlap += 1;
+          }
+          cursor += 1;
+        }
+
         if ((hay[eIdx - 1] ?? "") === " ") continue;
         const pairKey = `${sIdx}:${eIdx}`;
         if (seenPairs.has(pairKey)) continue;
         seenPairs.add(pairKey);
 
-        const candStr = hay.slice(sIdx, eIdx);
-        const sim = computeQuoteSimilarity(needle, candStr);
-        if (sim < 0.72) continue;
+        const totalBigrams = needle.length - 1 + (len - 1);
+        const dice = totalBigrams > 0 ? (2 * overlap) / totalBigrams : 0;
+        if (dice < 0.45) continue;
 
-        let ctxBonus = 0;
-        if (cleanPrefix) {
-          const pTail = cleanPrefix.slice(-16);
-          const actualBefore = hay.slice(Math.max(0, sIdx - pTail.length), sIdx);
-          if (
-            pTail &&
-            actualBefore.endsWith(pTail.slice(-Math.min(8, pTail.length)))
-          ) {
-            ctxBonus += 0.04;
-          }
-        }
-        if (cleanSuffix) {
-          const sHead = cleanSuffix.slice(0, 16);
-          const actualAfter = hay.slice(eIdx, eIdx + sHead.length);
-          if (
-            sHead &&
-            actualAfter.startsWith(sHead.slice(0, Math.min(8, sHead.length)))
-          ) {
-            ctxBonus += 0.04;
-          }
-        }
-        const origApprox = origIndexMap[sIdx] ?? sIdx;
         const totalScore =
-          sim + ctxBonus - Math.abs(origApprox - approx) * 0.00001;
-        if (!best || totalScore > best.totalScore) {
-          best = { start: sIdx, end: eIdx, totalScore };
-        }
+          dice +
+          computeProseFuzzyContextAdjustment(
+            hay,
+            sIdx,
+            eIdx,
+            cleanPrefix,
+            cleanSuffix,
+            origIndexMap[sIdx] ?? sIdx,
+            approx,
+          );
+        coarseCandidates.push({ start: sIdx, end: eIdx, totalScore });
       }
+    }
+  }
+
+  if (coarseCandidates.length === 0) return null;
+  coarseCandidates.sort((a, b) => b.totalScore - a.totalScore);
+  const topCoarse = coarseCandidates.slice(0, 12);
+
+  // Stage 2: coordinate-descent character boundary polish on top 3 coarse spans
+  const finalistMap = new Map<string, { start: number; end: number }>();
+  for (const cand of topCoarse) {
+    finalistMap.set(`${cand.start}:${cand.end}`, {
+      start: cand.start,
+      end: cand.end,
+    });
+  }
+
+  const polishRadius = needle.length > 300 ? 10 : 12;
+  for (const seed of topCoarse.slice(0, 3)) {
+    let sBest = seed.start;
+    let bestStartScore = -Infinity;
+    const sMin = Math.max(searchStart, seed.start - polishRadius);
+    const sMax = Math.min(seed.end - minCandLen, seed.start + polishRadius);
+    for (let s = sMin; s <= sMax; s += 1) {
+      if ((hay[s] ?? "") === " " || seed.end - s > maxCandLen) continue;
+      const dice = diceRangeAgainstNeedleMap(
+        hay,
+        s,
+        seed.end,
+        needle.length,
+        needleMap,
+      );
+      const score =
+        dice +
+        computeProseFuzzyContextAdjustment(
+          hay,
+          s,
+          seed.end,
+          cleanPrefix,
+          cleanSuffix,
+          origIndexMap[s] ?? s,
+          approx,
+        );
+      if (score > bestStartScore) {
+        bestStartScore = score;
+        sBest = s;
+      }
+    }
+
+    let eBest = seed.end;
+    let bestEndScore = -Infinity;
+    const eMin = Math.max(sBest + minCandLen, seed.end - polishRadius);
+    const eMax = Math.min(searchEnd, seed.end + polishRadius);
+    const origStart = origIndexMap[sBest] ?? sBest;
+    for (let e = eMin; e <= eMax; e += 1) {
+      if ((hay[e - 1] ?? "") === " " || e - sBest > maxCandLen) continue;
+      const dice = diceRangeAgainstNeedleMap(
+        hay,
+        sBest,
+        e,
+        needle.length,
+        needleMap,
+      );
+      const score =
+        dice +
+        computeProseFuzzyContextAdjustment(
+          hay,
+          sBest,
+          e,
+          cleanPrefix,
+          cleanSuffix,
+          origStart,
+          approx,
+        );
+      if (score > bestEndScore) {
+        bestEndScore = score;
+        eBest = e;
+      }
+    }
+    finalistMap.set(`${sBest}:${eBest}`, { start: sBest, end: eBest });
+  }
+
+  // Stage 3: final ranking with bounded Levenshtein strictly on short finalists
+  let best: { start: number; end: number; totalScore: number } | null = null;
+  for (const { start: sIdx, end: eIdx } of finalistMap.values()) {
+    const dice = diceRangeAgainstNeedleMap(
+      hay,
+      sIdx,
+      eIdx,
+      needle.length,
+      needleMap,
+    );
+    if (dice < 0.45) continue;
+    const maxLen = Math.max(needle.length, eIdx - sIdx);
+    const sim =
+      maxLen <= 320
+        ? 0.45 * dice +
+          0.55 *
+            (1 -
+              boundedLevenshteinDistance(needle, hay.slice(sIdx, eIdx)) /
+                maxLen)
+        : dice;
+    if (sim < 0.72) continue;
+
+    const totalScore =
+      sim +
+      computeProseFuzzyContextAdjustment(
+        hay,
+        sIdx,
+        eIdx,
+        cleanPrefix,
+        cleanSuffix,
+        origIndexMap[sIdx] ?? sIdx,
+        approx,
+      );
+    if (!best || totalScore > best.totalScore) {
+      best = { start: sIdx, end: eIdx, totalScore };
     }
   }
 
@@ -742,8 +1057,11 @@ function findBestMatchRange(
 
   // Tier 3 fallback: match stripped Markdown + normalized whitespace (e.g. rebased **bold** or multi-paragraph anchors)
   const needle = stripMarkdownForAnchorMatch(exact);
+  let normalizedDoc: { normalized: string; origIndexMap: number[] } | null =
+    null;
   if (needle) {
-    const { normalized, origIndexMap } = normalizeIndexedTextWithMap(indexed.text);
+    normalizedDoc = normalizeIndexedTextWithMap(indexed.text);
+    const { normalized, origIndexMap } = normalizedDoc;
     const normMatches: number[] = [];
     let normIdx = normalized.indexOf(needle);
     while (normIdx >= 0) {
@@ -810,13 +1128,14 @@ function findBestMatchRange(
   }
 
   // Tier 5: fuzzy quote recovery when phrasing was locally edited or moved
-  if (needle.length >= 6) {
+  if (needle.length >= 6 && !targetImgSrc) {
     const fuzzy = findFuzzyRangeInProseDoc(
       indexed,
       needle,
       String(anchor.prefix ?? ""),
       String(anchor.suffix ?? ""),
       approx,
+      normalizedDoc,
     );
     if (fuzzy) return fuzzy;
   }

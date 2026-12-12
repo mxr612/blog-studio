@@ -1075,7 +1075,9 @@ function stripFormattingWithIndexMap(text) {
     for (let i = startIdx; i < endIdx; i += 1) {
       const ch = text[i] ?? "";
       if (allowLinks && atLineStart && ch !== "\n") {
-        const remaining = text.slice(i, endIdx);
+        const nlIdx = text.indexOf("\n", i);
+        const lineEnd = nlIdx >= 0 && nlIdx < endIdx ? nlIdx + 1 : endIdx;
+        const remaining = text.slice(i, lineEnd);
         const skippedBlockSyntax =
           /^[ \t]*(?:```+|~~~+)[^\n]*(?:\n|$)/.exec(remaining) ??
           /^[ \t]*\$\$[ \t]*(?:\n|$)/.exec(remaining) ??
@@ -1307,8 +1309,11 @@ export function resolveAnchorInMarkdown(markdown, anchor, options = {}) {
 
   // Tier 4: inline formatting, links & escape stripped match
   const strippedExact = stripFormattingWithIndexMap(exact).stripped;
+  /** @type {{ stripped: string, map: number[], linkSpans: Array<{ start: number, contentStart: number, contentEnd: number, end: number }> } | null} */
+  let strippedDocFmt = null;
   if (strippedExact.length >= 2) {
-    const { stripped, map: fmtMap, linkSpans } = stripFormattingWithIndexMap(text);
+    strippedDocFmt = stripFormattingWithIndexMap(text);
+    const { stripped, map: fmtMap, linkSpans } = strippedDocFmt;
     const fmtMatches = findAllOccurrences(stripped, strippedExact);
     if (fmtMatches.length > 0) {
       let bestFmtStart = fmtMatches[0] ?? 0;
@@ -1369,8 +1374,16 @@ export function resolveAnchorInMarkdown(markdown, anchor, options = {}) {
   }
 
   // Tier 6: fuzzy quote recovery when phrasing was locally edited or relocated
-  if (strippedExact.length >= 6 && !options?.skipFuzzy) {
-    const fuzzy = findFuzzyQuoteSpan(text, strippedExact, prefix, suffix, approx);
+  if (strippedExact.length >= 6 && !targetImgSrc && !options?.skipFuzzy) {
+    const fuzzy = findFuzzyQuoteSpan(
+      text,
+      strippedExact,
+      prefix,
+      suffix,
+      approx,
+      0.72,
+      strippedDocFmt,
+    );
     if (fuzzy) {
       return {
         ...buildAttached(fuzzy.startOffset, fuzzy.endOffset),
@@ -1405,16 +1418,17 @@ export function resolveAnchorInMarkdown(markdown, anchor, options = {}) {
   };
 }
 
-function buildBigramCounts(str) {
-  /** @type {Map<string, number>} */
+/**
+ * Encode adjacent UTF-16 code-unit pairs as 32-bit integers to avoid substring allocations.
+ * @param {string} str
+ * @returns {Map<number, number>}
+ */
+function buildBigramCodeCounts(str) {
+  /** @type {Map<number, number>} */
   const counts = new Map();
-  if (str.length < 2) {
-    if (str.length === 1) counts.set(str, 1);
-    return counts;
-  }
   for (let i = 0; i < str.length - 1; i += 1) {
-    const bg = str.slice(i, i + 2);
-    counts.set(bg, (counts.get(bg) ?? 0) + 1);
+    const code = (str.charCodeAt(i) << 16) | str.charCodeAt(i + 1);
+    counts.set(code, (counts.get(code) ?? 0) + 1);
   }
   return counts;
 }
@@ -1423,14 +1437,32 @@ function diceBigramSimilarity(a, b) {
   if (!a || !b) return 0;
   if (a === b) return 1;
   if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
-  const mapA = buildBigramCounts(a);
-  const mapB = buildBigramCounts(b);
+  const mapA = buildBigramCodeCounts(a);
+  const mapB = buildBigramCodeCounts(b);
   let overlap = 0;
-  for (const [bg, countA] of mapA) {
-    const countB = mapB.get(bg) ?? 0;
+  for (const [code, countA] of mapA) {
+    const countB = mapB.get(code) ?? 0;
     if (countB > 0) overlap += Math.min(countA, countB);
   }
   const total = a.length - 1 + (b.length - 1);
+  return total > 0 ? (2 * overlap) / total : 0;
+}
+
+function diceRangeAgainstNeedleMap(hay, start, end, needleLen, needleMap) {
+  const len = end - start;
+  if (needleLen < 2 || len < 2) return 0;
+  /** @type {Map<number, number>} */
+  const candCounts = new Map();
+  let overlap = 0;
+  for (let i = start; i < end - 1; i += 1) {
+    const code = (hay.charCodeAt(i) << 16) | hay.charCodeAt(i + 1);
+    const targetCount = needleMap.get(code) ?? 0;
+    if (targetCount === 0) continue;
+    const nextCount = (candCounts.get(code) ?? 0) + 1;
+    candCounts.set(code, nextCount);
+    if (nextCount <= targetCount) overlap += 1;
+  }
+  const total = needleLen - 1 + (len - 1);
   return total > 0 ? (2 * overlap) / total : 0;
 }
 
@@ -1457,15 +1489,23 @@ function boundedLevenshteinDistance(a, b) {
   return prev[m] ?? Math.max(n, m);
 }
 
-function computeQuoteSimilarity(needle, cand) {
-  const dice = diceBigramSimilarity(needle, cand);
-  if (dice < 0.45) return dice;
-  const maxLen = Math.max(needle.length, cand.length);
-  if (maxLen <= 320) {
-    const editSim = 1 - boundedLevenshteinDistance(needle, cand) / maxLen;
-    return 0.45 * dice + 0.55 * editSim;
+function computeFuzzyContextAdjustment(hay, sIdx, eIdx, cleanPrefix, cleanSuffix, origPos, approx) {
+  let ctxBonus = 0;
+  if (cleanPrefix) {
+    const pTail = cleanPrefix.slice(-16);
+    const actualBefore = hay.slice(Math.max(0, sIdx - pTail.length - 1), sIdx).trimEnd();
+    if (pTail && actualBefore.endsWith(pTail.slice(-Math.min(8, pTail.length)))) {
+      ctxBonus += 0.04;
+    }
   }
-  return dice;
+  if (cleanSuffix) {
+    const sHead = cleanSuffix.slice(0, 16);
+    const actualAfter = hay.slice(eIdx, eIdx + sHead.length + 1).trimStart();
+    if (sHead && actualAfter.startsWith(sHead.slice(0, Math.min(8, sHead.length)))) {
+      ctxBonus += 0.04;
+    }
+  }
+  return ctxBonus - Math.abs(origPos - approx) * 0.00001;
 }
 
 function snapMatchedSpanOffsets(text, fmt, normStart, normEnd) {
@@ -1493,31 +1533,148 @@ function snapMatchedSpanOffsets(text, fmt, normStart, normEnd) {
   return { startOffset, endOffset };
 }
 
-function collectBoundaryOffsets(hay, regionStart, regionEnd) {
+const MAX_FUZZY_BOUNDARIES = 48;
+const MAX_FUZZY_HINT_BOUNDARIES = 20;
+
+function addSnippetBoundaryHits(regionStr, regionStart, snippet, maxHits, targetSet, offsetAdd, fromEnd = false) {
+  if (!snippet || targetSet.size >= MAX_FUZZY_HINT_BOUNDARIES) return 0;
+  let added = 0;
+  if (!fromEnd) {
+    let fromIdx = 0;
+    while (added < maxHits && targetSet.size < MAX_FUZZY_HINT_BOUNDARIES) {
+      const hit = regionStr.indexOf(snippet, fromIdx);
+      if (hit < 0) break;
+      targetSet.add(regionStart + hit + offsetAdd);
+      added += 1;
+      fromIdx = hit + 1;
+    }
+  } else {
+    let fromIdx = regionStr.length;
+    while (added < maxHits && targetSet.size < MAX_FUZZY_HINT_BOUNDARIES && fromIdx >= 0) {
+      const hit = regionStr.lastIndexOf(snippet, fromIdx);
+      if (hit < 0) break;
+      targetSet.add(regionStart + hit + offsetAdd);
+      added += 1;
+      fromIdx = hit - 1;
+    }
+  }
+  return added;
+}
+
+function mergeBoundedBoundaries(prioritySet, structSet, regionStart, regionEnd) {
   /** @type {Set<number>} */
-  const starts = new Set([regionStart]);
+  const out = new Set(prioritySet);
+  const remainingBudget = Math.max(0, MAX_FUZZY_BOUNDARIES - out.size);
+  if (remainingBudget > 0 && structSet.size > 0) {
+    const structArr = [...structSet]
+      .filter((p) => !out.has(p))
+      .sort((a, b) => a - b);
+    if (structArr.length <= remainingBudget) {
+      for (const p of structArr) out.add(p);
+    } else {
+      const step = structArr.length / remainingBudget;
+      for (let k = 0; k < remainingBudget; k += 1) {
+        const val = structArr[Math.min(structArr.length - 1, Math.floor(k * step))];
+        if (val !== undefined) out.add(val);
+      }
+    }
+  }
+  // Sparse stride fallback for long punctuation-free CJK stretches so Stage 2 polish can land
+  if (out.size < 12 && regionEnd - regionStart >= 16) {
+    const targetCount = 16 - out.size;
+    const span = regionEnd - regionStart;
+    for (let k = 1; k <= targetCount; k += 1) {
+      out.add(regionStart + Math.round((span * k) / (targetCount + 1)));
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+function collectCandidateBoundaries(hay, regionStart, regionEnd, needle, cleanPrefix, cleanSuffix) {
+  const regionStr = hay.slice(regionStart, regionEnd);
   /** @type {Set<number>} */
-  const ends = new Set([regionEnd]);
+  const priorityStarts = new Set([regionStart]);
+  /** @type {Set<number>} */
+  const priorityEnds = new Set([regionEnd]);
+
+  for (const len of [6, 3, 2]) {
+    if (needle.length >= len) {
+      addSnippetBoundaryHits(regionStr, regionStart, needle.slice(0, len), 3, priorityStarts, 0, false);
+      addSnippetBoundaryHits(regionStr, regionStart, needle.slice(-len), 3, priorityEnds, len, true);
+    }
+  }
+  for (const len of [8, 4]) {
+    if (cleanPrefix.length >= len) {
+      addSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        cleanPrefix.slice(-len),
+        2,
+        priorityStarts,
+        len,
+        false,
+      );
+      addSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        cleanPrefix.slice(-len),
+        2,
+        priorityStarts,
+        len,
+        true,
+      );
+    }
+    if (cleanSuffix.length >= len) {
+      addSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        cleanSuffix.slice(0, len),
+        2,
+        priorityEnds,
+        0,
+        false,
+      );
+      addSnippetBoundaryHits(
+        regionStr,
+        regionStart,
+        cleanSuffix.slice(0, len),
+        2,
+        priorityEnds,
+        0,
+        true,
+      );
+    }
+  }
+
+  /** @type {Set<number>} */
+  const structStarts = new Set();
+  /** @type {Set<number>} */
+  const structEnds = new Set();
   for (let i = regionStart; i < regionEnd; i += 1) {
     const ch = hay[i] ?? "";
     if (/[\s.,;:!?，。；：！？、'"()（）[\]【】]/.test(ch)) {
-      if (i > regionStart) ends.add(i);
-      if (i + 1 < regionEnd) starts.add(i + 1);
-      if (i + 1 <= regionEnd) ends.add(i + 1);
-    }
-    if (/[\u4e00-\u9fff]/.test(ch)) {
-      starts.add(i);
-      ends.add(i + 1);
+      if (i > regionStart) structEnds.add(i);
+      if (i + 1 < regionEnd) structStarts.add(i + 1);
+      if (i + 1 <= regionEnd) structEnds.add(i + 1);
     }
   }
+
   return {
-    starts: [...starts].sort((a, b) => a - b),
-    ends: [...ends].sort((a, b) => a - b),
+    starts: mergeBoundedBoundaries(priorityStarts, structStarts, regionStart, regionEnd),
+    ends: mergeBoundedBoundaries(priorityEnds, structEnds, regionStart, regionEnd),
   };
 }
 
-function findFuzzyQuoteSpan(text, needle, prefix, suffix, approx, minSimilarity = 0.72) {
-  const fmt = stripFormattingWithIndexMap(text);
+function findFuzzyQuoteSpan(
+  text,
+  needle,
+  prefix,
+  suffix,
+  approx,
+  minSimilarity = 0.72,
+  precomputedFmt = null,
+) {
+  const fmt = precomputedFmt ?? stripFormattingWithIndexMap(text);
   const hay = fmt.stripped;
   if (needle.length < 6 || hay.length < 6) return null;
 
@@ -1535,8 +1692,8 @@ function findFuzzyQuoteSpan(text, needle, prefix, suffix, approx, minSimilarity 
     searchEnd = Math.min(hay.length, approxNorm + 15_000);
   }
 
-  const needleBigrams = new Set(buildBigramCounts(needle).keys());
-  if (needleBigrams.size === 0) return null;
+  const needleMap = buildBigramCodeCounts(needle);
+  if (needleMap.size === 0) return null;
 
   const winLen = Math.max(needle.length, Math.round(needle.length * 1.35) + 8);
   const stride = Math.max(4, Math.floor(needle.length / 4));
@@ -1545,12 +1702,12 @@ function findFuzzyQuoteSpan(text, needle, prefix, suffix, approx, minSimilarity 
   for (let pos = searchStart; pos < searchEnd; pos += stride) {
     const end = Math.min(searchEnd, pos + winLen);
     if (end - pos < Math.max(4, Math.floor(needle.length * 0.45))) break;
-    const slice = hay.slice(pos, end);
     let hits = 0;
-    for (let j = 0; j < slice.length - 1; j += 1) {
-      if (needleBigrams.has(slice.slice(j, j + 2))) hits += 1;
+    for (let j = pos; j < end - 1; j += 1) {
+      const code = (hay.charCodeAt(j) << 16) | hay.charCodeAt(j + 1);
+      if (needleMap.has(code)) hits += 1;
     }
-    const containment = hits / needleBigrams.size;
+    const containment = hits / needleMap.size;
     if (containment >= 0.35) {
       seeds.push({ start: pos, end, score: containment });
     }
@@ -1566,7 +1723,7 @@ function findFuzzyQuoteSpan(text, needle, prefix, suffix, approx, minSimilarity 
       continue;
     }
     topSeeds.push(seed);
-    if (topSeeds.length >= 8) break;
+    if (topSeeds.length >= 6) break;
   }
 
   const cleanPrefix = prefix ? stripFormattingWithIndexMap(prefix).stripped : "";
@@ -1574,52 +1731,164 @@ function findFuzzyQuoteSpan(text, needle, prefix, suffix, approx, minSimilarity 
   const minCandLen = Math.max(4, Math.floor(needle.length * 0.55));
   const maxCandLen = Math.max(needle.length + 12, Math.ceil(needle.length * 1.75));
 
-  /** @type {{ start: number, end: number, totalScore: number } | null} */
-  let best = null;
+  // Stage 1: monotonic incremental Dice scan over bounded candidate boundaries
+  /** @type {Array<{ start: number, end: number, totalScore: number }>} */
+  const coarseCandidates = [];
   /** @type {Set<string>} */
   const seenPairs = new Set();
 
   for (const seed of topSeeds) {
     const regStart = Math.max(searchStart, seed.start - 18);
     const regEnd = Math.min(searchEnd, seed.end + 18);
-    const { starts, ends } = collectBoundaryOffsets(hay, regStart, regEnd);
+    const { starts, ends } = collectCandidateBoundaries(
+      hay,
+      regStart,
+      regEnd,
+      needle,
+      cleanPrefix,
+      cleanSuffix,
+    );
 
     for (const sIdx of starts) {
       if ((hay[sIdx] ?? "") === " ") continue;
+      /** @type {Map<number, number>} */
+      const candCounts = new Map();
+      let overlap = 0;
+      let cursor = sIdx;
+
       for (const eIdx of ends) {
         const len = eIdx - sIdx;
-        if (len < minCandLen || len > maxCandLen) continue;
+        if (len < minCandLen) continue;
+        if (len > maxCandLen) break;
+
+        while (cursor < eIdx - 1) {
+          const code = (hay.charCodeAt(cursor) << 16) | hay.charCodeAt(cursor + 1);
+          const targetCount = needleMap.get(code) ?? 0;
+          if (targetCount > 0) {
+            const nextCount = (candCounts.get(code) ?? 0) + 1;
+            candCounts.set(code, nextCount);
+            if (nextCount <= targetCount) overlap += 1;
+          }
+          cursor += 1;
+        }
+
         if ((hay[eIdx - 1] ?? "") === " ") continue;
         const pairKey = `${sIdx}:${eIdx}`;
         if (seenPairs.has(pairKey)) continue;
         seenPairs.add(pairKey);
 
-        const candStr = hay.slice(sIdx, eIdx);
-        const sim = computeQuoteSimilarity(needle, candStr);
-        if (sim < minSimilarity) continue;
+        const totalBigrams = needle.length - 1 + (len - 1);
+        const dice = totalBigrams > 0 ? (2 * overlap) / totalBigrams : 0;
+        if (dice < 0.45) continue;
 
-        let ctxBonus = 0;
-        if (cleanPrefix) {
-          const pTail = cleanPrefix.slice(-16);
-          const actualBefore = hay.slice(Math.max(0, sIdx - pTail.length), sIdx);
-          if (pTail && actualBefore.endsWith(pTail.slice(-Math.min(8, pTail.length)))) {
-            ctxBonus += 0.04;
-          }
-        }
-        if (cleanSuffix) {
-          const sHead = cleanSuffix.slice(0, 16);
-          const actualAfter = hay.slice(eIdx, eIdx + sHead.length);
-          if (sHead && actualAfter.startsWith(sHead.slice(0, Math.min(8, sHead.length)))) {
-            ctxBonus += 0.04;
-          }
-        }
         const origApprox = fmt.map[sIdx] ?? sIdx;
-        const distPenalty = Math.abs(origApprox - approx) * 0.00001;
-        const totalScore = sim + ctxBonus - distPenalty;
-        if (!best || totalScore > best.totalScore) {
-          best = { start: sIdx, end: eIdx, totalScore };
-        }
+        const totalScore =
+          dice +
+          computeFuzzyContextAdjustment(
+            hay,
+            sIdx,
+            eIdx,
+            cleanPrefix,
+            cleanSuffix,
+            origApprox,
+            approx,
+          );
+        coarseCandidates.push({ start: sIdx, end: eIdx, totalScore });
       }
+    }
+  }
+
+  if (coarseCandidates.length === 0) return null;
+  coarseCandidates.sort((a, b) => b.totalScore - a.totalScore);
+  const topCoarse = coarseCandidates.slice(0, 12);
+
+  // Stage 2: coordinate-descent character boundary polish on top 3 coarse spans
+  /** @type {Map<string, { start: number, end: number }>} */
+  const finalistMap = new Map();
+  for (const cand of topCoarse) {
+    finalistMap.set(`${cand.start}:${cand.end}`, { start: cand.start, end: cand.end });
+  }
+
+  const polishRadius = needle.length > 300 ? 10 : 12;
+  for (const seed of topCoarse.slice(0, 3)) {
+    let sBest = seed.start;
+    let bestStartScore = -Infinity;
+    const sMin = Math.max(searchStart, seed.start - polishRadius);
+    const sMax = Math.min(seed.end - minCandLen, seed.start + polishRadius);
+    for (let s = sMin; s <= sMax; s += 1) {
+      if ((hay[s] ?? "") === " " || seed.end - s > maxCandLen) continue;
+      const dice = diceRangeAgainstNeedleMap(hay, s, seed.end, needle.length, needleMap);
+      const score =
+        dice +
+        computeFuzzyContextAdjustment(
+          hay,
+          s,
+          seed.end,
+          cleanPrefix,
+          cleanSuffix,
+          fmt.map[s] ?? s,
+          approx,
+        );
+      if (score > bestStartScore) {
+        bestStartScore = score;
+        sBest = s;
+      }
+    }
+
+    let eBest = seed.end;
+    let bestEndScore = -Infinity;
+    const eMin = Math.max(sBest + minCandLen, seed.end - polishRadius);
+    const eMax = Math.min(searchEnd, seed.end + polishRadius);
+    const origStart = fmt.map[sBest] ?? sBest;
+    for (let e = eMin; e <= eMax; e += 1) {
+      if ((hay[e - 1] ?? "") === " " || e - sBest > maxCandLen) continue;
+      const dice = diceRangeAgainstNeedleMap(hay, sBest, e, needle.length, needleMap);
+      const score =
+        dice +
+        computeFuzzyContextAdjustment(
+          hay,
+          sBest,
+          e,
+          cleanPrefix,
+          cleanSuffix,
+          origStart,
+          approx,
+        );
+      if (score > bestEndScore) {
+        bestEndScore = score;
+        eBest = e;
+      }
+    }
+    finalistMap.set(`${sBest}:${eBest}`, { start: sBest, end: eBest });
+  }
+
+  // Stage 3: final ranking with bounded Levenshtein strictly on short finalists
+  /** @type {{ start: number, end: number, totalScore: number } | null} */
+  let best = null;
+  for (const { start: sIdx, end: eIdx } of finalistMap.values()) {
+    const dice = diceRangeAgainstNeedleMap(hay, sIdx, eIdx, needle.length, needleMap);
+    if (dice < 0.45) continue;
+    const maxLen = Math.max(needle.length, eIdx - sIdx);
+    const sim =
+      maxLen <= 320
+        ? 0.45 * dice +
+          0.55 * (1 - boundedLevenshteinDistance(needle, hay.slice(sIdx, eIdx)) / maxLen)
+        : dice;
+    if (sim < minSimilarity) continue;
+
+    const totalScore =
+      sim +
+      computeFuzzyContextAdjustment(
+        hay,
+        sIdx,
+        eIdx,
+        cleanPrefix,
+        cleanSuffix,
+        fmt.map[sIdx] ?? sIdx,
+        approx,
+      );
+    if (!best || totalScore > best.totalScore) {
+      best = { start: sIdx, end: eIdx, totalScore };
     }
   }
 
