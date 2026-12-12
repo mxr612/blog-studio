@@ -1,6 +1,6 @@
 {
   "name": "@mxr612/blog-php-sdk",
-  "version": "2.2.3",
+  "version": "2.2.4",
   "description": "Zero-Node standalone PHP SDK (storage-agnostic REST router, BibTeX/CSL citations codec & renderer, and AI enrichment) for Blog Studio Protocol v2.",
   "license": "MIT",
   "homepage": "https://github.com/mxr612/blog-studio#readme",
