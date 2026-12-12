@@ -430,4 +430,98 @@ describe("writing-agent whole-paragraph anchor resilience & fallbacks", () => {
       nextBody.indexOf(anchorText),
     );
   });
+
+  it("resolves 1,100+ character edited CJK anchors, detached long CJK anchors, and punctuation-free mid-sentence CJK edits quickly without stalling", () => {
+    const schema = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        paragraph: { group: "block", content: "inline*" },
+        text: { group: "inline" },
+      },
+    });
+
+    const segments = Array.from({ length: 28 }, (_, idx) => {
+      const code = (idx + 1).toString().padStart(2, "0");
+      return `第${code}节讨论社区组织者在公共议题与政治避险之间的张力机制与话语结构分析，涵盖参与者动机、边界界定、媒介反馈与集体行动逻辑。`;
+    });
+    const originalLong = segments.join("");
+    expect(originalLong.length).toBeGreaterThan(1100);
+
+    const editedSegments = [...segments];
+    editedSegments[13] =
+      "第14节补充探讨社区组织者在公共表达与政治避险之间的策略权衡与结构约束，涵盖动员动机、组织边界、媒介传播反馈与行动协同逻辑。";
+    editedSegments[26] =
+      "第27节修订总结长期观察中显现的话语沉默效应与组织动员边界变化，纳入田野访谈记录、文本对照证据与结构推演。";
+    const editedLong = editedSegments.join("");
+
+    const longMd = ["前导介绍段落。", "", editedLong, "", "后文总结段落。"].join(
+      "\n",
+    );
+    const longDoc = schema.node("doc", null, [
+      schema.node("paragraph", null, [schema.text("前导介绍段落。")]),
+      schema.node("paragraph", null, [schema.text(editedLong)]),
+      schema.node("paragraph", null, [schema.text("后文总结段落。")]),
+    ]);
+
+    const longAnchor = {
+      exact: originalLong,
+      prefix: "前导介绍段落。\n\n",
+      suffix: "\n\n后文总结段落。",
+      headingPath: [],
+      approxCharOffset: 9,
+    };
+
+    const t0 = performance.now();
+    const mdLongRes = resolveAnchorInMarkdown(longMd, longAnchor);
+    const pmLongRange = resolveCommentRangeInDoc(longDoc, longAnchor);
+
+    // Detached 1,100+ CJK anchor in an unrelated document must terminate fast
+    const unrelatedMd =
+      "前导介绍。\n\n这是一篇讨论分布式存储引擎、事务日志压缩与故障恢复协议的技术备忘录。\n\n结语。";
+    const unrelatedDoc = schema.node("doc", null, [
+      schema.node("paragraph", null, [
+        schema.text(
+          "这是一篇讨论分布式存储引擎、事务日志压缩与故障恢复协议的技术备忘录。",
+        ),
+      ]),
+    ]);
+    const mdDetached = resolveAnchorInMarkdown(unrelatedMd, longAnchor);
+    const pmDetached = resolveCommentRangeInDoc(unrelatedDoc, longAnchor);
+
+    // Mid-sentence Chinese phrase without surrounding punctuation whose inner wording changed
+    const phraseOriginal = "自注意力机制与多尺度位置编码在长文本推理阶段保持稳定";
+    const phraseEdited = "自注意力机制与动态旋转位置编码在长文本推理阶段保持稳定";
+    const phraseMd = `前言铺垫部分说明模型基础配置之后进一步指出${phraseEdited}并且能够降低显存占用。`;
+    const phraseDoc = schema.node("doc", null, [
+      schema.node("paragraph", null, [schema.text(phraseMd)]),
+    ]);
+    const phraseAnchor = {
+      exact: phraseOriginal,
+      prefix: "前言铺垫部分说明模型基础配置之后进一步指出",
+      suffix: "并且能够降低显存占用。",
+      headingPath: [],
+      approxCharOffset: 22,
+    };
+    const mdPhraseRes = resolveAnchorInMarkdown(phraseMd, phraseAnchor);
+    const pmPhraseRange = resolveCommentRangeInDoc(phraseDoc, phraseAnchor);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(500);
+    expect(mdLongRes.status).toBe("attached");
+    expect(mdLongRes.matchedText).toBe(editedLong);
+    expect(pmLongRange).not.toBeNull();
+    expect(
+      longDoc.textBetween(pmLongRange!.from, pmLongRange!.to),
+    ).toBe(editedLong);
+
+    expect(mdDetached.status).toBe("detached");
+    expect(pmDetached).toBeNull();
+
+    expect(mdPhraseRes.status).toBe("attached");
+    expect(mdPhraseRes.matchedText).toBe(phraseEdited);
+    expect(pmPhraseRange).not.toBeNull();
+    expect(
+      phraseDoc.textBetween(pmPhraseRange!.from, pmPhraseRange!.to),
+    ).toBe(phraseEdited);
+  });
 });
