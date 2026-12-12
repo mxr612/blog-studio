@@ -110,7 +110,7 @@
 import { Crepe, CrepeFeature } from "@milkdown/crepe";
 import { codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { trailingConfig } from "@milkdown/kit/plugin/trailing";
-import { editorViewCtx } from "@milkdown/kit/core";
+import { editorViewCtx, parserCtx } from "@milkdown/kit/core";
 import type { Node as ProseNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -132,6 +132,7 @@ import {
   type CitationChipEditPayload,
   type CitationFeatureActions,
 } from "../editor/citation-feature";
+import { applyMinimalDocPatch } from "../editor/patch-doc";
 import { createClipboardFeature } from "../editor/clipboard-feature";
 import {
   buildSelectionAnchorFromView,
@@ -1069,8 +1070,59 @@ function takePendingMarkdown(expected: {
   return md;
 }
 
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  let cur: HTMLElement | null = el?.parentElement ?? null;
+  while (cur) {
+    const style = window.getComputedStyle(cur);
+    if (
+      /(auto|scroll)/.test(style.overflowY) &&
+      cur.scrollHeight > cur.clientHeight
+    ) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function patchMarkdownInPlace(
+  nextMarkdown: string,
+): { ok: true; markdown: string } | { ok: false } {
+  if (!crepe || props.readonly) return { ok: false };
+  citationActions?.flushActiveEdit();
+  let applied = false;
+
+  try {
+    crepe.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      const parse = ctx.get(parserCtx);
+      const nextDoc = parse(nextMarkdown);
+      if (!nextDoc) return;
+      const scrollEl = findScrollParent(view.dom);
+      const prevScrollTop = scrollEl?.scrollTop ?? 0;
+      applied = applyMinimalDocPatch(view, nextDoc);
+      if (applied && scrollEl) {
+        scrollEl.scrollTop = prevScrollTop;
+      }
+    });
+  } catch {
+    return { ok: false };
+  }
+
+  if (!applied) return { ok: false };
+
+  const serialized = crepe.getMarkdown();
+  hasUserEdited = true;
+  sawUserDocChange = true;
+  lastEmittedMarkdown = serialized;
+  emitHeadings(serialized);
+  citationActions?.refresh();
+  return { ok: true, markdown: serialized };
+}
+
 defineExpose({
   takePendingMarkdown,
+  patchMarkdownInPlace,
   scrollToHeading,
   scrollToComment: (commentId: string) =>
     commentAnchorActions?.scrollToComment(commentId) ?? false,
