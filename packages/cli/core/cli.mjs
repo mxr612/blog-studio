@@ -497,6 +497,14 @@ export const CLI_SCHEMA = {
         "--summary",
         "--body",
         "--body-file",
+        "--target",
+        "--replacement",
+        "--context-before",
+        "--context-after",
+        "--bib",
+        "--bib-file",
+        "--bib-upsert",
+        "--remove-bib-keys",
         "--status",
         "--tags",
         "--tag",
@@ -731,6 +739,7 @@ const BOOLEAN_FLAGS = new Set([
   "edit",
   "push",
   "append",
+  "bib-upsert",
   "active",
   "no-active",
   "inactive",
@@ -766,6 +775,13 @@ const VALUE_FLAGS = new Set([
   "summary",
   "body",
   "body-file",
+  "target",
+  "replacement",
+  "context-before",
+  "context-after",
+  "bib",
+  "bib-file",
+  "remove-bib-keys",
   "published-at",
   "from",
   "json-file",
@@ -2985,6 +3001,43 @@ export async function runCli(argv, io = {}) {
         patch.body = flags.body;
       }
       if (flags.append) patch.mode = "append";
+      if (typeof flags.target === "string") {
+        if (
+          typeof flags.replacement !== "string" &&
+          typeof patch.replacement !== "string"
+        ) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            '--target requires --replacement (pass --replacement "" to delete matched text)',
+            400,
+          );
+        }
+        patch.targetText = flags.target;
+      }
+      if (typeof flags.replacement === "string") {
+        patch.replacement = flags.replacement;
+      }
+      if (typeof flags["context-before"] === "string") {
+        patch.contextBefore = flags["context-before"];
+      }
+      if (typeof flags["context-after"] === "string") {
+        patch.contextAfter = flags["context-after"];
+      }
+      if (typeof flags["bib-file"] === "string") {
+        patch.bibliography =
+          flags["bib-file"] === "-"
+            ? await readStdin()
+            : await readFile(path.resolve(cwd, flags["bib-file"]), "utf8");
+      } else if (typeof flags.bib === "string") {
+        patch.bibliography = flags.bib;
+      }
+      if (flags["bib-upsert"]) patch.bibliographyMode = "upsert";
+      if (typeof flags["remove-bib-keys"] === "string") {
+        patch.removeBibliographyKeys = String(flags["remove-bib-keys"])
+          .split(",")
+          .map((k) => k.trim().replace(/^@+/, ""))
+          .filter(Boolean);
+      }
 
       if (dryRun) {
         const preview = {

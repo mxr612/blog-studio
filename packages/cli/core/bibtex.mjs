@@ -165,6 +165,145 @@ export function mergeBibtexPools(...chunks) {
 }
 
 /**
+ * Incrementally insert or update BibTeX entries in `existingBibtex` using
+ * `incomingBibtex`, preserving existing entry order (updating matching keys in
+ * place and appending new ones) and appending unique `@string`/`@preamble`
+ * declarations.
+ * @param {string | null | undefined} existingBibtex
+ * @param {string | null | undefined} incomingBibtex
+ * @returns {{
+ *   bibtex: string,
+ *   addedKeys: string[],
+ *   updatedKeys: string[],
+ *   declarationsAdded: number,
+ * }}
+ */
+export function upsertBibtexEntries(existingBibtex, incomingBibtex) {
+  const existingParsed = splitBibtexEntries(existingBibtex ?? "");
+  const incomingParsed = splitBibtexEntries(incomingBibtex ?? "");
+
+  /** @type {string[]} */
+  const declarations = [];
+  const seenDecl = new Set();
+  for (const decl of existingParsed.declarations) {
+    const trimmed = decl.trim();
+    if (!trimmed || seenDecl.has(trimmed)) continue;
+    seenDecl.add(trimmed);
+    declarations.push(trimmed);
+  }
+  let declarationsAdded = 0;
+  for (const decl of incomingParsed.declarations) {
+    const trimmed = decl.trim();
+    if (!trimmed || seenDecl.has(trimmed)) continue;
+    seenDecl.add(trimmed);
+    declarations.push(trimmed);
+    declarationsAdded += 1;
+  }
+
+  /** @type {string[]} */
+  const entriesOut = [];
+  /** @type {Map<string, number>} */
+  const existingIdxByKey = new Map();
+  for (const entry of existingParsed.entries) {
+    const trimmed = entry.raw.trim();
+    if (!trimmed || existingIdxByKey.has(entry.key)) continue;
+    existingIdxByKey.set(entry.key, entriesOut.length);
+    entriesOut.push(trimmed);
+  }
+
+  /** @type {string[]} */
+  const incomingOrder = [];
+  /** @type {Map<string, string>} */
+  const incomingByKey = new Map();
+  for (const entry of incomingParsed.entries) {
+    const trimmed = entry.raw.trim();
+    if (!trimmed) continue;
+    if (!incomingByKey.has(entry.key)) {
+      incomingOrder.push(entry.key);
+    }
+    incomingByKey.set(entry.key, trimmed);
+  }
+
+  /** @type {string[]} */
+  const addedKeys = [];
+  /** @type {string[]} */
+  const updatedKeys = [];
+  for (const key of incomingOrder) {
+    const raw = incomingByKey.get(key) ?? "";
+    const existingIdx = existingIdxByKey.get(key);
+    if (existingIdx !== undefined) {
+      entriesOut[existingIdx] = raw;
+      updatedKeys.push(key);
+    } else {
+      existingIdxByKey.set(key, entriesOut.length);
+      entriesOut.push(raw);
+      addedKeys.push(key);
+    }
+  }
+
+  return {
+    bibtex: [...declarations, ...entriesOut].join("\n\n"),
+    addedKeys,
+    updatedKeys,
+    declarationsAdded,
+  };
+}
+
+/**
+ * Remove BibTeX entries whose keys match `keysToRemove` (with or without
+ * leading `@`), preserving `@string`/`@preamble` declarations and all other
+ * entries.
+ * @param {string | null | undefined} existingBibtex
+ * @param {Iterable<string>} keysToRemove
+ * @returns {{
+ *   bibtex: string,
+ *   removedKeys: string[],
+ *   notFoundKeys: string[],
+ * }}
+ */
+export function removeBibtexEntries(existingBibtex, keysToRemove) {
+  /** @type {string[]} */
+  const normalizedTargets = [];
+  const seenTargets = new Set();
+  for (const rawKey of keysToRemove ?? []) {
+    const key = String(rawKey ?? "").trim().replace(/^@+/, "");
+    if (!key || seenTargets.has(key)) continue;
+    seenTargets.add(key);
+    normalizedTargets.push(key);
+  }
+
+  const parsed = splitBibtexEntries(existingBibtex ?? "");
+  const removeSet = new Set(normalizedTargets);
+  const removedSet = new Set();
+  /** @type {string[]} */
+  const keptEntries = [];
+  for (const entry of parsed.entries) {
+    if (removeSet.has(entry.key)) {
+      removedSet.add(entry.key);
+      continue;
+    }
+    const trimmed = entry.raw.trim();
+    if (trimmed) keptEntries.push(trimmed);
+  }
+
+  /** @type {string[]} */
+  const declarations = [];
+  const seenDecl = new Set();
+  for (const decl of parsed.declarations) {
+    const trimmed = decl.trim();
+    if (!trimmed || seenDecl.has(trimmed)) continue;
+    seenDecl.add(trimmed);
+    declarations.push(trimmed);
+  }
+
+  return {
+    bibtex: [...declarations, ...keptEntries].join("\n\n"),
+    removedKeys: normalizedTargets.filter((k) => removedSet.has(k)),
+    notFoundKeys: normalizedTargets.filter((k) => !removedSet.has(k)),
+  };
+}
+
+/**
  * Parse cited keys out of a bracketed Pandoc citation cluster body.
  * Matches `server/utils/citations.ts`'s `parseCitationCluster`.
  * @param {string} raw

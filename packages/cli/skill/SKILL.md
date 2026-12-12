@@ -149,6 +149,20 @@ blog-studio studio patch --stdin-json --json <<'EOF'
 EOF
 blog-studio studio patch --body-file /path/to/body.md --json
 blog-studio studio patch --body "## Conclusion\n..." --append --json
+# Targeted in-place paragraph replacement + incremental .bib upsert (preserves user edits & existing citations)
+blog-studio studio patch --stdin-json --json <<'EOF'
+{
+  "edits": [
+    {
+      "targetText": "Transformer scaled well in practice.",
+      "replacement": "Transformer scaled well in practice [@vaswani2017]."
+    }
+  ],
+  "bibliographyMode": "upsert",
+  "bibliography": "@inproceedings{vaswani2017,\n  title={Attention Is All You Need},\n  author={Vaswani, Ashish},\n  year={2017}\n}"
+}
+EOF
+blog-studio studio patch --target "Old sentence." --replacement "New sentence [@key]." --bib-file ./new-ref.bib --bib-upsert --json
 blog-studio studio refresh --json
 ```
 
