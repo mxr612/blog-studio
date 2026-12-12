@@ -1,7 +1,7 @@
 {
   "name": "@mxr612/blog-studio",
   "private": true,
-  "version": "2.2.2",
+  "version": "2.2.3",
   "description": "Local-first desktop writing studio for Blog Studio Protocol v2",
   "author": "mxr612 & contributors",
   "homepage": "https://github.com/mxr612/blog-studio",
