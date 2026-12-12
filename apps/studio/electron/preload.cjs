@@ -1,10 +1,56 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 function subscribe(channel, callback) {
   const listener = (_event, payload) => callback(payload);
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
 }
+
+function registerRequestHandler(reqChannel, resChannel) {
+  let activeHandler = null;
+  ipcRenderer.on(reqChannel, async (_event, payload) => {
+    const requestId = payload?.requestId;
+    if (!activeHandler) {
+      ipcRenderer.send(resChannel, { requestId, handled: false });
+      return;
+    }
+    try {
+      const result = await activeHandler(payload?.data);
+      ipcRenderer.send(resChannel, { requestId, handled: true, result });
+    } catch (error) {
+      ipcRenderer.send(resChannel, {
+        requestId,
+        handled: true,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+  return (callback) => {
+    activeHandler = callback;
+    return () => {
+      if (activeHandler === callback) {
+        activeHandler = null;
+      }
+    };
+  };
+}
+
+const onAgentGetLiveDoc = registerRequestHandler(
+  "agent:get-live-doc",
+  "agent:get-live-doc-result",
+);
+const onAgentApplyLiveEdit = registerRequestHandler(
+  "agent:apply-live-edit",
+  "agent:apply-live-edit-result",
+);
+const onAgentApplyLiveBib = registerRequestHandler(
+  "agent:apply-live-bib",
+  "agent:apply-live-bib-result",
+);
+const onBridgeApplyDraftPatch = registerRequestHandler(
+  "bridge:apply-draft-patch",
+  "bridge:apply-draft-patch-result",
+);
 
 const flushBeforeCloseHandlers = new Set();
 async function runFlushHandlers() {
@@ -132,9 +178,22 @@ contextBridge.exposeInMainWorld("studio", {
     ipcRenderer.invoke("agent:updateProposalStatus", payload),
   updateAgentCommentAnchors: (payload) =>
     ipcRenderer.invoke("agent:updateCommentAnchors", payload),
+  rebaseAgentCommentAnchors: (payload) =>
+    ipcRenderer.invoke("agent:rebaseCommentAnchors", payload),
   respondAgentEditApproval: (payload) =>
     ipcRenderer.invoke("agent:respondEditApproval", payload),
   migrateAgentDoc: (payload) => ipcRenderer.invoke("agent:migrateDoc", payload),
+  syncAgentLiveDocument: (payload) =>
+    ipcRenderer.invoke("agent:syncLiveDocument", payload),
+  getPathForFile: (file) => {
+    try {
+      return typeof webUtils?.getPathForFile === "function"
+        ? webUtils.getPathForFile(file) || ""
+        : "";
+    } catch {
+      return "";
+    }
+  },
 
   // Push events from main process
   onConfigChanged: (cb) => subscribe("config:changed", cb),
@@ -145,6 +204,10 @@ contextBridge.exposeInMainWorld("studio", {
   onMenuCommand: (cb) => subscribe("menu:command", cb),
   onAgentEvent: (cb) => subscribe("agent:event", cb),
   onUpdateState: (cb) => subscribe("update:state", cb),
+  onAgentGetLiveDoc,
+  onAgentApplyLiveEdit,
+  onAgentApplyLiveBib,
+  onBridgeApplyDraftPatch,
   /** Run (and await) `cb` before the window closes, e.g. to flush saves. */
   onFlushBeforeClose: (cb) => {
     flushBeforeCloseHandlers.add(cb);

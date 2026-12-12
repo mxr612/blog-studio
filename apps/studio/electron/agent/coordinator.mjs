@@ -2,6 +2,12 @@ import path from "node:path";
 import { Agent } from "@mariozechner/pi-agent-core";
 import { completeSimple, streamSimple } from "@mariozechner/pi-ai";
 import {
+  extractCitationFrontmatter,
+  mergeBibtexPools,
+  removeBibtexEntries,
+  upsertBibtexEntries,
+} from "@mxr612/blog-cli/bibtex";
+import {
   DEFAULT_COMPACTION_SETTINGS,
   estimateContextTokens,
   findTokenBudgetSplitIndex,
@@ -22,7 +28,15 @@ import {
   rebaseAnchorForMarkdownEdit,
   resolveAnchorInMarkdown,
 } from "./document-utils.mjs";
-import { createLocalHarnessTools } from "./local-tools.mjs";
+import {
+  createLocalHarnessTools,
+  createSensitivePathChecker,
+} from "./local-tools.mjs";
+import {
+  extractMarkdownImageRefs,
+  loadAgentImage,
+  prepareUserAttachments,
+} from "./media-utils.mjs";
 import {
   defaultAgentSettingsPath,
   isRegistryModel,
@@ -54,7 +68,10 @@ const SILENT_INTERNAL_TOOLS = new Set([
 const TOOL_LABELS = {
   read_article: "阅读文章",
   search_article: "检索正文",
+  read_image: "查看图片",
   read_citations: "检索文献",
+  fetch_reference: "抓取文献",
+  manage_citations: "管理文献库",
   list_comments: "查看其他评论",
   propose_edit: "生成修改建议",
   edit_article: "编辑正文",
@@ -87,9 +104,22 @@ export function summarizeToolArgs(toolName, rawArgs) {
     const q = clipText(args.query, 32);
     return q ? `「${q}」` : "";
   }
+  if (toolName === "read_image") {
+    return clipText(args.source, 48);
+  }
   if (toolName === "read_citations") {
     const q = clipText(args.query, 32);
     return q ? `「${q}」` : "全部文献";
+  }
+  if (toolName === "fetch_reference") {
+    return clipText(args.urlOrDoi, 48);
+  }
+  if (toolName === "manage_citations") {
+    if (args.action === "remove") {
+      const keys = Array.isArray(args.keys) ? args.keys : [];
+      return keys.length > 0 ? `移除 ${keys.slice(0, 3).join(", ")}` : "移除文献";
+    }
+    return clipText(args.rationale, 40) || "写入文献条目";
   }
   if (toolName === "list_comments") {
     const st = String(args.status ?? "all");
@@ -163,9 +193,40 @@ export function summarizeToolResult(toolName, result, isError) {
     const n = Number(details.matchCount ?? 0);
     return { summary: n > 0 ? `${n} 处匹配` : "无匹配", preview };
   }
+  if (toolName === "read_image") {
+    return {
+      summary: details.ok === false ? "读取失败" : "已加载图片",
+      preview,
+    };
+  }
   if (toolName === "read_citations") {
     const n = Number(details.count ?? 0);
     return { summary: `${n} 条文献`, preview };
+  }
+  if (toolName === "fetch_reference") {
+    if (details.ok === false) {
+      return { summary: "抓取失败", preview };
+    }
+    return {
+      summary: details.suggestedKey ? `已提取 @${details.suggestedKey}` : "已提取文献",
+      preview,
+    };
+  }
+  if (toolName === "manage_citations") {
+    if (details.ok === false) {
+      return { summary: "文献更新失败", preview };
+    }
+    const added = Array.isArray(details.addedKeys) ? details.addedKeys.length : 0;
+    const updated = Array.isArray(details.updatedKeys) ? details.updatedKeys.length : 0;
+    const removed = Array.isArray(details.removedKeys) ? details.removedKeys.length : 0;
+    const parts = [];
+    if (added > 0) parts.push(`+${added}`);
+    if (updated > 0) parts.push(`~${updated}`);
+    if (removed > 0) parts.push(`-${removed}`);
+    return {
+      summary: parts.length > 0 ? `已更新 (${parts.join(" ")})` : "无变更",
+      preview,
+    };
   }
   if (toolName === "list_comments") {
     const n = Number(details.count ?? 0);
@@ -184,6 +245,12 @@ export function summarizeToolResult(toolName, result, isError) {
     };
   }
   if (toolName === "read_file") {
+    if (details.isImage) {
+      return {
+        summary: "已读取图片",
+        preview,
+      };
+    }
     if (details.isDirectory) {
       return {
         summary: `${Number(details.entryCount ?? 0)} 项`,
@@ -224,18 +291,72 @@ function extractAssistantText(message) {
     .join("");
 }
 
-function summarizeTitleFromPrompt(prompt, anchor) {
+function summarizeTitleFromPrompt(prompt, anchor, attachments = []) {
   const cleanPrompt = String(prompt ?? "").trim().replace(/\s+/g, " ");
   if (cleanPrompt) {
     return cleanPrompt.length > 36
       ? `${cleanPrompt.slice(0, 36)}…`
       : cleanPrompt;
   }
+  const firstAttachment = Array.isArray(attachments) ? attachments[0] : null;
+  if (firstAttachment && typeof firstAttachment.name === "string" && firstAttachment.name.trim()) {
+    const prefix = firstAttachment.kind === "image" ? "图片：" : "附件：";
+    const full = `${prefix}${firstAttachment.name.trim()}`;
+    return full.length > 32 ? `${full.slice(0, 32)}…` : full;
+  }
   const cleanQuote = String(anchor?.exact ?? "").trim().replace(/\s+/g, " ");
   if (cleanQuote) {
     return cleanQuote.length > 28 ? `${cleanQuote.slice(0, 28)}…` : cleanQuote;
   }
   return "新评论";
+}
+
+function extractUserDisplayData(msg) {
+  const rawText =
+    typeof msg?.displayText === "string"
+      ? msg.displayText
+      : typeof msg?.content === "string"
+        ? msg.content
+        : Array.isArray(msg?.content)
+          ? msg.content
+              .filter((b) => b && b.type === "text" && typeof b.text === "string")
+              .map((b) => b.text)
+              .join("\n")
+          : "";
+
+  const metaList = Array.isArray(msg?.attachments) ? msg.attachments : [];
+  if (metaList.length === 0) {
+    return { text: rawText, attachments: [] };
+  }
+
+  const imageBlocks = Array.isArray(msg?.content)
+    ? msg.content.filter(
+        (b) =>
+          b &&
+          b.type === "image" &&
+          typeof b.data === "string" &&
+          typeof b.mimeType === "string",
+      )
+    : [];
+  const anchorImageCount = Math.max(0, Number(msg?.anchorImageCount ?? 0));
+  const userImageBlocks = imageBlocks.slice(anchorImageCount);
+  let imageCursor = 0;
+
+  const attachments = metaList.map((meta) => {
+    if (meta && meta.kind === "image") {
+      const matched = userImageBlocks[imageCursor];
+      imageCursor += 1;
+      return {
+        ...meta,
+        ...(matched
+          ? { previewUrl: `data:${matched.mimeType};base64,${matched.data}` }
+          : {}),
+      };
+    }
+    return meta;
+  });
+
+  return { text: rawText, attachments };
 }
 
 export function buildDisplayMessages(rawMessages, proposals) {
@@ -258,20 +379,13 @@ export function buildDisplayMessages(rawMessages, proposals) {
     if (!msg || typeof msg !== "object") continue;
 
     if (msg.role === "user") {
-      const text =
-        typeof msg.content === "string"
-          ? msg.content
-          : Array.isArray(msg.content)
-            ? msg.content
-                .filter((b) => b && b.type === "text")
-                .map((b) => b.text)
-                .join("\n")
-            : "";
-      if (text.trim()) {
+      const { text, attachments } = extractUserDisplayData(msg);
+      if (text.trim() || attachments.length > 0) {
         display.push({
           id: `u_${i}`,
           role: "user",
           text,
+          ...(attachments.length > 0 ? { attachments } : {}),
           timestamp: Number(msg.timestamp ?? Date.now()),
         });
       }
@@ -401,9 +515,17 @@ export function buildDisplayMessages(rawMessages, proposals) {
  *   piAgentDir?: string,
  *   homeDir?: string,
  *   getWorkspaceDir?: () => string,
+ *   getAssetCandidateDirs?: (localFilePath?: string | null) => string[],
  *   probeLoginShell?: boolean,
  *   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
  *   readBibPool?: (doc: any) => Promise<string>,
+ *   writeBibPool?: (doc: any, bibtex: string) => Promise<void>,
+ *   getLiveDocument?: (docKey: string) => Promise<any>,
+ *   applyLiveDocumentEdit?: (payload: any) => Promise<any>,
+ *   applyLiveBibliography?: (payload: any) => Promise<any>,
+ *   fetchReference?: (urlOrDoi: string, opts?: { signal?: AbortSignal }) => Promise<any>,
+ *   fetchImage?: typeof fetch,
+ *   resizeImage?: (buffer: Buffer, mime: string) => Promise<{ buffer: Buffer, mime: string, width?: number, height?: number }> | { buffer: Buffer, mime: string, width?: number, height?: number },
  *   onEvent?: (event: any) => void,
  *   streamFn?: import("@mariozechner/pi-agent-core").StreamFn,
  *   completeFn?: typeof completeSimple,
@@ -421,13 +543,21 @@ export function createWritingAgentCoordinator(options = {}) {
   const piAgentDir = options.piAgentDir ?? defaultPiAgentDir(env);
   const homeDir = options.homeDir;
   const getWorkspaceDir = options.getWorkspaceDir;
+  const getAssetCandidateDirs = options.getAssetCandidateDirs;
   const probeLoginShell = options.probeLoginShell;
+  const fetchImage = options.fetchImage;
+  const resizeImage = options.resizeImage;
+  const isSensitivePath = createSensitivePathChecker({
+    homeDir,
+    piAgentDir,
+    settingsPath,
+  });
   const baseStreamFn = options.streamFn ?? streamSimple;
   const completeFn = options.completeFn ?? completeSimple;
   const modelResolver = options.modelResolver ?? resolvePiModel;
   const now = options.now ?? (() => Date.now());
 
-  /** @type {Map<string, { agent: Agent | null, docKey: string, scopeType: string, liveDocumentRef: { current: any }, sessionAutoApprove?: boolean, editPermission?: string, acceptingSteers: boolean, aborted: boolean, earlySteerMessages: any[], queuedSteers: Array<{ steerId: string, text: string, timestamp: number }>, injectedSteerCount: number, donePromise: Promise<void>, resolveDone: () => void }>} */
+  /** @type {Map<string, { agent: Agent | null, docKey: string, scopeType: string, liveDocumentRef: { current: any }, modelSupportsImage?: boolean, sessionAutoApprove?: boolean, editPermission?: string, acceptingSteers: boolean, aborted: boolean, earlySteerMessages: any[], queuedSteers: Array<{ steerId: string, text: string, attachments?: any[], timestamp: number }>, injectedSteerCount: number, donePromise: Promise<void>, resolveDone: () => void }>} */
   const activeRuns = new Map();
   /** @type {Map<string, { commentId: string, docKey: string, resolve: (decision: { approved: boolean, alwaysAllow?: boolean, reason?: string }) => void }>} */
   const pendingApprovals = new Map();
@@ -518,11 +648,11 @@ export function createWritingAgentCoordinator(options = {}) {
       !appliedEdit ||
       typeof appliedEdit.prevBody !== "string" ||
       typeof appliedEdit.nextBody !== "string" ||
-      typeof appliedEdit.startOffset !== "number" ||
-      typeof appliedEdit.endOffset !== "number"
+      appliedEdit.prevBody === appliedEdit.nextBody
     ) {
-      return;
+      return 0;
     }
+    let updatedCount = 0;
     const threads = db.listThreads(scope, docKey);
     for (const t of threads) {
       if (t.status !== "open" || t.scopeType !== "selection" || !t.anchor) {
@@ -538,8 +668,9 @@ export function createWritingAgentCoordinator(options = {}) {
         db.updateThread(scope, docKey, t.id, {
           anchor: rebased.anchor,
           anchorStatus: rebased.status,
-          touchUpdatedAt: t.id === commentId,
+          touchUpdatedAt: Boolean(commentId && t.id === commentId),
         });
+        updatedCount += 1;
       }
     }
 
@@ -568,6 +699,20 @@ export function createWritingAgentCoordinator(options = {}) {
         });
       }
     }
+    return updatedCount;
+  }
+
+  function rebaseDocAnchors(scope, docKey, appliedEdit) {
+    const updatedCount = rebaseDocAnchorsAfterEdit(
+      scope,
+      docKey,
+      null,
+      appliedEdit,
+    );
+    if (updatedCount > 0) {
+      emit({ type: "comments_changed", docKey });
+    }
+    return { ok: true, updatedCount };
   }
 
   function emit(event) {
@@ -853,9 +998,21 @@ export function createWritingAgentCoordinator(options = {}) {
     }
   }
 
-  async function executeTurn({ scope, docKey, commentId, prompt, document }) {
+  async function executeTurn({
+    scope,
+    docKey,
+    commentId,
+    prompt,
+    attachments,
+    preparedAttachments,
+    document,
+  }) {
     const cleanPrompt = String(prompt ?? "").trim();
-    if (!cleanPrompt) {
+    const hasRawAttachments =
+      Array.isArray(attachments) && attachments.length > 0;
+    const hasPreparedAttachments =
+      Boolean(preparedAttachments?.contentBlocks?.length);
+    if (!cleanPrompt && !hasRawAttachments && !hasPreparedAttachments) {
       throw new Error("评论内容不能为空");
     }
     if (activeRuns.has(commentId)) {
@@ -866,6 +1023,15 @@ export function createWritingAgentCoordinator(options = {}) {
     if (!thread) {
       throw new Error("找不到对应的评论会话。");
     }
+
+    const preparedUserAttachments =
+      preparedAttachments ??
+      (hasRawAttachments
+        ? await prepareUserAttachments(attachments, {
+            resizeImage,
+            isSensitivePath,
+          })
+        : null);
 
     const settings = await readAgentSettings(settingsPath);
     syncLastKnownDefaults(settings);
@@ -898,8 +1064,10 @@ export function createWritingAgentCoordinator(options = {}) {
       "propose";
 
     const model = runtime.model;
+    const modelSupportsImage = Boolean(model?.input?.includes("image"));
     const docSnapshot = {
       title: String(document?.title ?? ""),
+      summary: typeof document?.summary === "string" ? document.summary : "",
       tags: Array.isArray(document?.tags) ? document.tags.map(String) : [],
       body: String(document?.body ?? ""),
       docRevision: Number(document?.docRevision ?? 0),
@@ -907,6 +1075,7 @@ export function createWritingAgentCoordinator(options = {}) {
         typeof document?.bibliography === "string" ? document.bibliography : "",
       postId: document?.postId ?? null,
       localFilePath: document?.localFilePath ?? null,
+      siteUrl: typeof document?.siteUrl === "string" ? document.siteUrl : null,
     };
 
     let resolveDone = () => {};
@@ -919,6 +1088,7 @@ export function createWritingAgentCoordinator(options = {}) {
       docKey,
       scopeType: thread.scopeType,
       liveDocumentRef,
+      modelSupportsImage,
       sessionAutoApprove: false,
       editPermission: threadPermission,
       acceptingSteers: true,
@@ -974,6 +1144,54 @@ export function createWritingAgentCoordinator(options = {}) {
         docSnapshot.body,
       );
 
+      // Turn 1 selection anchor images: automatically attach referenced images when model supports vision
+      /** @type {any[]} */
+      const anchorImageBlocks = [];
+      if (
+        existingMessages.length === 0 &&
+        thread.scopeType === "selection" &&
+        thread.anchor &&
+        modelSupportsImage
+      ) {
+        const resolvedAnchor = resolveAnchorInMarkdown(
+          docSnapshot.body,
+          thread.anchor,
+        );
+        const anchorSource =
+          resolvedAnchor.status === "attached"
+            ? resolvedAnchor.matchedText
+            : String(thread.anchor.exact ?? "");
+        const imgRefs = extractMarkdownImageRefs(anchorSource);
+        if (imgRefs.length > 0) {
+          const seenSrcs = new Set();
+          for (const ref of imgRefs) {
+            if (!ref.src || seenSrcs.has(ref.src)) continue;
+            seenSrcs.add(ref.src);
+            if (seenSrcs.size > 3) break;
+            const loaded = await loadAgentImage(ref.src, {
+              localFilePath: docSnapshot.localFilePath,
+              siteUrl: docSnapshot.siteUrl,
+              workspaceDir: getWorkspaceDir?.(),
+              candidateDirs: getAssetCandidateDirs?.(docSnapshot.localFilePath),
+              fetchImpl: fetchImage,
+              resizeImage,
+              isSensitivePath,
+            }).catch(() => null);
+            if (loaded?.ok) {
+              anchorImageBlocks.push({
+                type: "text",
+                text: `[选区包含图片：${ref.alt || ref.src}]`,
+              });
+              anchorImageBlocks.push({
+                type: "image",
+                data: loaded.data,
+                mimeType: loaded.mimeType,
+              });
+            }
+          }
+        }
+      }
+
       const turnPrep = prepareTurnMessages({
         existingMessages,
         thread,
@@ -981,6 +1199,9 @@ export function createWritingAgentCoordinator(options = {}) {
         docSnapshot,
         activeNotes,
         userText: cleanPrompt,
+        userAttachments: preparedUserAttachments,
+        anchorImageBlocks,
+        modelSupportsImage,
         editPermission: runState.editPermission,
         now: now(),
       });
@@ -989,6 +1210,130 @@ export function createWritingAgentCoordinator(options = {}) {
       let sessionKnownMemoryVersion = turnPrep.nextKnownMemoryVersion;
       let sessionInjectedMemoryVersion = turnPrep.nextInjectedMemoryVersion;
 
+      const refreshLiveDocument = async () => {
+        if (typeof options.getLiveDocument !== "function") return;
+        try {
+          const live = await options.getLiveDocument(runState.docKey);
+          if (!live || typeof live !== "object") return;
+          if (live.handled === false || live.activeDocMatched === false) return;
+          const nextRev = Number(live.docRevision ?? -1);
+          const prevRev = Number(liveDocumentRef.current.docRevision ?? 0);
+          const nextBody =
+            typeof live.body === "string" ? live.body : liveDocumentRef.current.body;
+          if (
+            nextRev > prevRev ||
+            (nextRev >= prevRev && nextBody !== liveDocumentRef.current.body)
+          ) {
+            liveDocumentRef.current = {
+              ...liveDocumentRef.current,
+              ...(typeof live.title === "string" ? { title: live.title } : {}),
+              ...(typeof live.summary === "string" ? { summary: live.summary } : {}),
+              ...(Array.isArray(live.tags) ? { tags: live.tags.map(String) } : {}),
+              body: nextBody,
+              docRevision: nextRev >= 0 ? nextRev : prevRev,
+              ...(typeof live.bibliography === "string"
+                ? { bibliography: live.bibliography }
+                : {}),
+              ...(typeof live.siteUrl === "string" ? { siteUrl: live.siteUrl } : {}),
+            };
+          } else if (
+            typeof live.bibliography === "string" &&
+            live.bibliography !== liveDocumentRef.current.bibliography
+          ) {
+            liveDocumentRef.current = {
+              ...liveDocumentRef.current,
+              bibliography: live.bibliography,
+            };
+          }
+        } catch {
+          // Keep last known snapshot when live pull fails
+        }
+      };
+
+      const applyLiveDocumentEdit =
+        typeof options.applyLiveDocumentEdit === "function"
+          ? async (payload) => {
+              const res = await options.applyLiveDocumentEdit({
+                docKey: runState.docKey,
+                commentId,
+                ...payload,
+              });
+              if (!res || res.handled === false || res.activeDocMatched === false) {
+                return {
+                  ok: false,
+                  reason: "inactive_doc",
+                  message:
+                    "当前编辑器已切换到其他文章或关闭了该文档，无法直接修改原正文。",
+                };
+              }
+              if (!res.ok && typeof res.latestBody === "string") {
+                const nextRev = Number(res.latestDocRevision ?? -1);
+                const prevRev = Number(liveDocumentRef.current.docRevision ?? 0);
+                liveDocumentRef.current = {
+                  ...liveDocumentRef.current,
+                  body: res.latestBody,
+                  docRevision: nextRev > prevRev ? nextRev : prevRev + 1,
+                  ...(typeof res.latestBibliography === "string"
+                    ? { bibliography: res.latestBibliography }
+                    : {}),
+                };
+              }
+              return res;
+            }
+          : undefined;
+
+      const applyLiveBibliography =
+        typeof options.applyLiveBibliography === "function"
+          ? async (payload) => {
+              const res = await options.applyLiveBibliography({
+                docKey: runState.docKey,
+                commentId,
+                ...payload,
+              });
+              if (res && res.handled !== false && res.activeDocMatched !== false) {
+                return res;
+              }
+              const doc = liveDocumentRef.current;
+              const extracted = extractCitationFrontmatter(doc.body);
+              const poolBib = options.readBibPool
+                ? await options.readBibPool(doc)
+                : "";
+              const currentPool = mergeBibtexPools(
+                doc.bibliography,
+                extracted.bibliography,
+                poolBib,
+              );
+              if (payload.action === "upsert") {
+                const up = upsertBibtexEntries(currentPool, payload.bibtex ?? "");
+                if (options.writeBibPool) {
+                  await options.writeBibPool(doc, up.bibtex);
+                }
+                return {
+                  ok: true,
+                  addedKeys: up.addedKeys,
+                  updatedKeys: up.updatedKeys,
+                  removedKeys: [],
+                  notFoundKeys: [],
+                  nextPool: up.bibtex,
+                  appliedInRenderer: false,
+                };
+              }
+              const rm = removeBibtexEntries(currentPool, payload.keys ?? []);
+              if (options.writeBibPool) {
+                await options.writeBibPool(doc, rm.bibtex);
+              }
+              return {
+                ok: true,
+                addedKeys: [],
+                updatedKeys: [],
+                removedKeys: rm.removedKeys,
+                notFoundKeys: rm.notFoundKeys,
+                nextPool: rm.bibtex,
+                appliedInRenderer: false,
+              };
+            }
+          : undefined;
+
       const writingTools = createWritingTools({
         db,
         scope,
@@ -996,7 +1341,19 @@ export function createWritingAgentCoordinator(options = {}) {
         getDocKey: () => runState.docKey,
         commentId,
         getDocument: () => liveDocumentRef.current,
+        getWorkspaceDir,
+        getAssetCandidateDirs: () =>
+          getAssetCandidateDirs?.(liveDocumentRef.current?.localFilePath ?? null) ?? [],
+        refreshLiveDocument,
+        applyLiveDocumentEdit,
+        applyLiveBibliography,
         readBibPool: options.readBibPool,
+        writeBibPool: options.writeBibPool,
+        fetchReference: options.fetchReference,
+        fetchImage,
+        resizeImage,
+        isSensitivePath,
+        supportsImageInput: () => Boolean(model?.input?.includes("image")),
         onProposalCreated: (proposal) => {
           emit({
             type: "proposal_created",
@@ -1006,10 +1363,15 @@ export function createWritingAgentCoordinator(options = {}) {
           });
         },
         onDocumentEdited: (editPayload) => {
+          const prevRev = Number(liveDocumentRef.current.docRevision ?? 0);
           liveDocumentRef.current = {
             ...liveDocumentRef.current,
             body: editPayload.nextBody,
-            docRevision: Number(liveDocumentRef.current.docRevision ?? 0) + 1,
+            docRevision:
+              typeof editPayload.docRevision === "number" &&
+              editPayload.docRevision > prevRev
+                ? editPayload.docRevision
+                : prevRev + 1,
           };
           rebaseDocAnchorsAfterEdit(scope, runState.docKey, commentId, editPayload);
           emit({
@@ -1022,10 +1384,32 @@ export function createWritingAgentCoordinator(options = {}) {
             startOffset: editPayload.startOffset,
             endOffset: editPayload.endOffset,
             rationale: editPayload.rationale,
+            appliedInRenderer: Boolean(editPayload.appliedInRenderer),
           });
           emit({
             type: "comments_changed",
             docKey: runState.docKey,
+          });
+        },
+        onBibliographyUpdated: (bibPayload) => {
+          if (typeof bibPayload.nextPool === "string") {
+            liveDocumentRef.current = {
+              ...liveDocumentRef.current,
+              bibliography: bibPayload.nextPool,
+            };
+          }
+          emit({
+            type: "bibliography_updated",
+            docKey: runState.docKey,
+            commentId,
+            toolCallId: bibPayload.toolCallId,
+            action: bibPayload.action,
+            addedKeys: bibPayload.addedKeys,
+            updatedKeys: bibPayload.updatedKeys,
+            removedKeys: bibPayload.removedKeys,
+            nextPool: bibPayload.nextPool,
+            appliedInRenderer: bibPayload.appliedInRenderer,
+            rationale: bibPayload.rationale,
           });
         },
         onSelfMemoryWrite: (prevVersion, newVersion) => {
@@ -1042,6 +1426,9 @@ export function createWritingAgentCoordinator(options = {}) {
         homeDir,
         env,
         probeLoginShell,
+        resizeImage,
+        isSensitivePath,
+        supportsImageInput: () => Boolean(model?.input?.includes("image")),
       });
       const tools = [...writingTools, ...harnessTools];
       const discoveredSkills = discoverLocalSkills({
@@ -1072,7 +1459,11 @@ export function createWritingAgentCoordinator(options = {}) {
         getApiKey: () => runtime.apiKey,
         sessionId: `${docKey}:${commentId}`,
         beforeToolCall: async ({ toolCall, args }, signal) => {
-          if (toolCall.name !== "edit_article" && toolCall.name !== "bash") {
+          if (
+            toolCall.name !== "edit_article" &&
+            toolCall.name !== "bash" &&
+            toolCall.name !== "manage_citations"
+          ) {
             return undefined;
           }
           const latestThread = db.getThread(scope, runState.docKey, commentId);
@@ -1084,13 +1475,13 @@ export function createWritingAgentCoordinator(options = {}) {
             return undefined;
           }
           if (effectivePerm === "propose") {
-            return {
-              block: true,
-              reason:
-                toolCall.name === "bash"
-                  ? "当前授权策略为「建议」，不允许执行本地 CLI 命令（bash）。请向作者说明需要运行的命令，或请作者将授权切换为「询问」或「自动」。"
-                  : "当前授权策略为「建议」，不允许直接编辑正文。请改用 propose_edit 提交修改建议卡片供作者审阅。",
-            };
+            const reason =
+              toolCall.name === "bash"
+                ? "当前授权策略为「建议」，不允许执行本地 CLI 命令（bash）。请向作者说明需要运行的命令，或请作者将授权切换为「询问」或「自动」。"
+                : toolCall.name === "manage_citations"
+                  ? "当前授权策略为「建议」，不允许直接修改文献库（manage_citations）。请在调用 propose_edit 时通过 bibtex 参数附带新增文献，或请作者将授权切换为「询问」或「自动」。"
+                  : "当前授权策略为「建议」，不允许直接编辑正文。请改用 propose_edit 提交修改建议卡片供作者审阅。";
+            return { block: true, reason };
           }
           if (signal?.aborted) {
             return { block: true, reason: "已停止生成" };
@@ -1102,18 +1493,35 @@ export function createWritingAgentCoordinator(options = {}) {
               ? /** @type {Record<string, unknown>} */ (args)
               : {};
           const isBash = toolCall.name === "bash";
+          const isBib = toolCall.name === "manage_citations";
+          const kind = isBash ? "bash" : isBib ? "bibliography" : "edit";
+          const bibAction = isBib
+            ? typedArgs.action === "remove"
+              ? "remove"
+              : "upsert"
+            : undefined;
+          const bibKeys =
+            isBib && Array.isArray(typedArgs.keys)
+              ? typedArgs.keys.map((k) => String(k))
+              : undefined;
           emit({
             type: "edit_approval_request",
             docKey: runState.docKey,
             commentId,
             requestId,
             toolCallId: toolCall.id,
-            kind: isBash ? "bash" : "edit",
+            kind,
             toolName: toolCall.name,
             command: isBash ? String(typedArgs.command ?? "") : undefined,
             cwd: isBash && typedArgs.cwd ? String(typedArgs.cwd) : undefined,
-            targetText: isBash ? "" : String(typedArgs.targetText ?? ""),
-            replacement: isBash ? "" : String(typedArgs.replacement ?? ""),
+            bibAction,
+            bibtex:
+              isBib && typeof typedArgs.bibtex === "string"
+                ? typedArgs.bibtex
+                : undefined,
+            bibKeys,
+            targetText: isBash || isBib ? "" : String(typedArgs.targetText ?? ""),
+            replacement: isBash || isBib ? "" : String(typedArgs.replacement ?? ""),
             rationale: isBash ? "" : String(typedArgs.rationale ?? ""),
           });
 
@@ -1155,7 +1563,9 @@ export function createWritingAgentCoordinator(options = {}) {
               decision.reason ||
               (isBash
                 ? "作者拒绝执行此次本地命令请求。"
-                : "作者拒绝了此次直接编辑请求，请改用 propose_edit 提交建议或仅给出文字说明。"),
+                : isBib
+                  ? "作者拒绝了此次直接修改文献库请求，可改用 propose_edit（附带 bibtex）提交建议。"
+                  : "作者拒绝了此次直接编辑请求，请改用 propose_edit 提交建议或仅给出文字说明。"),
           };
         },
       });
@@ -1187,13 +1597,16 @@ export function createWritingAgentCoordinator(options = {}) {
             (q) => q.steerId !== sid,
           );
           runState.injectedSteerCount += 1;
+          const steerDisplay = extractUserDisplayData(ev.message);
           emit({
             type: "steer_injected",
             docKey: runState.docKey,
             commentId,
             steerId: sid,
-            text:
-              typeof ev.message.content === "string" ? ev.message.content : "",
+            text: steerDisplay.text,
+            ...(steerDisplay.attachments.length > 0
+              ? { attachments: steerDisplay.attachments }
+              : {}),
             timestamp: Number(ev.message.timestamp ?? now()),
           });
         } else if (ev.type === "message_update") {
@@ -1405,9 +1818,20 @@ export function createWritingAgentCoordinator(options = {}) {
     const scopeType = input?.scopeType === "document" ? "document" : "selection";
     const anchor = scopeType === "selection" ? (input?.anchor ?? null) : null;
     const prompt = String(input?.prompt ?? "").trim();
-    if (!prompt) {
-      throw new Error("请输入评论内容");
+    const rawAttachments = Array.isArray(input?.attachments)
+      ? input.attachments
+      : [];
+    if (!prompt && rawAttachments.length === 0) {
+      throw new Error("请输入评论内容或添加附件");
     }
+    const prepared =
+      rawAttachments.length > 0
+        ? await prepareUserAttachments(rawAttachments, {
+            resizeImage,
+            isSensitivePath,
+          })
+        : null;
+
     const settings = await readAgentSettings(settingsPath);
     syncLastKnownDefaults(settings);
     const threadPerm =
@@ -1438,7 +1862,11 @@ export function createWritingAgentCoordinator(options = {}) {
       modelSource: threadModel.source,
       modelProvider: threadModel.provider || null,
       modelId: threadModel.model || null,
-      title: summarizeTitleFromPrompt(prompt, anchor),
+      title: summarizeTitleFromPrompt(
+        prompt,
+        anchor,
+        prepared?.displayMeta ?? [],
+      ),
       lastSeenDocRevision: Number(input?.document?.docRevision ?? 0),
       lastSeenBody: String(input?.document?.body ?? ""),
     });
@@ -1455,6 +1883,9 @@ export function createWritingAgentCoordinator(options = {}) {
             id: `pending_u_${thread.id}`,
             role: "user",
             text: prompt,
+            ...(prepared?.previewAttachments?.length
+              ? { attachments: prepared.previewAttachments }
+              : {}),
             timestamp: now(),
           },
         ],
@@ -1471,6 +1902,8 @@ export function createWritingAgentCoordinator(options = {}) {
         docKey,
         commentId: thread.id,
         prompt,
+        attachments: rawAttachments,
+        preparedAttachments: prepared,
         document: input?.document ?? {},
       });
     } catch (error) {
@@ -1490,6 +1923,7 @@ export function createWritingAgentCoordinator(options = {}) {
       docKey,
       commentId: String(input?.commentId ?? ""),
       prompt: input?.prompt,
+      attachments: input?.attachments,
       document: input?.document ?? {},
     });
   }
@@ -1497,8 +1931,11 @@ export function createWritingAgentCoordinator(options = {}) {
   async function steerComment(_scope, _docKey, input) {
     const commentId = String(input?.commentId ?? "");
     const cleanPrompt = String(input?.prompt ?? "").trim();
-    if (!cleanPrompt) {
-      throw new Error("评论内容不能为空");
+    const rawAttachments = Array.isArray(input?.attachments)
+      ? input.attachments
+      : [];
+    if (!cleanPrompt && rawAttachments.length === 0) {
+      throw new Error("评论内容或附件不能为空");
     }
 
     const run = activeRuns.get(commentId);
@@ -1507,6 +1944,17 @@ export function createWritingAgentCoordinator(options = {}) {
     }
     if (!run.acceptingSteers) {
       await run.donePromise;
+      return { ok: false, status: "not_running" };
+    }
+
+    const prepared =
+      rawAttachments.length > 0
+        ? await prepareUserAttachments(rawAttachments, {
+            resizeImage,
+            isSensitivePath,
+          })
+        : null;
+    if (!run.acceptingSteers || run.aborted) {
       return { ok: false, status: "not_running" };
     }
 
@@ -1530,6 +1978,10 @@ export function createWritingAgentCoordinator(options = {}) {
             typeof incomingDoc.title === "string"
               ? incomingDoc.title
               : run.liveDocumentRef.current.title,
+          summary:
+            typeof incomingDoc.summary === "string"
+              ? incomingDoc.summary
+              : run.liveDocumentRef.current.summary,
           tags: Array.isArray(incomingDoc.tags)
             ? incomingDoc.tags.map(String)
             : run.liveDocumentRef.current.tags,
@@ -1539,6 +1991,9 @@ export function createWritingAgentCoordinator(options = {}) {
             typeof incomingDoc.bibliography === "string"
               ? incomingDoc.bibliography
               : run.liveDocumentRef.current.bibliography,
+          ...(typeof incomingDoc.siteUrl === "string"
+            ? { siteUrl: incomingDoc.siteUrl }
+            : {}),
         };
         if (diff) {
           messagesToEnqueue.push({
@@ -1554,14 +2009,47 @@ export function createWritingAgentCoordinator(options = {}) {
       }
     }
 
-    messagesToEnqueue.push({
-      role: "user",
-      content: cleanPrompt,
-      timestamp: ts,
-      steerId,
-    });
+    if (prepared && prepared.contentBlocks.length > 0) {
+      const contentBlocks = [
+        ...(cleanPrompt ? [{ type: "text", text: cleanPrompt }] : []),
+        ...prepared.contentBlocks,
+      ];
+      if (
+        !run.modelSupportsImage &&
+        contentBlocks.some((b) => b && b.type === "image")
+      ) {
+        contentBlocks.push({
+          type: "text",
+          text: "（提示：当前所选模型不支持视觉输入，上述图片像素无法直接传入模型。）",
+        });
+      }
+      messagesToEnqueue.push({
+        role: "user",
+        content: contentBlocks,
+        displayText: cleanPrompt,
+        ...(prepared.displayMeta.length > 0
+          ? { attachments: prepared.displayMeta }
+          : {}),
+        timestamp: ts,
+        steerId,
+      });
+    } else {
+      messagesToEnqueue.push({
+        role: "user",
+        content: cleanPrompt,
+        timestamp: ts,
+        steerId,
+      });
+    }
 
-    run.queuedSteers.push({ steerId, text: cleanPrompt, timestamp: ts });
+    run.queuedSteers.push({
+      steerId,
+      text: cleanPrompt,
+      ...(prepared?.previewAttachments?.length
+        ? { attachments: prepared.previewAttachments }
+        : {}),
+      timestamp: ts,
+    });
     if (run.agent) {
       for (const m of messagesToEnqueue) {
         run.agent.steer(m);
@@ -1576,6 +2064,9 @@ export function createWritingAgentCoordinator(options = {}) {
       commentId,
       steerId,
       text: cleanPrompt,
+      ...(prepared?.previewAttachments?.length
+        ? { attachments: prepared.previewAttachments }
+        : {}),
       timestamp: ts,
     });
     return { ok: true, status: "queued", steerId };
@@ -1876,6 +2367,45 @@ export function createWritingAgentCoordinator(options = {}) {
     return { ok: migrated };
   }
 
+  function syncLiveDocument(docKey, docPatch) {
+    if (!docKey || !docPatch || typeof docPatch !== "object") {
+      return { ok: false, updated: 0 };
+    }
+    let updated = 0;
+    for (const run of activeRuns.values()) {
+      if (run.docKey !== docKey) continue;
+      const prevRev = Number(run.liveDocumentRef.current?.docRevision ?? 0);
+      const nextRev = Number(docPatch.docRevision ?? -1);
+      const nextBody =
+        typeof docPatch.body === "string"
+          ? docPatch.body
+          : run.liveDocumentRef.current?.body;
+      const bodyMoved =
+        nextRev > prevRev ||
+        (nextRev >= prevRev && nextBody !== run.liveDocumentRef.current?.body);
+      const bibMoved =
+        nextRev >= prevRev &&
+        typeof docPatch.bibliography === "string" &&
+        docPatch.bibliography !== run.liveDocumentRef.current?.bibliography;
+      if (bodyMoved || bibMoved) {
+        run.liveDocumentRef.current = {
+          ...run.liveDocumentRef.current,
+          ...(typeof docPatch.title === "string" ? { title: docPatch.title } : {}),
+          ...(Array.isArray(docPatch.tags)
+            ? { tags: docPatch.tags.map(String) }
+            : {}),
+          ...(typeof nextBody === "string" ? { body: nextBody } : {}),
+          docRevision: nextRev >= 0 ? nextRev : prevRev,
+          ...(typeof docPatch.bibliography === "string"
+            ? { bibliography: docPatch.bibliography }
+            : {}),
+        };
+        updated += 1;
+      }
+    }
+    return { ok: true, updated };
+  }
+
   async function flushConsolidations() {
     await Promise.allSettled([...pendingConsolidations]);
   }
@@ -1923,7 +2453,9 @@ export function createWritingAgentCoordinator(options = {}) {
     deleteComment,
     updateProposalStatus,
     updateCommentAnchors,
+    rebaseDocAnchors,
     migrateDoc,
+    syncLiveDocument,
     flushConsolidations,
     close,
   };

@@ -8,7 +8,9 @@ import {
   fauxText,
   fauxToolCall,
 } from "@mariozechner/pi-ai";
+import { history, undo } from "@milkdown/kit/prose/history";
 import { Schema } from "@milkdown/kit/prose/model";
+import { EditorState } from "@milkdown/kit/prose/state";
 import { StepMap, Transform } from "@milkdown/kit/prose/transform";
 import { afterEach, describe, expect, it } from "vitest";
 import { createWritingAgentCoordinator } from "../electron/agent/coordinator.mjs";
@@ -25,10 +27,12 @@ import {
 } from "../electron/agent/document-utils.mjs";
 import { createWritingTools } from "../electron/agent/tools.mjs";
 import {
+  COMMENT_ANCHOR_KEY,
   buildBlockAnchorFromDoc,
   buildCollapsedAnchorFromDoc,
   buildCommentDecorations,
   buildSelectionAnchorFromDoc,
+  createCommentAnchorProsePlugin,
   findCodeBlocksInRange,
   findEnclosingCodeBlock,
   mapProseMirrorRangeThroughStepMaps,
@@ -439,7 +443,7 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
     expect(point5.startOffset).toBe(6);
     expect(point5.endOffset).toBe(6);
 
-    // 5b. Typing at the collapsed point re-fills the comment range
+    // 5b. Typing at or replacing across a collapsed point keeps it collapsed (non-sticky)
     const next5b = "前导段。\n\n重写的句子。\n\n后续段。";
     const res5b = rebaseAnchorForMarkdownEdit(
       next5,
@@ -448,16 +452,47 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       res5.anchor,
     );
     expect(res5b.status).toBe("attached");
-    expect(res5b.anchor?.exact).toBe("重写的句子。");
+    expect(res5b.anchor?.exact).toBe("");
+    expect(res5b.anchor?.approxCharOffset).toBe(6);
 
-    // 5c. Pure insertions touching either boundary are absorbed
-    const res5c = rebaseAnchorForMarkdownEdit(
+    const next5Straddle = "前导段新后续段。";
+    const res5Straddle = rebaseAnchorForMarkdownEdit(
+      next5,
+      next5Straddle,
+      { startOffset: 3, endOffset: 9, replacement: "新" },
+      res5.anchor,
+    );
+    expect(res5Straddle.status).toBe("attached");
+    expect(res5Straddle.anchor?.exact).toBe("");
+    expect(res5Straddle.anchor?.approxCharOffset).toBe(3);
+
+    // 5c. Pure insertions touching either boundary stay outside; strictly inside insertions expand
+    const res5cRight = rebaseAnchorForMarkdownEdit(
       body1,
       "前导段。\n\n旧表述非常冗长。补充一句。\n\n后续段。",
       { startOffset: 14, endOffset: 14, replacement: "补充一句。" },
       anchor1,
     );
-    expect(res5c.anchor?.exact).toBe("旧表述非常冗长。补充一句。");
+    expect(res5cRight.anchor?.exact).toBe("旧表述非常冗长。");
+    expect(res5cRight.anchor?.approxCharOffset).toBe(6);
+
+    const res5cLeft = rebaseAnchorForMarkdownEdit(
+      body1,
+      "前导段。\n\n前置句。旧表述非常冗长。\n\n后续段。",
+      { startOffset: 6, endOffset: 6, replacement: "前置句。" },
+      anchor1,
+    );
+    expect(res5cLeft.anchor?.exact).toBe("旧表述非常冗长。");
+    expect(res5cLeft.anchor?.approxCharOffset).toBe(10);
+
+    const res5cInside = rebaseAnchorForMarkdownEdit(
+      body1,
+      "前导段。\n\n旧表述确实非常冗长。\n\n后续段。",
+      { startOffset: 9, endOffset: 9, replacement: "确实" },
+      anchor1,
+    );
+    expect(res5cInside.anchor?.exact).toBe("旧表述确实非常冗长。");
+    expect(res5cInside.anchor?.approxCharOffset).toBe(6);
 
     // 5d. A collapsed anchor survives when its surroundings shift, located by prefix/suffix
     const shifted = `新增的开头段落。\n\n${next5}`;
@@ -650,9 +685,9 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       from: 13,
       to: 23,
     });
-    // Insertions touching either boundary are absorbed ("open" tags)
+    // Closed, non-sticky boundaries: boundary insertions stay outside; inside insertions expand
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([10, 0, 3])])).toEqual({
-      from: 10,
+      from: 13,
       to: 23,
     });
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([15, 0, 3])])).toEqual({
@@ -661,9 +696,9 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
     });
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([20, 0, 3])])).toEqual({
       from: 10,
-      to: 23,
+      to: 20,
     });
-    // Replacing text that merely touches a boundary is not absorbed
+    // Replacing text that merely touches a boundary stays outside
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([20, 2, 5])])).toEqual({
       from: 10,
       to: 20,
@@ -672,6 +707,7 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       from: 12,
       to: 22,
     });
+    // Inside, exact, superset, and partial overlapping replacements
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([12, 4, 6])])).toEqual({
       from: 10,
       to: 22,
@@ -680,7 +716,19 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       from: 10,
       to: 16,
     });
-    // Deleting everything collapses to a point; typing there re-fills it
+    expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([5, 20, 6])])).toEqual({
+      from: 5,
+      to: 11,
+    });
+    expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([8, 4, 5])])).toEqual({
+      from: 8,
+      to: 21,
+    });
+    expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([18, 4, 5])])).toEqual({
+      from: 10,
+      to: 23,
+    });
+    // Deleting everything collapses to a point that does not absorb subsequent insertions
     expect(mapProseMirrorRangeThroughStepMaps(10, 20, [new StepMap([10, 10, 0])])).toEqual({
       from: 10,
       to: 10,
@@ -690,10 +738,14 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
         new StepMap([5, 15, 0]),
         new StepMap([5, 0, 4]),
       ]),
-    ).toEqual({ from: 5, to: 9 });
+    ).toEqual({ from: 5, to: 5 });
+    expect(mapProseMirrorRangeThroughStepMaps(10, 10, [new StepMap([8, 2, 4])])).toEqual({
+      from: 12,
+      to: 12,
+    });
   });
 
-  it("keeps editor comments as open-boundary ranges that collapse to a point and re-fill", () => {
+  it("keeps editor comments non-sticky on both boundaries, collapses to a point, and restores on undo", () => {
     const schema = new Schema({
       nodes: {
         doc: { content: "block+" },
@@ -708,6 +760,33 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
     // "目标句子。" occupies [6, 11)
     const anchor = buildSelectionAnchorFromDoc(doc, 6, 11)!;
     expect(anchor.exact).toBe("目标句子。");
+
+    // Inline decoration is explicitly non-inclusive on both boundaries
+    const inlineDecos = buildCommentDecorations(
+      doc,
+      [{ id: "cmt_pt", range: { from: 6, to: 11 } }],
+      null,
+    );
+    expect(inlineDecos[0]?.spec).toEqual({
+      inclusiveStart: false,
+      inclusiveEnd: false,
+    });
+
+    // Typing at left boundary shifts the highlight; typing at right boundary leaves it fixed; typing inside expands it
+    const typeLeft = new Transform(doc).insert(6, schema.text("前置"));
+    const mappedLeft = mapProseMirrorRangeThroughStepMaps(6, 11, typeLeft.mapping.maps)!;
+    expect(mappedLeft).toEqual({ from: 8, to: 13 });
+    expect(typeLeft.doc.textBetween(mappedLeft.from, mappedLeft.to)).toBe("目标句子。");
+
+    const typeRight = new Transform(doc).insert(11, schema.text("补充"));
+    const mappedRight = mapProseMirrorRangeThroughStepMaps(6, 11, typeRight.mapping.maps)!;
+    expect(mappedRight).toEqual({ from: 6, to: 11 });
+    expect(typeRight.doc.textBetween(mappedRight.from, mappedRight.to)).toBe("目标句子。");
+
+    const typeInside = new Transform(doc).insert(8, schema.text("新"));
+    const mappedInside = mapProseMirrorRangeThroughStepMaps(6, 11, typeInside.mapping.maps)!;
+    expect(mappedInside).toEqual({ from: 6, to: 12 });
+    expect(typeInside.doc.textBetween(mappedInside.from, mappedInside.to)).toBe("目标新句子。");
 
     // Delete the whole selection -> collapsed point, not lost
     const del = new Transform(doc).delete(6, 11);
@@ -734,17 +813,78 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
       to: 6 + 4,
     });
 
-    // Typing at the point re-fills the range; typing at the end extends it
+    // Typing at the collapsed point keeps it collapsed rather than absorbing new text
     const retype = new Transform(del.doc).insert(6, schema.text("新句子。"));
-    const refilled = mapProseMirrorRangeThroughStepMaps(6, 6, retype.mapping.maps)!;
-    expect(retype.doc.textBetween(refilled.from, refilled.to)).toBe("新句子。");
-    const extend = new Transform(retype.doc).insert(refilled.to, schema.text("补充"));
-    const extended = mapProseMirrorRangeThroughStepMaps(
-      refilled.from,
-      refilled.to,
-      extend.mapping.maps,
-    )!;
-    expect(extend.doc.textBetween(extended.from, extended.to)).toBe("新句子。补充");
+    const afterRetype = mapProseMirrorRangeThroughStepMaps(6, 6, retype.mapping.maps)!;
+    expect(afterRetype).toEqual({ from: 6, to: 6 });
+
+    // Full EditorState + history() test: Undo after collapsing restores the highlight, even across refreshHighlights round-trips
+    const createPluginState = () => {
+      const plugin = createCommentAnchorProsePlugin({
+        onSelectComment: () => {},
+        isReadonly: () => false,
+      });
+      let state = EditorState.create({
+        doc,
+        plugins: [history(), plugin],
+      });
+      state = state.apply(
+        state.tr
+          .setMeta(COMMENT_ANCHOR_KEY, {
+            comments: [{ id: "cmt_pt", anchor, status: "open" as const }],
+            activeCommentId: null,
+          })
+          .setMeta("addToHistory", false),
+      );
+      return state;
+    };
+
+    let undoState = createPluginState();
+    undoState = undoState.apply(undoState.tr.delete(6, 11));
+    let pluginAfterDelete = COMMENT_ANCHOR_KEY.getState(undoState)!;
+    expect(pluginAfterDelete.rangeByCommentId.get("cmt_pt")).toEqual({ from: 6, to: 6 });
+    expect(pluginAfterDelete.pendingUpdates[0]?.anchor.exact).toBe("");
+
+    // Simulate Vue prop sync round-trip calling refreshHighlights
+    undoState = undoState.apply(
+      undoState.tr
+        .setMeta(COMMENT_ANCHOR_KEY, {
+          comments: pluginAfterDelete.comments,
+          activeCommentId: null,
+        })
+        .setMeta("addToHistory", false),
+    );
+    pluginAfterDelete = COMMENT_ANCHOR_KEY.getState(undoState)!;
+    expect(pluginAfterDelete.preCollapseAnchorById.get("cmt_pt")).toEqual(anchor);
+
+    const undoRan = undo(undoState, (tr) => {
+      undoState = undoState.apply(tr);
+    });
+    expect(undoRan).toBe(true);
+    const pluginAfterUndo = COMMENT_ANCHOR_KEY.getState(undoState)!;
+    expect(pluginAfterUndo.rangeByCommentId.get("cmt_pt")).toEqual({ from: 6, to: 11 });
+    expect(undoState.doc.textBetween(6, 11)).toBe("目标句子。");
+    expect(pluginAfterUndo.decorations.find().some((d) => d.from === 6 && d.to === 11)).toBe(true);
+    expect(pluginAfterUndo.pendingUpdates[0]?.anchor.exact).toBe("目标句子。");
+
+    // Without undo, deleting and typing new text at the collapsed point keeps it collapsed
+    let typeState = createPluginState();
+    typeState = typeState.apply(typeState.tr.delete(6, 11));
+    const typeCollapsed = COMMENT_ANCHOR_KEY.getState(typeState)!;
+    typeState = typeState.apply(
+      typeState.tr
+        .setMeta(COMMENT_ANCHOR_KEY, {
+          comments: typeCollapsed.comments,
+          activeCommentId: null,
+        })
+        .setMeta("addToHistory", false),
+    );
+    typeState = typeState.apply(typeState.tr.insertText("新句子。", 6));
+    const pluginAfterType = COMMENT_ANCHOR_KEY.getState(typeState)!;
+    expect(pluginAfterType.rangeByCommentId.get("cmt_pt")).toEqual({ from: 6, to: 6 });
+    expect(
+      pluginAfterType.decorations.find().map((d) => d.spec?.key),
+    ).toEqual(["studio-comment-point:cmt_pt:0"]);
   });
 
   it("enforces Pi beforeToolCall editPermission policies (propose / ask / auto) for edit_article and updates doc + anchors", async () => {
@@ -1293,13 +1433,17 @@ describe("writing-agent document utils, tools, anchors & session persistence", (
     const cols = verifyRaw
       .prepare("PRAGMA table_info(comment_threads)")
       .all() as Array<{ name: string }>;
+    const propCols = verifyRaw
+      .prepare("PRAGMA table_info(edit_proposals)")
+      .all() as Array<{ name: string }>;
     verifyRaw.close();
-    expect(uv.user_version).toBe(4);
+    expect(uv.user_version).toBe(5);
     expect(cols.some((c) => c.name === "edit_permission")).toBe(true);
     expect(cols.some((c) => c.name === "thinking_level")).toBe(true);
     expect(cols.some((c) => c.name === "model_provider")).toBe(true);
     expect(cols.some((c) => c.name === "model_source")).toBe(true);
     expect(cols.some((c) => c.name === "model_id")).toBe(true);
+    expect(propCols.some((c) => c.name === "bibtex")).toBe(true);
   });
 
   it("migrates SQLite v2 comment_threads to v4 and isolates per-thread thinkingLevel & local Pi model with last-manual-setting inheritance", async () => {

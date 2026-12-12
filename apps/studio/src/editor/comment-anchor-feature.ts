@@ -4,6 +4,10 @@ import { Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { SelectionAnchor } from "../types/studio";
+import {
+  consumeActivePasteClipboardMeta,
+  STUDIO_CLIPBOARD_COPY_ID_META,
+} from "./clipboard-feature";
 
 export const STUDIO_COMMENT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M4 3.5H20A1.5 1.5 0 0 1 21.5 5V16A1.5 1.5 0 0 1 20 17.5H7L3.2 20.6A0.45 0.45 0 0 1 2.5 20.25V5A1.5 1.5 0 0 1 4 3.5ZM4.1 5.1H19.9V15.9H6.45L4.1 17.85V5.1Z"/><path d="M11.25 7.25H12.75V9.75H15.25V11.25H12.75V13.75H11.25V11.25H8.75V9.75H11.25V7.25Z"/></svg>`;
 
@@ -42,11 +46,26 @@ export interface CommentAnchorController {
   setActionsCallback?: (actions: CommentAnchorFeatureActions) => void;
 }
 
-interface PluginState {
+export interface PendingCutAnchorMove {
+  anchor: SelectionAnchor;
+  relCharOffset: number;
+  cutPlainText: string;
+  copyId: string | null;
+}
+
+export interface RelocatedAnchorOrigin {
+  collapsedPos: number;
+  cutMove: PendingCutAnchorMove;
+}
+
+export interface CommentAnchorPluginState {
   comments: CommentHighlightInput[];
   activeCommentId: string | null;
   decorations: DecorationSet;
   rangeByCommentId: Map<string, { from: number; to: number }>;
+  preCollapseAnchorById: Map<string, SelectionAnchor>;
+  pendingCutMovesById: Map<string, PendingCutAnchorMove>;
+  relocatedOriginById: Map<string, RelocatedAnchorOrigin>;
   pendingUpdates: CommentAnchorUpdate[];
 }
 
@@ -62,12 +81,74 @@ export interface StepMapLike {
   ) => void;
 }
 
-const COMMENT_ANCHOR_KEY = new PluginKey<PluginState>("STUDIO_COMMENT_ANCHOR");
+export const COMMENT_ANCHOR_KEY = new PluginKey<CommentAnchorPluginState>(
+  "STUDIO_COMMENT_ANCHOR",
+);
 
 interface IndexedDocText {
   text: string;
   /** Maps character index `i` in `text` -> ProseMirror doc position. */
   pmPos: number[];
+}
+
+function serializeLeafNodeForAnchor(node: ProseNode): string {
+  const name = node.type.name;
+  if (name === "math_inline") {
+    const val = String(node.attrs?.value ?? "").trim();
+    return val ? `$${val}$` : "";
+  }
+  if (name === "citation") {
+    const raw = String(node.attrs?.raw ?? "").trim();
+    return raw ? `[${raw}]` : "";
+  }
+  if (name === "image-block") {
+    const src = String(node.attrs?.src ?? "").trim();
+    if (!src) return "";
+    const altAttr = node.attrs?.alt;
+    const ratioNum = Number(node.attrs?.ratio ?? 1);
+    const writtenRatio =
+      Number.isFinite(ratioNum) && ratioNum > 0 ? ratioNum.toFixed(2) : "1.00";
+    let altPart = "";
+    if (altAttr === null || altAttr === undefined) {
+      altPart = writtenRatio !== "1.00" ? writtenRatio : "";
+    } else {
+      const rawAlt = String(altAttr);
+      altPart = writtenRatio !== "1.00" ? `${rawAlt}|${writtenRatio}` : rawAlt;
+    }
+    const caption = String(node.attrs?.caption ?? "").trim();
+    const titlePart = caption ? ` "${caption.replace(/"/g, '\\"')}"` : "";
+    return `![${altPart}](${src}${titlePart})`;
+  }
+  if (name === "image") {
+    const src = String(node.attrs?.src ?? "").trim();
+    if (!src) return "";
+    const alt = String(node.attrs?.alt ?? "");
+    const title = String(node.attrs?.title ?? "").trim();
+    return title
+      ? `![${alt}](${src} "${title.replace(/"/g, '\\"')}")`
+      : `![${alt}](${src})`;
+  }
+  return "";
+}
+
+function extractSingleImageSrc(exact: string): string | null {
+  const trimmed = String(exact ?? "").trim();
+  if (!trimmed || trimmed.includes("\n")) return null;
+  const mdMatch =
+    /^!\[(?:\\.|[^\]])*\]\(\s*(?:<([^>\n]+)>|([^\s)]+(?:\([^()\n]*\)[^\s)]*)*))(?:\s+(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|\([^()\n]*\)))?\s*\)$/.exec(
+      trimmed,
+    );
+  if (mdMatch) {
+    return (mdMatch[1] ?? mdMatch[2] ?? "").trim() || null;
+  }
+  const htmlMatch =
+    /^<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>$/i.exec(
+      trimmed,
+    );
+  if (htmlMatch) {
+    return (htmlMatch[1] ?? htmlMatch[2] ?? htmlMatch[3] ?? "").trim() || null;
+  }
+  return null;
 }
 
 function buildIndexedDocText(doc: ProseNode): IndexedDocText {
@@ -79,6 +160,20 @@ function buildIndexedDocText(doc: ProseNode): IndexedDocText {
       for (let i = 0; i < node.text.length; i += 1) {
         text += node.text[i];
         pmPos.push(pos + i);
+      }
+      return false;
+    }
+    if (node.isLeaf && !node.isText) {
+      const leafText = serializeLeafNodeForAnchor(node);
+      if (leafText) {
+        if (node.isBlock && pos > 0 && text.length > 0 && !text.endsWith("\n")) {
+          text += "\n";
+          pmPos.push(pos);
+        }
+        for (let i = 0; i < leafText.length; i += 1) {
+          text += leafText[i];
+          pmPos.push(pos);
+        }
       }
       return false;
     }
@@ -96,7 +191,13 @@ export function stripMarkdownForAnchorMatch(raw: string): string {
   const withoutFenceLines = String(raw ?? "")
     .replace(/\r\n?/g, "\n")
     .split("\n")
-    .filter((line) => !/^\s*(?:```+|~~~+)[^\n]*$/.test(line))
+    .filter(
+      (line) =>
+        !/^\s*(?:```+|~~~+)[^\n]*$/.test(line) &&
+        !/^\s*\$\$\s*$/.test(line) &&
+        !/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(line) &&
+        !/^\s*\|\s*:?-{2,}:?\s*\|\s*$/.test(line),
+    )
     .join("\n");
   const withoutLinks = withoutFenceLines.replace(
     /\[([^\]\n]+)\]\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)/g,
@@ -110,8 +211,9 @@ export function stripMarkdownForAnchorMatch(raw: string): string {
           /^(?:\s*#{1,6}\s+|\s*>\s?|\s*[-*+]\s+(?:\[[ xX]\]\s+)?|\s*\d+[.)]\s+)/,
           "",
         )
-        .replace(/\\([\\`*_{}[\]()#+\-.!&<>~|])|[*_`~]/g, (_m, escaped) =>
-          escaped ?? "",
+        .replace(
+          /\\([\\`*_{}[\]()#+\-.!&<>~|$])|[*_`~$]|(\|)/g,
+          (_m, escaped, pipe) => escaped ?? (pipe ? " " : ""),
         ),
     )
     .join(" ")
@@ -182,45 +284,414 @@ function findCollapsedRange(
     return pos === null ? null : { from: pos, to: pos };
   }
 
-  for (const len of [64, 24, 8]) {
-    const pTail = prefix.slice(-len).trimStart();
-    const sHead = suffix.slice(0, len).trimEnd();
-    let best: { idx: number; score: number; viaPrefix: boolean } | null = null;
-    const consider = (idx: number, viaPrefix: boolean) => {
-      let score = 0;
-      if (pTail && text.slice(Math.max(0, idx - pTail.length), idx) === pTail) {
-        score += pTail.length * 2;
+  const attemptSearch = (usePrefix: string, useSuffix: string) => {
+    for (const len of [64, 24, 8]) {
+      const pTail = usePrefix.slice(-len).trimStart();
+      const sHead = useSuffix.slice(0, len).trimEnd();
+      let best: { idx: number; score: number; viaPrefix: boolean } | null = null;
+      const consider = (idx: number, viaPrefix: boolean) => {
+        let score = 0;
+        if (
+          pTail &&
+          text.slice(Math.max(0, idx - pTail.length), idx) === pTail
+        ) {
+          score += pTail.length * 2;
+        }
+        if (sHead && text.startsWith(sHead, idx)) score += sHead.length * 2;
+        score -= Math.abs(idx - approx) * 0.001;
+        if (!best || score > best.score) best = { idx, score, viaPrefix };
+      };
+      if (pTail) {
+        let i = text.indexOf(pTail);
+        while (i >= 0) {
+          consider(i + pTail.length, true);
+          i = text.indexOf(pTail, i + 1);
+        }
       }
-      if (sHead && text.startsWith(sHead, idx)) score += sHead.length * 2;
-      score -= Math.abs(idx - approx) * 0.001;
-      if (!best || score > best.score) best = { idx, score, viaPrefix };
-    };
-    if (pTail) {
-      let i = text.indexOf(pTail);
-      while (i >= 0) {
-        consider(i + pTail.length, true);
-        i = text.indexOf(pTail, i + 1);
+      if (sHead) {
+        let i = text.indexOf(sHead);
+        while (i >= 0) {
+          consider(i, false);
+          i = text.indexOf(sHead, i + 1);
+        }
+      }
+      if (best) {
+        const hit = best as { idx: number; viaPrefix: boolean };
+        const pos = indexToPmPos(indexed, hit.idx, hit.viaPrefix);
+        return pos === null ? null : { from: pos, to: pos };
       }
     }
-    if (sHead) {
-      let i = text.indexOf(sHead);
-      while (i >= 0) {
-        consider(i, false);
-        i = text.indexOf(sHead, i + 1);
-      }
+    return null;
+  };
+
+  return (
+    attemptSearch(prefix, suffix) ??
+    attemptSearch(prefix.replace(/\n+$/, ""), suffix.replace(/^\n+/, ""))
+  );
+}
+
+function buildBigramCounts(str: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (str.length < 2) {
+    if (str.length === 1) counts.set(str, 1);
+    return counts;
+  }
+  for (let i = 0; i < str.length - 1; i += 1) {
+    const bg = str.slice(i, i + 2);
+    counts.set(bg, (counts.get(bg) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function diceBigramSimilarity(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
+  const mapA = buildBigramCounts(a);
+  const mapB = buildBigramCounts(b);
+  let overlap = 0;
+  for (const [bg, countA] of mapA) {
+    const countB = mapB.get(bg) ?? 0;
+    if (countB > 0) overlap += Math.min(countA, countB);
+  }
+  const total = a.length - 1 + (b.length - 1);
+  return total > 0 ? (2 * overlap) / total : 0;
+}
+
+function boundedLevenshteinDistance(a: string, b: string): number {
+  const n = a.length;
+  const m = b.length;
+  let prev = new Int32Array(m + 1);
+  let curr = new Int32Array(m + 1);
+  for (let j = 0; j <= m; j += 1) prev[j] = j;
+  for (let i = 1; i <= n; i += 1) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= m; j += 1) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      const del = (prev[j] ?? 0) + 1;
+      const ins = (curr[j - 1] ?? 0) + 1;
+      const sub = (prev[j - 1] ?? 0) + cost;
+      curr[j] = Math.min(del, ins, sub);
     }
-    if (best) {
-      const hit = best as { idx: number; viaPrefix: boolean };
-      const pos = indexToPmPos(indexed, hit.idx, hit.viaPrefix);
-      return pos === null ? null : { from: pos, to: pos };
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[m] ?? Math.max(n, m);
+}
+
+function computeQuoteSimilarity(needle: string, cand: string): number {
+  const dice = diceBigramSimilarity(needle, cand);
+  if (dice < 0.45) return dice;
+  const maxLen = Math.max(needle.length, cand.length);
+  if (maxLen <= 320) {
+    const editSim = 1 - boundedLevenshteinDistance(needle, cand) / maxLen;
+    return 0.45 * dice + 0.55 * editSim;
+  }
+  return dice;
+}
+
+function collectFuzzyBoundaries(
+  hay: string,
+  regionStart: number,
+  regionEnd: number,
+): { starts: number[]; ends: number[] } {
+  const starts = new Set<number>([regionStart]);
+  const ends = new Set<number>([regionEnd]);
+  for (let i = regionStart; i < regionEnd; i += 1) {
+    const ch = hay[i] ?? "";
+    if (/[\s.,;:!?，。；：！？、'"()（）[\]【】]/.test(ch)) {
+      if (i > regionStart) ends.add(i);
+      if (i + 1 < regionEnd) starts.add(i + 1);
+      if (i + 1 <= regionEnd) ends.add(i + 1);
+    }
+    if (/[\u4e00-\u9fff]/.test(ch)) {
+      starts.add(i);
+      ends.add(i + 1);
     }
   }
+  return {
+    starts: [...starts].sort((a, b) => a - b),
+    ends: [...ends].sort((a, b) => a - b),
+  };
+}
+
+function findFuzzyRangeInProseDoc(
+  indexed: IndexedDocText,
+  needle: string,
+  prefix: string,
+  suffix: string,
+  approx: number,
+): { from: number; to: number } | null {
+  const { normalized: hay, origIndexMap } = normalizeIndexedTextWithMap(
+    indexed.text,
+  );
+  if (needle.length < 6 || hay.length < 6) return null;
+
+  let searchStart = 0;
+  let searchEnd = hay.length;
+  if (hay.length > 60_000) {
+    let approxNorm = Math.round(
+      (approx / Math.max(1, indexed.text.length)) * hay.length,
+    );
+    for (let k = 0; k < origIndexMap.length; k += 1) {
+      if ((origIndexMap[k] ?? 0) >= approx) {
+        approxNorm = k;
+        break;
+      }
+    }
+    searchStart = Math.max(0, approxNorm - 15_000);
+    searchEnd = Math.min(hay.length, approxNorm + 15_000);
+  }
+
+  const needleBigrams = new Set(buildBigramCounts(needle).keys());
+  if (needleBigrams.size === 0) return null;
+
+  const winLen = Math.max(needle.length, Math.round(needle.length * 1.35) + 8);
+  const stride = Math.max(4, Math.floor(needle.length / 4));
+  const seeds: Array<{ start: number; end: number; score: number }> = [];
+  for (let pos = searchStart; pos < searchEnd; pos += stride) {
+    const end = Math.min(searchEnd, pos + winLen);
+    if (end - pos < Math.max(4, Math.floor(needle.length * 0.45))) break;
+    const slice = hay.slice(pos, end);
+    let hits = 0;
+    for (let j = 0; j < slice.length - 1; j += 1) {
+      if (needleBigrams.has(slice.slice(j, j + 2))) hits += 1;
+    }
+    const containment = hits / needleBigrams.size;
+    if (containment >= 0.35) {
+      seeds.push({ start: pos, end, score: containment });
+    }
+    if (end === searchEnd) break;
+  }
+
+  if (seeds.length === 0) return null;
+  seeds.sort((a, b) => b.score - a.score);
+  const topSeeds: Array<{ start: number; end: number; score: number }> = [];
+  for (const seed of seeds) {
+    if (
+      topSeeds.some(
+        (s) =>
+          Math.abs(s.start - seed.start) <
+          Math.max(8, Math.floor(needle.length / 2)),
+      )
+    ) {
+      continue;
+    }
+    topSeeds.push(seed);
+    if (topSeeds.length >= 8) break;
+  }
+
+  const cleanPrefix = prefix ? stripMarkdownForAnchorMatch(prefix) : "";
+  const cleanSuffix = suffix ? stripMarkdownForAnchorMatch(suffix) : "";
+  const minCandLen = Math.max(4, Math.floor(needle.length * 0.55));
+  const maxCandLen = Math.max(
+    needle.length + 12,
+    Math.ceil(needle.length * 1.75),
+  );
+
+  let best: { start: number; end: number; totalScore: number } | null = null;
+  const seenPairs = new Set<string>();
+
+  for (const seed of topSeeds) {
+    const regStart = Math.max(searchStart, seed.start - 18);
+    const regEnd = Math.min(searchEnd, seed.end + 18);
+    const { starts, ends } = collectFuzzyBoundaries(hay, regStart, regEnd);
+
+    for (const sIdx of starts) {
+      if ((hay[sIdx] ?? "") === " ") continue;
+      for (const eIdx of ends) {
+        const len = eIdx - sIdx;
+        if (len < minCandLen || len > maxCandLen) continue;
+        if ((hay[eIdx - 1] ?? "") === " ") continue;
+        const pairKey = `${sIdx}:${eIdx}`;
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+
+        const candStr = hay.slice(sIdx, eIdx);
+        const sim = computeQuoteSimilarity(needle, candStr);
+        if (sim < 0.72) continue;
+
+        let ctxBonus = 0;
+        if (cleanPrefix) {
+          const pTail = cleanPrefix.slice(-16);
+          const actualBefore = hay.slice(Math.max(0, sIdx - pTail.length), sIdx);
+          if (
+            pTail &&
+            actualBefore.endsWith(pTail.slice(-Math.min(8, pTail.length)))
+          ) {
+            ctxBonus += 0.04;
+          }
+        }
+        if (cleanSuffix) {
+          const sHead = cleanSuffix.slice(0, 16);
+          const actualAfter = hay.slice(eIdx, eIdx + sHead.length);
+          if (
+            sHead &&
+            actualAfter.startsWith(sHead.slice(0, Math.min(8, sHead.length)))
+          ) {
+            ctxBonus += 0.04;
+          }
+        }
+        const origApprox = origIndexMap[sIdx] ?? sIdx;
+        const totalScore =
+          sim + ctxBonus - Math.abs(origApprox - approx) * 0.00001;
+        if (!best || totalScore > best.totalScore) {
+          best = { start: sIdx, end: eIdx, totalScore };
+        }
+      }
+    }
+  }
+
+  if (!best) return null;
+  const startIndexedPos = origIndexMap[best.start];
+  const endIndexedPos = origIndexMap[best.end - 1];
+  if (startIndexedPos === undefined || endIndexedPos === undefined) return null;
+  const from = indexed.pmPos[startIndexedPos];
+  const lastCharPos = indexed.pmPos[endIndexedPos];
+  if (from === undefined || lastCharPos === undefined) return null;
+  const to = lastCharPos + 1;
+  return to > from ? { from, to } : null;
+}
+
+function matchesProseBlockHint(
+  blockNorm: string,
+  hintNorm: string,
+  side: "before" | "after",
+): boolean {
+  if (!hintNorm || hintNorm.length < 6 || !blockNorm) return false;
+  if (blockNorm === hintNorm) return true;
+  if (side === "before") {
+    const tail = hintNorm.slice(-36);
+    return blockNorm.endsWith(tail) || blockNorm.includes(tail);
+  }
+  const head = hintNorm.slice(0, 36);
+  return blockNorm.startsWith(head) || blockNorm.includes(head);
+}
+
+function findProseBlockContextFallback(
+  doc: ProseNode,
+  anchor: SelectionAnchor,
+  totalIndexedLen: number,
+): { from: number; to: number } | null {
+  const leafTextFn = (leaf: ProseNode) => serializeLeafNodeForAnchor(leaf) || " ";
+  const blocks: Array<{
+    from: number;
+    to: number;
+    charStart: number;
+    norm: string;
+  }> = [];
+  let pos = 0;
+  let charCursor = 0;
+
+  for (let i = 0; i < doc.childCount; i += 1) {
+    const child = doc.child(i);
+    const childEnd = pos + child.nodeSize;
+    const raw = doc
+      .textBetween(pos, childEnd, "\n", leafTextFn)
+      .trim();
+    if (raw) {
+      const innerFrom = child.isLeaf ? pos : pos + 1;
+      const innerTo = child.isLeaf ? childEnd : Math.max(innerFrom, childEnd - 1);
+      blocks.push({
+        from: innerFrom,
+        to: innerTo,
+        charStart: charCursor,
+        norm: stripMarkdownForAnchorMatch(raw),
+      });
+      charCursor += raw.length + 1;
+    }
+    pos = childEnd;
+  }
+
+  if (blocks.length === 0) return null;
+
+  const wantBefore = stripMarkdownForAnchorMatch(anchor.blockBefore ?? "");
+  const wantAfter = stripMarkdownForAnchorMatch(anchor.blockAfter ?? "");
+  const beforeEmpty = anchor.blockBefore === "";
+  const afterEmpty = anchor.blockAfter === "";
+  const approx = Number(anchor.approxCharOffset ?? 0);
+  const docRatio =
+    typeof anchor.docRatio === "number" && Number.isFinite(anchor.docRatio)
+      ? anchor.docRatio
+      : totalIndexedLen > 0
+        ? approx / totalIndexedLen
+        : 0;
+  const normTotal = Math.max(1, charCursor);
+
+  if (wantBefore.length >= 6 && wantAfter.length >= 6) {
+    let best: { from: number; to: number; dist: number } | null = null;
+    for (let i = 0; i < blocks.length; i += 1) {
+      const bBefore = blocks[i];
+      if (!bBefore || !matchesProseBlockHint(bBefore.norm, wantBefore, "before")) {
+        continue;
+      }
+      for (let j = i + 2; j <= Math.min(blocks.length - 1, i + 5); j += 1) {
+        const bAfter = blocks[j];
+        if (!bAfter || !matchesProseBlockHint(bAfter.norm, wantAfter, "after")) {
+          continue;
+        }
+        const firstMid = blocks[i + 1];
+        const lastMid = blocks[j - 1];
+        if (!firstMid || !lastMid || lastMid.to <= firstMid.from) continue;
+        if (lastMid.to - firstMid.from > 2400) continue;
+        const candRatio = firstMid.charStart / normTotal;
+        const dist =
+          Math.abs(firstMid.charStart - approx) +
+          Math.abs(candRatio - docRatio) * 500;
+        if (!best || dist < best.dist) {
+          best = { from: firstMid.from, to: lastMid.to, dist };
+        }
+      }
+    }
+    if (best) return { from: best.from, to: best.to };
+  }
+
+  if (beforeEmpty && wantAfter.length >= 6 && docRatio <= 0.25) {
+    for (let j = 1; j <= Math.min(blocks.length - 1, 2); j += 1) {
+      const bAfter = blocks[j];
+      const firstBlock = blocks[0];
+      const lastMid = blocks[j - 1];
+      if (
+        bAfter &&
+        firstBlock &&
+        lastMid &&
+        matchesProseBlockHint(bAfter.norm, wantAfter, "after") &&
+        lastMid.to > firstBlock.from &&
+        lastMid.to - firstBlock.from <= 2400
+      ) {
+        return { from: firstBlock.from, to: lastMid.to };
+      }
+    }
+  }
+
+  if (afterEmpty && wantBefore.length >= 6 && docRatio >= 0.75) {
+    const startIdx = Math.max(0, blocks.length - 3);
+    for (let i = blocks.length - 2; i >= startIdx; i -= 1) {
+      const bBefore = blocks[i];
+      const firstMid = blocks[i + 1];
+      const lastBlock = blocks[blocks.length - 1];
+      if (
+        bBefore &&
+        firstMid &&
+        lastBlock &&
+        matchesProseBlockHint(bBefore.norm, wantBefore, "before") &&
+        lastBlock.to > firstMid.from &&
+        lastBlock.to - firstMid.from <= 2400
+      ) {
+        return { from: firstMid.from, to: lastBlock.to };
+      }
+    }
+  }
+
   return null;
 }
 
 function findBestMatchRange(
   indexed: IndexedDocText,
   anchor: SelectionAnchor,
+  doc?: ProseNode,
 ): { from: number; to: number } | null {
   const exact = String(anchor.exact ?? "").replace(/\r\n?/g, "\n");
   if (!exact.trim()) return findCollapsedRange(indexed, anchor);
@@ -271,55 +742,114 @@ function findBestMatchRange(
 
   // Tier 3 fallback: match stripped Markdown + normalized whitespace (e.g. rebased **bold** or multi-paragraph anchors)
   const needle = stripMarkdownForAnchorMatch(exact);
-  if (!needle) return null;
+  if (needle) {
+    const { normalized, origIndexMap } = normalizeIndexedTextWithMap(indexed.text);
+    const normMatches: number[] = [];
+    let normIdx = normalized.indexOf(needle);
+    while (normIdx >= 0) {
+      normMatches.push(normIdx);
+      normIdx = normalized.indexOf(needle, normIdx + Math.max(1, needle.length));
+    }
+    if (normMatches.length > 0) {
+      let bestNormStart = normMatches[0] ?? 0;
+      let bestDist = Infinity;
+      for (const cand of normMatches) {
+        const origPos = origIndexMap[cand] ?? 0;
+        const dist = Math.abs(origPos - approx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestNormStart = cand;
+        }
+      }
 
-  const { normalized, origIndexMap } = normalizeIndexedTextWithMap(indexed.text);
-  const normMatches: number[] = [];
-  let normIdx = normalized.indexOf(needle);
-  while (normIdx >= 0) {
-    normMatches.push(normIdx);
-    normIdx = normalized.indexOf(needle, normIdx + Math.max(1, needle.length));
-  }
-  if (normMatches.length === 0) return null;
-
-  let bestNormStart = normMatches[0] ?? 0;
-  let bestDist = Infinity;
-  for (const cand of normMatches) {
-    const origPos = origIndexMap[cand] ?? 0;
-    const dist = Math.abs(origPos - approx);
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestNormStart = cand;
+      const startIndexedPos = origIndexMap[bestNormStart];
+      const endIndexedPos = origIndexMap[bestNormStart + needle.length - 1];
+      if (startIndexedPos !== undefined && endIndexedPos !== undefined) {
+        const from = indexed.pmPos[startIndexedPos];
+        const lastCharPos = indexed.pmPos[endIndexedPos];
+        if (from !== undefined && lastCharPos !== undefined) {
+          const to = lastCharPos + 1;
+          if (to > from) return { from, to };
+        }
+      }
     }
   }
 
-  const startIndexedPos = origIndexMap[bestNormStart];
-  const endIndexedPos = origIndexMap[bestNormStart + needle.length - 1];
-  if (startIndexedPos === undefined || endIndexedPos === undefined) return null;
-  const from = indexed.pmPos[startIndexedPos];
-  const lastCharPos = indexed.pmPos[endIndexedPos];
-  if (from === undefined || lastCharPos === undefined) return null;
-  const to = lastCharPos + 1;
-  return to > from ? { from, to } : null;
+  // Tier 4 fallback: match standalone image anchors by image `src` even when resize ratio or caption changed
+  const targetImgSrc = extractSingleImageSrc(exact);
+  if (targetImgSrc) {
+    const escapedSrc = targetImgSrc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const imgRe = new RegExp(
+      `!\\[(?:\\\\.|[^\\]])*\\]\\(\\s*(?:<${escapedSrc}>|${escapedSrc}(?=\\s|\\)))(?:\\s+(?:"(?:\\\\.|[^"])*"|'(?:\\\\.|[^'])*'|\\([^()\\n]*\\)))?\\s*\\)`,
+      "g",
+    );
+    const imgCandidates: Array<{ start: number; end: number }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = imgRe.exec(indexed.text)) !== null) {
+      if (m[0]) {
+        imgCandidates.push({ start: m.index, end: m.index + m[0].length });
+      }
+    }
+    if (imgCandidates.length > 0) {
+      let best = imgCandidates[0]!;
+      let bestDist = Math.abs(best.start - approx);
+      for (const cand of imgCandidates.slice(1)) {
+        const dist = Math.abs(cand.start - approx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = cand;
+        }
+      }
+      const from = indexed.pmPos[best.start];
+      const lastCharPos = indexed.pmPos[best.end - 1];
+      if (from !== undefined && lastCharPos !== undefined) {
+        const to = lastCharPos + 1;
+        if (to > from) return { from, to };
+      }
+    }
+  }
+
+  // Tier 5: fuzzy quote recovery when phrasing was locally edited or moved
+  if (needle.length >= 6) {
+    const fuzzy = findFuzzyRangeInProseDoc(
+      indexed,
+      needle,
+      String(anchor.prefix ?? ""),
+      String(anchor.suffix ?? ""),
+      approx,
+    );
+    if (fuzzy) return fuzzy;
+  }
+
+  // Tier 6: structural block-context soft fallback when a whole paragraph was rewritten
+  if (
+    doc &&
+    (typeof anchor.blockBefore === "string" ||
+      typeof anchor.blockAfter === "string")
+  ) {
+    const soft = findProseBlockContextFallback(doc, anchor, indexed.text.length);
+    if (soft) return soft;
+  }
+
+  return null;
 }
 
-/**
- * Map a comment range through edits as if it were delimited by two "open"
- * tags: insertions touching either boundary extend the range, and deleting
- * everything inside collapses it to a point instead of losing it.
- *
- * `from` sticks left (assoc -1) and `to` sticks right (assoc 1), matching
- * ProseMirror semantics: a pure insertion at a boundary is absorbed, while a
- * replacement of text that merely touches the boundary is not.
- */
 /** Locate a stored anchor (text quote or collapsed point) in a document. */
 export function resolveCommentRangeInDoc(
   doc: ProseNode,
   anchor: SelectionAnchor,
 ): { from: number; to: number } | null {
-  return findBestMatchRange(buildIndexedDocText(doc), anchor);
+  return findBestMatchRange(buildIndexedDocText(doc), anchor, doc);
 }
 
+/**
+ * Map a comment range through edits with closed, non-sticky boundaries on
+ * both ends: pure insertions at `from` shift the range right, pure insertions
+ * at `to` stay outside, pure insertions strictly inside expand the range,
+ * overlapping/superset replacements track the replaced span, and deleting
+ * everything inside collapses it to a point that does not absorb subsequent
+ * insertions.
+ */
 export function mapProseMirrorRangeThroughStepMaps(
   from: number,
   to: number,
@@ -330,13 +860,154 @@ export function mapProseMirrorRangeThroughStepMaps(
   if (curTo < curFrom) return null;
 
   for (const stepMap of maps) {
-    const nextFrom = stepMap.map(curFrom, -1);
-    const nextTo = stepMap.map(curTo, 1);
+    if (curFrom === curTo) {
+      const nextPos = stepMap.map(curFrom, -1);
+      curFrom = nextPos;
+      curTo = nextPos;
+      continue;
+    }
+
+    let nextFrom = stepMap.map(curFrom, 1);
+    let nextTo = stepMap.map(curTo, -1);
+
+    stepMap.forEach((oldStart, oldEnd, newStart, newEnd) => {
+      if (oldEnd <= oldStart) return;
+      if (oldEnd <= curFrom || oldStart >= curTo) return;
+
+      if (oldStart <= curFrom && oldEnd >= curTo) {
+        nextFrom = newStart;
+        nextTo = newEnd;
+      } else if (oldStart <= curFrom && oldEnd > curFrom) {
+        nextFrom = newStart;
+      } else if (oldStart < curTo && oldEnd >= curTo) {
+        nextTo = newEnd;
+      }
+    });
+
     curFrom = nextFrom;
     curTo = Math.max(nextFrom, nextTo);
   }
 
   return { from: curFrom, to: curTo };
+}
+
+function collectInsertedRanges(
+  maps: ReadonlyArray<StepMapLike & { invert?: () => StepMapLike }>,
+): Array<{ from: number; to: number }> {
+  const rawRanges: Array<{ from: number; to: number }> = [];
+  for (let i = 0; i < maps.length; i += 1) {
+    const stepMap = maps[i]!;
+    stepMap.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      if (newEnd <= newStart) return;
+      let from = newStart;
+      let to = newEnd;
+      for (let j = i + 1; j < maps.length; j += 1) {
+        const nextMap = maps[j]!;
+        from = nextMap.map(from, 1);
+        to = nextMap.map(to, -1);
+      }
+      if (to > from) {
+        rawRanges.push({ from, to });
+      }
+    });
+  }
+  if (rawRanges.length <= 1) return rawRanges;
+  rawRanges.sort((a, b) => a.from - b.from || a.to - b.to);
+  const merged: Array<{ from: number; to: number }> = [rawRanges[0]!];
+  for (let i = 1; i < rawRanges.length; i += 1) {
+    const prev = merged[merged.length - 1]!;
+    const next = rawRanges[i]!;
+    if (next.from <= prev.to) {
+      prev.to = Math.max(prev.to, next.to);
+    } else {
+      merged.push({ ...next });
+    }
+  }
+  return merged;
+}
+
+function collectDeletedRangeInOldDoc(
+  maps: ReadonlyArray<StepMapLike & { invert?: () => StepMapLike }>,
+): { from: number; to: number } | null {
+  let minFrom = Infinity;
+  let maxTo = -Infinity;
+  for (let i = 0; i < maps.length; i += 1) {
+    const stepMap = maps[i]!;
+    stepMap.forEach((oldStart, oldEnd) => {
+      if (oldEnd <= oldStart) return;
+      let from = oldStart;
+      let to = oldEnd;
+      for (let k = i - 1; k >= 0; k -= 1) {
+        const inv = maps[k]?.invert?.();
+        if (!inv) break;
+        from = inv.map(from, 1);
+        to = inv.map(to, -1);
+      }
+      if (to > from) {
+        if (from < minFrom) minFrom = from;
+        if (to > maxTo) maxTo = to;
+      }
+    });
+  }
+  return Number.isFinite(minFrom) && maxTo > minFrom
+    ? { from: minFrom, to: maxTo }
+    : null;
+}
+
+function doesAnyStepOverlapRange(
+  maps: ReadonlyArray<StepMapLike>,
+  range: { from: number; to: number },
+): boolean {
+  let curFrom = range.from;
+  let curTo = range.to;
+  for (const stepMap of maps) {
+    let hit = false;
+    stepMap.forEach((oldStart, oldEnd) => {
+      if (oldEnd > curFrom && oldStart < curTo) {
+        hit = true;
+      }
+    });
+    if (hit) return true;
+    curFrom = stepMap.map(curFrom, 1);
+    curTo = Math.max(curFrom, stepMap.map(curTo, -1));
+  }
+  return false;
+}
+
+function findAnchorRangeWithinSpan(
+  indexedDoc: IndexedDocText,
+  spanFrom: number,
+  spanTo: number,
+  anchor: SelectionAnchor,
+  relCharOffset: number,
+): { from: number; to: number } | null {
+  if (spanTo <= spanFrom) return null;
+  let text = "";
+  const pmPos: number[] = [];
+  for (let i = 0; i < indexedDoc.text.length; i += 1) {
+    const pos = indexedDoc.pmPos[i];
+    if (pos === undefined || pos < spanFrom || pos >= spanTo) continue;
+    const ch = indexedDoc.text[i] ?? "";
+    if (text.length === 0 && ch === "\n") continue;
+    text += ch;
+    pmPos.push(pos);
+  }
+  if (!text.trim()) return null;
+
+  const scopedAnchor: SelectionAnchor = {
+    ...anchor,
+    approxCharOffset: Math.max(0, Math.min(text.length, relCharOffset)),
+  };
+  const hit = findBestMatchRange({ text, pmPos }, scopedAnchor);
+  if (!hit || hit.to <= hit.from) return null;
+  if (hit.from < spanFrom || hit.to > spanTo) return null;
+  return hit;
+}
+
+function normalizeComparableSnippet(text: string): string {
+  return String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function findEnclosingCodeBlock(
@@ -380,6 +1051,38 @@ export function findCodeBlocksInRange(
   return Array.from(byPos.entries()).map(([pos, node]) => ({ pos, node }));
 }
 
+export function findEnclosingImageBlock(
+  doc: ProseNode,
+  pos: number,
+): { pos: number; node: ProseNode } | null {
+  const clamped = Math.max(0, Math.min(pos, doc.content.size));
+  const direct = doc.nodeAt(clamped);
+  if (direct && direct.type.name === "image-block") {
+    return { pos: clamped, node: direct };
+  }
+  return null;
+}
+
+export function findImageBlocksInRange(
+  doc: ProseNode,
+  from: number,
+  to: number,
+): Array<{ pos: number; node: ProseNode }> {
+  const safeFrom = Math.max(0, Math.min(from, doc.content.size));
+  const safeTo = Math.max(safeFrom, Math.min(to, doc.content.size));
+  const found: Array<{ pos: number; node: ProseNode }> = [];
+  if (safeTo > safeFrom) {
+    doc.nodesBetween(safeFrom, safeTo, (node, pos) => {
+      if (node.type.name === "image-block") {
+        found.push({ pos, node });
+        return false;
+      }
+      return true;
+    });
+  }
+  return found;
+}
+
 export function buildCommentDecorations(
   doc: ProseNode,
   entries: ReadonlyArray<{ id: string; range: { from: number; to: number } }>,
@@ -390,11 +1093,17 @@ export function buildCommentDecorations(
     number,
     { pos: number; end: number; ids: string[]; isActive: boolean }
   >();
+  const imageBlockMeta = new Map<
+    number,
+    { pos: number; end: number; ids: string[]; isActive: boolean }
+  >();
 
   for (const { id, range } of entries) {
     const isActive = id === activeCommentId;
     const startCb = findEnclosingCodeBlock(doc, range.from);
     const overlappedCbs = findCodeBlocksInRange(doc, range.from, range.to);
+    const startImg = startCb ? null : findEnclosingImageBlock(doc, range.from);
+    const overlappedImgs = findImageBlocksInRange(doc, range.from, range.to);
 
     if (startCb) {
       // CodeMirror code_block NodeViews have no contentDOM, so Decoration.inline
@@ -417,12 +1126,39 @@ export function buildCommentDecorations(
           },
         ),
       );
+    } else if (startImg) {
+      // Leaf image-block NodeViews also render no text contentDOM; emit a zero-height
+      // anchor widget so margin layout locates the block cleanly.
+      decos.push(
+        Decoration.widget(
+          startImg.pos,
+          () => {
+            const el = document.createElement("div");
+            el.className = "studio-comment-block-anchor";
+            el.setAttribute("data-comment-id", id);
+            el.setAttribute("aria-hidden", "true");
+            return el;
+          },
+          {
+            side: 1,
+            ignoreSelection: true,
+            key: `studio-image-anchor:${id}`,
+          },
+        ),
+      );
     }
+
+    const coversOnlyStartCode =
+      Boolean(startCb) && range.to <= startCb!.pos + startCb!.node.nodeSize - 1;
+    const coversOnlyStartImg =
+      Boolean(startImg) &&
+      range.from === startImg!.pos &&
+      range.to <= startImg!.pos + startImg!.node.nodeSize;
 
     if (range.to <= range.from) {
       // Collapsed comment (its text was deleted): keep a point marker where the
-      // two boundaries now meet so typing there re-fills the range.
-      if (!startCb) {
+      // two boundaries now meet without absorbing subsequent typing.
+      if (!startCb && !startImg) {
         decos.push(
           Decoration.widget(
             range.from,
@@ -433,7 +1169,7 @@ export function buildCommentDecorations(
                 : "studio-comment-point";
               el.setAttribute("data-comment-id", id);
               el.setAttribute("contenteditable", "false");
-              el.title = "批注原文已删除，在此处输入的内容会归入该批注";
+              el.title = "批注原文已删除，批注保留在此处";
               return el;
             },
             {
@@ -444,14 +1180,19 @@ export function buildCommentDecorations(
           ),
         );
       }
-    } else if (!startCb || range.to > startCb.pos + startCb.node.nodeSize - 1) {
+    } else if (!coversOnlyStartCode && !coversOnlyStartImg) {
       decos.push(
-        Decoration.inline(range.from, range.to, {
-          class: isActive
-            ? "studio-comment-highlight is-active"
-            : "studio-comment-highlight",
-          "data-comment-id": id,
-        }),
+        Decoration.inline(
+          range.from,
+          range.to,
+          {
+            class: isActive
+              ? "studio-comment-highlight is-active"
+              : "studio-comment-highlight",
+            "data-comment-id": id,
+          },
+          { inclusiveStart: false, inclusiveEnd: false },
+        ),
       );
     }
 
@@ -469,6 +1210,21 @@ export function buildCommentDecorations(
         });
       }
     }
+
+    for (const img of overlappedImgs) {
+      const existing = imageBlockMeta.get(img.pos);
+      if (existing) {
+        if (!existing.ids.includes(id)) existing.ids.push(id);
+        if (isActive) existing.isActive = true;
+      } else {
+        imageBlockMeta.set(img.pos, {
+          pos: img.pos,
+          end: img.pos + img.node.nodeSize,
+          ids: [id],
+          isActive,
+        });
+      }
+    }
   }
 
   for (const meta of codeBlockMeta.values()) {
@@ -478,6 +1234,17 @@ export function buildCommentDecorations(
           ? "studio-code-block-comment-highlight is-active"
           : "studio-code-block-comment-highlight",
         "data-code-comment-ids": meta.ids.join(" "),
+      }),
+    );
+  }
+
+  for (const meta of imageBlockMeta.values()) {
+    decos.push(
+      Decoration.node(meta.pos, meta.end, {
+        class: meta.isActive
+          ? "studio-image-block-comment-highlight is-active"
+          : "studio-image-block-comment-highlight",
+        "data-image-comment-ids": meta.ids.join(" "),
       }),
     );
   }
@@ -554,7 +1321,7 @@ function computeDecorations(
 
   for (const item of openComments) {
     if (!item.anchor) continue;
-    const range = findBestMatchRange(indexed, item.anchor);
+    const range = findBestMatchRange(indexed, item.anchor, doc);
     if (!range) continue;
     rangeByCommentId.set(item.id, range);
     entries.push({ id: item.id, range });
@@ -587,6 +1354,71 @@ function extractHeadingPathAt(doc: ProseNode, targetPos: number): string[] {
   return stack.map((item) => item.text);
 }
 
+function extractProseBlockContext(
+  doc: ProseNode,
+  from: number,
+  to: number,
+): { blockBefore: string; blockAfter: string; docRatio: number } {
+  const leafTextFn = (leaf: ProseNode) => serializeLeafNodeForAnchor(leaf) || " ";
+  const blocks: Array<{ pos: number; end: number; text: string }> = [];
+  let pos = 0;
+  for (let i = 0; i < doc.childCount; i += 1) {
+    const child = doc.child(i);
+    const end = pos + child.nodeSize;
+    const text = doc.textBetween(pos, end, "\n", leafTextFn).trim();
+    if (text) {
+      blocks.push({ pos, end, text });
+    }
+    pos = end;
+  }
+
+  const totalChars = doc.textBetween(0, doc.content.size, "\n", leafTextFn).length;
+  const charOffset = doc.textBetween(0, from, "\n", leafTextFn).length;
+  const docRatio = totalChars > 0 ? Number((charOffset / totalChars).toFixed(4)) : 0;
+
+  if (blocks.length === 0) {
+    return { blockBefore: "", blockAfter: "", docRatio };
+  }
+
+  let firstIdx = -1;
+  let lastIdx = -1;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (!b) continue;
+    const overlaps =
+      from === to
+        ? from >= b.pos && from <= b.end
+        : Math.max(from, b.pos) < Math.min(to, b.end);
+    if (overlaps) {
+      if (firstIdx === -1) firstIdx = i;
+      lastIdx = i;
+    }
+  }
+
+  if (firstIdx === -1) {
+    let beforeIdx = -1;
+    let afterIdx = -1;
+    for (let i = 0; i < blocks.length; i += 1) {
+      const b = blocks[i];
+      if (!b) continue;
+      if (b.end <= from) beforeIdx = i;
+      else if (b.pos >= to && afterIdx === -1) afterIdx = i;
+    }
+    return {
+      blockBefore: beforeIdx >= 0 ? (blocks[beforeIdx]?.text ?? "").slice(-80) : "",
+      blockAfter: afterIdx >= 0 ? (blocks[afterIdx]?.text ?? "").slice(0, 80) : "",
+      docRatio,
+    };
+  }
+
+  return {
+    blockBefore: firstIdx > 0 ? (blocks[firstIdx - 1]?.text ?? "").slice(-80) : "",
+    blockAfter:
+      lastIdx + 1 < blocks.length ? (blocks[lastIdx + 1]?.text ?? "").slice(0, 80) : "",
+    docRatio,
+  };
+}
+
 export function buildSelectionAnchorFromDoc(
   doc: ProseNode,
   from: number,
@@ -596,17 +1428,19 @@ export function buildSelectionAnchorFromDoc(
   const safeTo = Math.max(safeFrom, Math.min(to, doc.content.size));
   if (safeTo <= safeFrom) return null;
 
-  const exact = doc.textBetween(safeFrom, safeTo, "\n", " ");
+  const leafTextFn = (leaf: ProseNode) => serializeLeafNodeForAnchor(leaf) || " ";
+  const exact = doc.textBetween(safeFrom, safeTo, "\n", leafTextFn);
   if (!exact.trim()) return null;
 
   const prefix = doc
-    .textBetween(Math.max(0, safeFrom - 96), safeFrom, "\n", " ")
+    .textBetween(Math.max(0, safeFrom - 96), safeFrom, "\n", leafTextFn)
     .slice(-64);
   const suffix = doc
-    .textBetween(safeTo, Math.min(doc.content.size, safeTo + 96), "\n", " ")
+    .textBetween(safeTo, Math.min(doc.content.size, safeTo + 96), "\n", leafTextFn)
     .slice(0, 64);
   const headingPath = extractHeadingPathAt(doc, safeFrom);
-  const approxCharOffset = doc.textBetween(0, safeFrom, "\n", " ").length;
+  const approxCharOffset = doc.textBetween(0, safeFrom, "\n", leafTextFn).length;
+  const blockContext = extractProseBlockContext(doc, safeFrom, safeTo);
 
   return {
     exact,
@@ -614,6 +1448,9 @@ export function buildSelectionAnchorFromDoc(
     suffix,
     headingPath,
     approxCharOffset,
+    blockBefore: blockContext.blockBefore,
+    blockAfter: blockContext.blockAfter,
+    docRatio: blockContext.docRatio,
   };
 }
 
@@ -623,16 +1460,21 @@ export function buildCollapsedAnchorFromDoc(
   pos: number,
 ): SelectionAnchor {
   const safe = Math.max(0, Math.min(pos, doc.content.size));
+  const leafTextFn = (leaf: ProseNode) => serializeLeafNodeForAnchor(leaf) || " ";
+  const blockContext = extractProseBlockContext(doc, safe, safe);
   return {
     exact: "",
     prefix: doc
-      .textBetween(Math.max(0, safe - 96), safe, "\n", " ")
+      .textBetween(Math.max(0, safe - 96), safe, "\n", leafTextFn)
       .slice(-64),
     suffix: doc
-      .textBetween(safe, Math.min(doc.content.size, safe + 96), "\n", " ")
+      .textBetween(safe, Math.min(doc.content.size, safe + 96), "\n", leafTextFn)
       .slice(0, 64),
     headingPath: extractHeadingPathAt(doc, safe),
-    approxCharOffset: doc.textBetween(0, safe, "\n", " ").length,
+    approxCharOffset: doc.textBetween(0, safe, "\n", leafTextFn).length,
+    blockBefore: blockContext.blockBefore,
+    blockAfter: blockContext.blockAfter,
+    docRatio: blockContext.docRatio,
   };
 }
 
@@ -650,7 +1492,19 @@ export function buildBlockAnchorFromDoc(
   blockPos: number,
   node: ProseNode,
 ): SelectionAnchor | null {
-  if (!node || node.isLeaf) return null;
+  if (!node) return null;
+  if (node.isLeaf) {
+    if (node.type.name === "image-block" && serializeLeafNodeForAnchor(node)) {
+      const from = Math.max(0, Math.min(blockPos, doc.content.size));
+      const to = Math.max(
+        from,
+        Math.min(blockPos + node.nodeSize, doc.content.size),
+      );
+      if (to <= from) return null;
+      return buildSelectionAnchorFromDoc(doc, from, to);
+    }
+    return null;
+  }
   const from = Math.max(0, Math.min(blockPos + 1, doc.content.size));
   const to = Math.max(
     from,
@@ -681,169 +1535,462 @@ function areCommentListsEquivalent(
   return true;
 }
 
-export function createCommentAnchorFeature(controller: CommentAnchorController) {
+export function createCommentAnchorProsePlugin(
+  controller: CommentAnchorController,
+): Plugin<CommentAnchorPluginState> {
   let latestComments: CommentHighlightInput[] = [];
   let latestActiveId: string | null = null;
   let boundView: EditorView | null = null;
 
-  const anchorPlugin = $prose(() => {
-    return new Plugin<PluginState>({
-      key: COMMENT_ANCHOR_KEY,
-      state: {
-        init: (_config, state) => {
+  return new Plugin<CommentAnchorPluginState>({
+    key: COMMENT_ANCHOR_KEY,
+    state: {
+      init: (_config, state) => {
+        const computed = computeDecorations(
+          state.doc,
+          latestComments,
+          latestActiveId,
+        );
+        return {
+          comments: latestComments,
+          activeCommentId: latestActiveId,
+          ...computed,
+          preCollapseAnchorById: new Map(),
+          pendingCutMovesById: new Map(),
+          relocatedOriginById: new Map(),
+          pendingUpdates: [],
+        };
+      },
+      apply: (tr, prev, oldState, newState) => {
+        const meta = tr.getMeta(COMMENT_ANCHOR_KEY) as
+          | {
+              comments: CommentHighlightInput[];
+              activeCommentId: string | null;
+            }
+          | undefined;
+        if (meta) {
+          latestComments = meta.comments;
+          latestActiveId = meta.activeCommentId;
           const computed = computeDecorations(
-            state.doc,
-            latestComments,
-            latestActiveId,
+            newState.doc,
+            meta.comments,
+            meta.activeCommentId,
           );
+          const preCollapseAnchorById = new Map<string, SelectionAnchor>();
+          const pendingCutMovesById = new Map<string, PendingCutAnchorMove>();
+          const relocatedOriginById = new Map<string, RelocatedAnchorOrigin>();
+          for (const item of meta.comments) {
+            if (item.status !== "open" || !item.anchor) continue;
+            if (!item.anchor.exact.trim()) {
+              const prevSaved = prev.preCollapseAnchorById.get(item.id);
+              if (prevSaved) {
+                preCollapseAnchorById.set(item.id, prevSaved);
+              }
+              const prevCutMove = prev.pendingCutMovesById.get(item.id);
+              if (prevCutMove) {
+                pendingCutMovesById.set(item.id, prevCutMove);
+              }
+            } else {
+              const prevOrigin = prev.relocatedOriginById.get(item.id);
+              if (prevOrigin) {
+                relocatedOriginById.set(item.id, prevOrigin);
+              }
+            }
+          }
           return {
-            comments: latestComments,
-            activeCommentId: latestActiveId,
+            comments: meta.comments,
+            activeCommentId: meta.activeCommentId,
             ...computed,
+            preCollapseAnchorById,
+            pendingCutMovesById,
+            relocatedOriginById,
             pendingUpdates: [],
           };
-        },
-        apply: (tr, prev, _oldState, newState) => {
-          const meta = tr.getMeta(COMMENT_ANCHOR_KEY) as
-            | {
-                comments: CommentHighlightInput[];
-                activeCommentId: string | null;
-              }
+        }
+        if (tr.docChanged) {
+          const isUserEdit = tr.getMeta("addToHistory") !== false;
+          const historyMeta = tr.getMeta("history$") as
+            | { redo?: boolean }
             | undefined;
-          if (meta) {
-            latestComments = meta.comments;
-            latestActiveId = meta.activeCommentId;
-            const computed = computeDecorations(
-              newState.doc,
-              meta.comments,
-              meta.activeCommentId,
-            );
-            return {
-              comments: meta.comments,
-              activeCommentId: meta.activeCommentId,
-              ...computed,
-              pendingUpdates: [],
-            };
-          }
-          if (tr.docChanged) {
-            const isUserEdit = tr.getMeta("addToHistory") !== false;
-            const nextComments: CommentHighlightInput[] = [];
-            const renderedEntries: Array<{
-              id: string;
-              range: { from: number; to: number };
-            }> = [];
-            const rangeByCommentId = new Map<string, { from: number; to: number }>();
-            const pendingUpdates: CommentAnchorUpdate[] = [];
-            let indexedDoc: IndexedDocText | null = null;
-            const docSize = newState.doc.content.size;
+          const isUndo = historyMeta?.redo === false;
+          const isRedo = historyMeta?.redo === true;
+          const uiEvent = tr.getMeta("uiEvent");
+          const isCut = uiEvent === "cut";
+          const isDrop = uiEvent === "drop";
+          const isPaste =
+            tr.getMeta("paste") === true || uiEvent === "paste";
+          const cutCopyId =
+            (tr.getMeta(STUDIO_CLIPBOARD_COPY_ID_META) as string | undefined) ??
+            null;
+          const pasteMeta = isPaste
+            ? cutCopyId
+              ? { copyId: String(cutCopyId), isCut: true }
+              : consumeActivePasteClipboardMeta()
+            : null;
+          const nextComments: CommentHighlightInput[] = [];
+          const renderedEntries: Array<{
+            id: string;
+            range: { from: number; to: number };
+          }> = [];
+          const rangeByCommentId = new Map<
+            string,
+            { from: number; to: number }
+          >();
+          const nextPreCollapse = new Map<string, SelectionAnchor>();
+          const nextPendingCutMoves = new Map<string, PendingCutAnchorMove>();
+          const nextRelocatedOrigin = new Map<string, RelocatedAnchorOrigin>();
+          const pendingUpdates: CommentAnchorUpdate[] = [];
+          let indexedDoc: IndexedDocText | null = null;
+          let insertedRanges: Array<{ from: number; to: number }> | null = null;
+          let deletedRange: { from: number; to: number } | null | undefined =
+            undefined;
+          const leafTextFn = (leaf: ProseNode) =>
+            serializeLeafNodeForAnchor(leaf) || " ";
+          const docSize = newState.doc.content.size;
 
-            for (const item of prev.comments) {
-              if (item.status !== "open" || !isLocatableAnchor(item.anchor)) {
+          const getInsertedRanges = () => {
+            insertedRanges ??= collectInsertedRanges(
+              tr.mapping.maps as ReadonlyArray<
+                StepMapLike & { invert?: () => StepMapLike }
+              >,
+            );
+            return insertedRanges;
+          };
+          const getDeletedRange = () => {
+            if (deletedRange === undefined) {
+              deletedRange = collectDeletedRangeInOldDoc(
+                tr.mapping.maps as ReadonlyArray<
+                  StepMapLike & { invert?: () => StepMapLike }
+                >,
+              );
+            }
+            return deletedRange;
+          };
+
+          for (const item of prev.comments) {
+            if (item.status !== "open" || !isLocatableAnchor(item.anchor)) {
+              nextComments.push(item);
+              continue;
+            }
+
+            const prevRange = prev.rangeByCommentId.get(item.id);
+            if (prevRange) {
+              let mapped = mapProseMirrorRangeThroughStepMaps(
+                prevRange.from,
+                prevRange.to,
+                tr.mapping.maps,
+              );
+              let anchorSnapshot: SelectionAnchor | null = null;
+              let relocatedByMove = false;
+              if (mapped) {
+                const clampedFrom = Math.max(0, Math.min(mapped.from, docSize));
+                const clampedTo = Math.max(
+                  clampedFrom,
+                  Math.min(mapped.to, docSize),
+                );
+                mapped = { from: clampedFrom, to: clampedTo };
+
+                const undoOrigin = isUndo
+                  ? prev.relocatedOriginById.get(item.id)
+                  : undefined;
+                if (
+                  undoOrigin &&
+                  doesAnyStepOverlapRange(tr.mapping.maps, prevRange)
+                ) {
+                  // Undo of Cut->Paste: snap back to original collapsed cut point and re-arm move
+                  const restoredPos = Math.max(
+                    0,
+                    Math.min(
+                      docSize,
+                      tr.mapping.map(undoOrigin.collapsedPos, -1),
+                    ),
+                  );
+                  mapped = { from: restoredPos, to: restoredPos };
+                  nextPreCollapse.set(item.id, undoOrigin.cutMove.anchor);
+                  nextPendingCutMoves.set(item.id, undoOrigin.cutMove);
+                  relocatedByMove = true;
+                } else if (
+                  prevRange.to > prevRange.from &&
+                  mapped.to === mapped.from &&
+                  item.anchor.exact.trim()
+                ) {
+                  // Same-transaction move (Drag-and-Drop / Undo-of-Drop / Redo-of-Drop)
+                  if (isDrop || isUndo || isRedo) {
+                    const insList = getInsertedRanges();
+                    if (insList.length > 0) {
+                      indexedDoc ??= buildIndexedDocText(newState.doc);
+                      const delSpan = getDeletedRange();
+                      const relCharOffset = delSpan
+                        ? oldState.doc.textBetween(
+                            delSpan.from,
+                            Math.max(delSpan.from, prevRange.from),
+                            "\n",
+                            leafTextFn,
+                          ).length
+                        : 0;
+                      for (const ins of insList) {
+                        const recovered = findAnchorRangeWithinSpan(
+                          indexedDoc,
+                          ins.from,
+                          ins.to,
+                          item.anchor,
+                          relCharOffset,
+                        );
+                        if (recovered) {
+                          mapped = {
+                            from: Math.max(0, Math.min(recovered.from, docSize)),
+                            to: Math.max(0, Math.min(recovered.to, docSize)),
+                          };
+                          relocatedByMove = true;
+                          break;
+                        }
+                      }
+                    }
+                  }
+
+                  if (!relocatedByMove) {
+                    nextPreCollapse.set(item.id, item.anchor);
+                    if (isCut) {
+                      const delSpan = getDeletedRange();
+                      if (delSpan) {
+                        const relCharOffset = oldState.doc.textBetween(
+                          delSpan.from,
+                          Math.max(delSpan.from, prevRange.from),
+                          "\n",
+                          leafTextFn,
+                        ).length;
+                        const cutPlainText = normalizeComparableSnippet(
+                          oldState.doc.textBetween(
+                            delSpan.from,
+                            delSpan.to,
+                            "\n",
+                            leafTextFn,
+                          ),
+                        );
+                        nextPendingCutMoves.set(item.id, {
+                          anchor: item.anchor,
+                          relCharOffset,
+                          cutPlainText,
+                          copyId: cutCopyId,
+                        });
+                      }
+                    }
+                  }
+                } else if (
+                  prevRange.to === prevRange.from &&
+                  mapped.to === mapped.from
+                ) {
+                  const saved = prev.preCollapseAnchorById.get(item.id);
+                  const existingCutMove = prev.pendingCutMovesById.get(item.id);
+                  if (isUndo && saved) {
+                    const insList = getInsertedRanges();
+                    if (insList.length > 0) {
+                      indexedDoc ??= buildIndexedDocText(newState.doc);
+                      for (const ins of insList) {
+                        const recovered = findAnchorRangeWithinSpan(
+                          indexedDoc,
+                          ins.from,
+                          ins.to,
+                          saved,
+                          existingCutMove?.relCharOffset ?? 0,
+                        );
+                        if (recovered) {
+                          mapped = {
+                            from: Math.max(0, Math.min(recovered.from, docSize)),
+                            to: Math.max(0, Math.min(recovered.to, docSize)),
+                          };
+                          relocatedByMove = true;
+                          break;
+                        }
+                      }
+                    }
+                    if (!relocatedByMove) {
+                      nextPreCollapse.set(item.id, saved);
+                      if (existingCutMove && !isCut) {
+                        nextPendingCutMoves.set(item.id, existingCutMove);
+                      }
+                    }
+                  } else if (
+                    isPaste &&
+                    existingCutMove &&
+                    !(pasteMeta && !pasteMeta.isCut)
+                  ) {
+                    const insList = getInsertedRanges();
+                    const candidateSpans =
+                      pasteMeta !== null
+                        ? pasteMeta.isCut &&
+                          pasteMeta.copyId === existingCutMove.copyId
+                          ? insList
+                          : []
+                        : insList.filter((ins) => {
+                            if (!existingCutMove.cutPlainText) return false;
+                            const insPlain = normalizeComparableSnippet(
+                              newState.doc.textBetween(
+                                ins.from,
+                                ins.to,
+                                "\n",
+                                leafTextFn,
+                              ),
+                            );
+                            return insPlain === existingCutMove.cutPlainText;
+                          });
+                    if (candidateSpans.length > 0) {
+                      indexedDoc ??= buildIndexedDocText(newState.doc);
+                      for (const ins of candidateSpans) {
+                        const recovered = findAnchorRangeWithinSpan(
+                          indexedDoc,
+                          ins.from,
+                          ins.to,
+                          existingCutMove.anchor,
+                          existingCutMove.relCharOffset,
+                        );
+                        if (recovered) {
+                          const collapsedOriginPos = mapped.from;
+                          mapped = {
+                            from: Math.max(0, Math.min(recovered.from, docSize)),
+                            to: Math.max(0, Math.min(recovered.to, docSize)),
+                          };
+                          relocatedByMove = true;
+                          // Consume cutMove so subsequent pastes won't move it again,
+                          // and keep origin so Undo of Paste restores cleanly.
+                          nextRelocatedOrigin.set(item.id, {
+                            collapsedPos: collapsedOriginPos,
+                            cutMove: existingCutMove,
+                          });
+                          break;
+                        }
+                      }
+                    }
+                    if (!relocatedByMove) {
+                      if (saved) nextPreCollapse.set(item.id, saved);
+                      nextPendingCutMoves.set(item.id, existingCutMove);
+                    }
+                  } else {
+                    if (saved) nextPreCollapse.set(item.id, saved);
+                    if (existingCutMove && !isCut) {
+                      nextPendingCutMoves.set(item.id, existingCutMove);
+                    }
+                  }
+                } else if (mapped.to > mapped.from) {
+                  const prevOrigin = prev.relocatedOriginById.get(item.id);
+                  if (prevOrigin && !isCut) {
+                    nextRelocatedOrigin.set(item.id, {
+                      collapsedPos: Math.max(
+                        0,
+                        Math.min(
+                          docSize,
+                          tr.mapping.map(prevOrigin.collapsedPos, -1),
+                        ),
+                      ),
+                      cutMove: prevOrigin.cutMove,
+                    });
+                  }
+                }
+
+                // Deleted (or whitespace-only) content collapses to a point
+                anchorSnapshot =
+                  (mapped.to > mapped.from
+                    ? buildSelectionAnchorFromDoc(
+                        newState.doc,
+                        mapped.from,
+                        mapped.to,
+                      )
+                    : null) ??
+                  buildCollapsedAnchorFromDoc(newState.doc, mapped.from);
+              }
+
+              if (!mapped || !anchorSnapshot) {
+                if (isUserEdit) {
+                  pendingUpdates.push({
+                    commentId: item.id,
+                    anchor: item.anchor,
+                    anchorStatus: "detached",
+                  });
+                }
                 nextComments.push(item);
                 continue;
               }
 
-              const prevRange = prev.rangeByCommentId.get(item.id);
-              if (prevRange) {
-                let mapped = mapProseMirrorRangeThroughStepMaps(
-                  prevRange.from,
-                  prevRange.to,
-                  tr.mapping.maps,
-                );
-                let anchorSnapshot: SelectionAnchor | null = null;
-                if (mapped) {
-                  const clampedFrom = Math.max(0, Math.min(mapped.from, docSize));
-                  const clampedTo = Math.max(clampedFrom, Math.min(mapped.to, docSize));
-                  mapped = { from: clampedFrom, to: clampedTo };
-                  // Deleted (or whitespace-only) content collapses to a point
-                  anchorSnapshot =
-                    (clampedTo > clampedFrom
-                      ? buildSelectionAnchorFromDoc(newState.doc, clampedFrom, clampedTo)
-                      : null) ??
-                    buildCollapsedAnchorFromDoc(newState.doc, clampedFrom);
-                }
+              rangeByCommentId.set(item.id, mapped);
+              renderedEntries.push({ id: item.id, range: mapped });
 
-                if (!mapped || !anchorSnapshot) {
-                  if (isUserEdit) {
-                    pendingUpdates.push({
-                      commentId: item.id,
-                      anchor: item.anchor,
-                      anchorStatus: "detached",
-                    });
-                  }
-                  nextComments.push(item);
-                  continue;
-                }
-
-                rangeByCommentId.set(item.id, mapped);
-                renderedEntries.push({ id: item.id, range: mapped });
-
-                const nextTrimmed = anchorSnapshot.exact.trim();
-                const prevTrimmed = item.anchor.exact.trim();
-                const prevStripped = stripMarkdownForAnchorMatch(item.anchor.exact);
-                // A collapsed anchor is identified only by its surroundings, so
-                // keep them fresh while the text around the point is edited.
-                const collapsedContextChanged =
-                  !nextTrimmed &&
-                  !prevTrimmed &&
-                  (anchorSnapshot.prefix.slice(-24) !==
-                    String(item.anchor.prefix ?? "").slice(-24) ||
-                    anchorSnapshot.suffix.slice(0, 24) !==
-                      String(item.anchor.suffix ?? "").slice(0, 24));
-                if (
-                  isUserEdit &&
-                  ((nextTrimmed !== prevTrimmed && nextTrimmed !== prevStripped) ||
-                    collapsedContextChanged)
-                ) {
-                  nextComments.push({ ...item, anchor: anchorSnapshot });
-                  pendingUpdates.push({
-                    commentId: item.id,
-                    anchor: anchorSnapshot,
-                    anchorStatus: "attached",
-                  });
-                } else {
-                  nextComments.push(item);
-                }
+              const nextTrimmed = anchorSnapshot.exact.trim();
+              const prevTrimmed = item.anchor.exact.trim();
+              const prevStripped = stripMarkdownForAnchorMatch(
+                item.anchor.exact,
+              );
+              // A collapsed anchor is identified only by its surroundings, so
+              // keep them fresh while the text around the point is edited.
+              const collapsedContextChanged =
+                !nextTrimmed &&
+                !prevTrimmed &&
+                (anchorSnapshot.prefix.slice(-24) !==
+                  String(item.anchor.prefix ?? "").slice(-24) ||
+                  anchorSnapshot.suffix.slice(0, 24) !==
+                    String(item.anchor.suffix ?? "").slice(0, 24));
+              if (
+                isUserEdit &&
+                (relocatedByMove ||
+                  (nextTrimmed !== prevTrimmed &&
+                    nextTrimmed !== prevStripped) ||
+                  collapsedContextChanged)
+              ) {
+                nextComments.push({ ...item, anchor: anchorSnapshot });
+                pendingUpdates.push({
+                  commentId: item.id,
+                  anchor: anchorSnapshot,
+                  anchorStatus: "attached",
+                });
               } else {
-                // Previously untracked (e.g. Undo restored deleted selection)
-                indexedDoc ??= buildIndexedDocText(newState.doc);
-                const recovered = findBestMatchRange(indexedDoc, item.anchor);
-                if (recovered) {
-                  rangeByCommentId.set(item.id, recovered);
-                  renderedEntries.push({ id: item.id, range: recovered });
-                  if (isUserEdit) {
-                    pendingUpdates.push({
-                      commentId: item.id,
-                      anchor: item.anchor,
-                      anchorStatus: "attached",
-                    });
-                  }
-                }
                 nextComments.push(item);
               }
-            }
-
-            latestComments = nextComments;
-            return {
-              comments: nextComments,
-              activeCommentId: prev.activeCommentId,
-              decorations: DecorationSet.create(
+            } else {
+              // Previously untracked (e.g. Undo restored deleted selection)
+              indexedDoc ??= buildIndexedDocText(newState.doc);
+              const recovered = findBestMatchRange(
+                indexedDoc,
+                item.anchor,
                 newState.doc,
-                buildCommentDecorations(
-                  newState.doc,
-                  renderedEntries,
-                  prev.activeCommentId,
-                ),
-              ),
-              rangeByCommentId,
-              pendingUpdates,
-            };
+              );
+              if (recovered) {
+                rangeByCommentId.set(item.id, recovered);
+                renderedEntries.push({ id: item.id, range: recovered });
+                if (isUserEdit) {
+                  pendingUpdates.push({
+                    commentId: item.id,
+                    anchor: item.anchor,
+                    anchorStatus: "attached",
+                  });
+                }
+              }
+              nextComments.push(item);
+            }
           }
-          return prev.pendingUpdates.length > 0
-            ? { ...prev, pendingUpdates: [] }
-            : prev;
-        },
+
+          latestComments = nextComments;
+          return {
+            comments: nextComments,
+            activeCommentId: prev.activeCommentId,
+            decorations: DecorationSet.create(
+              newState.doc,
+              buildCommentDecorations(
+                newState.doc,
+                renderedEntries,
+                prev.activeCommentId,
+              ),
+            ),
+            rangeByCommentId,
+            preCollapseAnchorById: nextPreCollapse,
+            pendingCutMovesById: nextPendingCutMoves,
+            relocatedOriginById: nextRelocatedOrigin,
+            pendingUpdates,
+          };
+        }
+        return prev.pendingUpdates.length > 0
+          ? { ...prev, pendingUpdates: [] }
+          : prev;
       },
+    },
       props: {
         decorations: (state) =>
           COMMENT_ANCHOR_KEY.getState(state)?.decorations ?? DecorationSet.empty,
@@ -1006,6 +2153,27 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
               return true;
             });
             if (matchedCodeBlock) return matchedCodeBlock;
+          }
+          const hoveredImageBlockEl = hitEl.closest(".milkdown-image-block");
+          if (
+            hoveredImageBlockEl instanceof HTMLElement &&
+            view.dom.contains(hoveredImageBlockEl)
+          ) {
+            let matchedImageBlock: HoveredBlockInfo | null = null;
+            view.state.doc.descendants((node, pos) => {
+              if (matchedImageBlock) return false;
+              if (
+                node.type.name === "image-block" &&
+                view.nodeDOM(pos) === hoveredImageBlockEl
+              ) {
+                if (buildBlockAnchorFromDoc(view.state.doc, pos, node)) {
+                  matchedImageBlock = { pos, node, el: hoveredImageBlockEl };
+                }
+                return false;
+              }
+              return true;
+            });
+            if (matchedImageBlock) return matchedImageBlock;
           }
           try {
             const coordsResult = view.posAtCoords({ left: x, top: clientY });
@@ -1196,14 +2364,17 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
           commentBtnEl.addEventListener("click", onButtonClick);
         }
 
-        const onCodeBlockClick = (event: MouseEvent) => {
+        const onBlockCommentClick = (event: MouseEvent) => {
           const target = event.target;
           if (!(target instanceof Element)) return;
-          const cbEl = target.closest(
-            ".milkdown-code-block[data-code-comment-ids]",
+          const blockEl = target.closest(
+            ".milkdown-code-block[data-code-comment-ids], .milkdown-image-block[data-image-comment-ids]",
           );
-          if (!cbEl) return;
-          const ids = (cbEl.getAttribute("data-code-comment-ids") ?? "")
+          if (!blockEl) return;
+          const attr = blockEl.hasAttribute("data-code-comment-ids")
+            ? "data-code-comment-ids"
+            : "data-image-comment-ids";
+          const ids = (blockEl.getAttribute(attr) ?? "")
             .split(/\s+/)
             .filter((id) => id && id !== "__pending_selection__");
           if (
@@ -1213,7 +2384,7 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
             controller.onSelectComment(ids[0]!);
           }
         };
-        editorView.dom.addEventListener("click", onCodeBlockClick);
+        editorView.dom.addEventListener("click", onBlockCommentClick);
 
         controller.setActionsCallback?.({
           refreshHighlights: (comments, activeCommentId) => {
@@ -1265,6 +2436,14 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
               });
               return true;
             }
+            const imgBlock = findEnclosingImageBlock(boundView.state.doc, range.from);
+            if (imgBlock) {
+              const imgDom = boundView.nodeDOM(imgBlock.pos);
+              if (imgDom instanceof Element) {
+                imgDom.scrollIntoView({ block: "center", behavior: "smooth" });
+                return true;
+              }
+            }
             try {
               const dom = boundView.domAtPos(range.from).node;
               const el =
@@ -1307,7 +2486,7 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
               pointerRaf = 0;
             }
             clearHideTimer();
-            editorView.dom.removeEventListener("click", onCodeBlockClick);
+            editorView.dom.removeEventListener("click", onBlockCommentClick);
             editorView.dom.removeEventListener("pointermove", onEditorPointerMove);
             editorView.dom.removeEventListener("pointerleave", onEditorPointerLeave);
             editorView.dom.removeEventListener("keydown", onEditorHideEvent);
@@ -1326,7 +2505,10 @@ export function createCommentAnchorFeature(controller: CommentAnchorController) 
         };
       },
     });
-  });
+}
+
+export function createCommentAnchorFeature(controller: CommentAnchorController) {
+  const anchorPlugin = $prose(() => createCommentAnchorProsePlugin(controller));
 
   return (editor: Editor) => {
     editor.use(anchorPlugin);

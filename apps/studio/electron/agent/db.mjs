@@ -7,7 +7,7 @@ import {
   resolveAnchorInMarkdown,
 } from "./document-utils.mjs";
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 const MAX_MEMORY_CHARS = 3000;
 const VALID_SLOTS = new Set([
   "toneAndStyleRules",
@@ -303,6 +303,7 @@ export function openAgentDatabase(dbPath) {
         replacement TEXT NOT NULL,
         context_before TEXT,
         context_after TEXT,
+        bibtex TEXT,
         rationale TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'pending',
         created_at TEXT NOT NULL,
@@ -349,6 +350,11 @@ export function openAgentDatabase(dbPath) {
             "UPDATE comment_threads SET model_source = 'pi' WHERE model_provider IS NOT NULL AND model_id IS NOT NULL;",
           );
         }
+      }
+      const propCols = db.prepare("PRAGMA table_info(edit_proposals)").all();
+      const propColNames = new Set(propCols.map((c) => c?.name));
+      if (!propColNames.has("bibtex")) {
+        db.exec("ALTER TABLE edit_proposals ADD COLUMN bibtex TEXT;");
       }
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
       db.exec("COMMIT;");
@@ -459,6 +465,10 @@ export function openAgentDatabase(dbPath) {
         typeof row.context_before === "string" ? row.context_before : null,
       contextAfter:
         typeof row.context_after === "string" ? row.context_after : null,
+      bibtex:
+        typeof row.bibtex === "string" && row.bibtex.trim()
+          ? row.bibtex
+          : null,
       rationale: String(row.rationale ?? ""),
       status:
         row.status === "accepted" ||
@@ -1164,12 +1174,16 @@ export function openAgentDatabase(dbPath) {
   function createProposal(commentId, input) {
     const id = input?.id ? String(input.id) : makeId("prop");
     const ts = nowIso();
+    const bibtex =
+      typeof input?.bibtex === "string" && input.bibtex.trim()
+        ? input.bibtex.trim()
+        : null;
     db.prepare(
       `INSERT INTO edit_proposals (
         id, comment_id, tool_call_id, base_doc_revision,
         target_text, replacement, context_before, context_after,
-        rationale, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        bibtex, rationale, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     ).run(
       id,
       commentId,
@@ -1179,6 +1193,7 @@ export function openAgentDatabase(dbPath) {
       String(input?.replacement ?? ""),
       typeof input?.contextBefore === "string" ? input.contextBefore : null,
       typeof input?.contextAfter === "string" ? input.contextAfter : null,
+      bibtex,
       String(input?.rationale ?? ""),
       ts,
       ts,

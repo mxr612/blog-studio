@@ -17,22 +17,43 @@ import {
   type RasterizedVisual,
 } from "../utils/clipboard-visuals";
 
+export const STUDIO_CLIPBOARD_COPY_ID_META = "studioClipboardCopyId";
+
+export interface ActivePasteClipboardMeta {
+  copyId: string;
+  isCut: boolean;
+}
+
+interface InternalCopyRecord {
+  html: string;
+  isCut: boolean;
+}
+
 const MAX_INTERNAL_COPIES = 16;
-const internalCopyStore = new Map<string, string>();
+const internalCopyStore = new Map<string, InternalCopyRecord>();
 let copyIdCounter = 0;
 let copyGeneration = 0;
+let activePasteClipboardMeta: ActivePasteClipboardMeta | null = null;
 
-export function recordInternalCopy(internalHtml: string): string {
+export function recordInternalCopy(
+  internalHtml: string,
+  options?: { isCut?: boolean },
+): string {
   const id = `${Date.now().toString(36)}-${(++copyIdCounter).toString(36)}`;
   if (internalCopyStore.size >= MAX_INTERNAL_COPIES) {
     const oldest = internalCopyStore.keys().next().value;
     if (oldest !== undefined) internalCopyStore.delete(oldest);
   }
-  internalCopyStore.set(id, internalHtml);
+  internalCopyStore.set(id, {
+    html: internalHtml,
+    isCut: Boolean(options?.isCut),
+  });
   return id;
 }
 
-export function lookupInternalCopy(copyId: string): string | null {
+export function lookupInternalCopyMeta(
+  copyId: string,
+): { html: string; isCut: boolean } | null {
   const value = internalCopyStore.get(copyId);
   if (value === undefined) return null;
   internalCopyStore.delete(copyId);
@@ -40,10 +61,27 @@ export function lookupInternalCopy(copyId: string): string | null {
   return value;
 }
 
+export function lookupInternalCopy(copyId: string): string | null {
+  return lookupInternalCopyMeta(copyId)?.html ?? null;
+}
+
+export function setActivePasteClipboardMeta(
+  meta: ActivePasteClipboardMeta | null,
+): void {
+  activePasteClipboardMeta = meta;
+}
+
+export function consumeActivePasteClipboardMeta(): ActivePasteClipboardMeta | null {
+  const current = activePasteClipboardMeta;
+  activePasteClipboardMeta = null;
+  return current;
+}
+
 export function clearInternalCopyStore() {
   internalCopyStore.clear();
   copyIdCounter = 0;
   copyGeneration = 0;
+  activePasteClipboardMeta = null;
 }
 
 export interface ClipboardRichWritePayload {
@@ -87,13 +125,18 @@ function isShiftPaste(view: EditorView): boolean {
 }
 
 export function createClipboardFeature(controller: ClipboardFeatureController) {
-  const performCopy = (view: EditorView, event: ClipboardEvent): boolean => {
+  const performCopy = (
+    view: EditorView,
+    event: ClipboardEvent,
+    options?: { isCut?: boolean },
+  ): string | null => {
     const { selection } = view.state;
-    if (selection.empty) return false;
-    if (isIgnoredClipboardTarget(event.target)) return false;
+    if (selection.empty) return null;
+    if (isIgnoredClipboardTarget(event.target)) return null;
     const data = event.clipboardData;
-    if (!data) return false;
+    if (!data) return null;
 
+    const isCut = Boolean(options?.isCut);
     const slice = selection.content();
     const { dom: internalDom } = view.serializeForClipboard(slice);
     const internalHtml = internalDom.innerHTML;
@@ -107,7 +150,7 @@ export function createClipboardFeature(controller: ClipboardFeatureController) {
     };
 
     const external = serializeSliceForExternalClipboard(slice, snapshotOptions);
-    const copyId = recordInternalCopy(internalHtml);
+    const copyId = recordInternalCopy(internalHtml, { isCut });
     const markedHtml = embedCopyMarker(external.html, copyId);
 
     event.preventDefault();
@@ -202,7 +245,7 @@ export function createClipboardFeature(controller: ClipboardFeatureController) {
       })();
     }
 
-    return true;
+    return copyId;
   };
 
   const clipboardProsePlugin = $prose(() => {
@@ -211,16 +254,18 @@ export function createClipboardFeature(controller: ClipboardFeatureController) {
       props: {
         handleDOMEvents: {
           copy: (view, event) => {
-            return performCopy(view, event);
+            return performCopy(view, event, { isCut: false }) !== null;
           },
           cut: (view, event) => {
             if (!view.editable) return false;
-            if (!performCopy(view, event)) return false;
+            const copyId = performCopy(view, event, { isCut: true });
+            if (!copyId) return false;
             view.dispatch(
               view.state.tr
                 .deleteSelection()
                 .scrollIntoView()
-                .setMeta("uiEvent", "cut"),
+                .setMeta("uiEvent", "cut")
+                .setMeta(STUDIO_CLIPBOARD_COPY_ID_META, copyId),
             );
             return true;
           },
@@ -228,10 +273,24 @@ export function createClipboardFeature(controller: ClipboardFeatureController) {
             if (!view.editable) return false;
             if (isIgnoredClipboardTarget(event.target)) return false;
             if (view.state.selection.$from.node().type.spec.code) return false;
-            if (isShiftPaste(view)) return false;
 
             const data = event.clipboardData;
             if (!data) return false;
+
+            const html = data.getData("text/html") || "";
+            const copyId = html ? extractCopyMarker(html) : null;
+            const copyEntry = copyId ? lookupInternalCopyMeta(copyId) : null;
+
+            if (isShiftPaste(view)) {
+              if (copyId && copyEntry) {
+                setActivePasteClipboardMeta({
+                  copyId,
+                  isCut: copyEntry.isCut,
+                });
+                queueMicrotask(() => setActivePasteClipboardMeta(null));
+              }
+              return false;
+            }
 
             let internalHtml = "";
             try {
@@ -240,18 +299,24 @@ export function createClipboardFeature(controller: ClipboardFeatureController) {
               internalHtml = "";
             }
 
-            if (!internalHtml) {
-              const html = data.getData("text/html") || "";
-              const copyId = html ? extractCopyMarker(html) : null;
-              if (copyId) {
-                internalHtml = lookupInternalCopy(copyId) ?? "";
-              }
+            if (!internalHtml && copyEntry) {
+              internalHtml = copyEntry.html;
             }
 
             if (!internalHtml) return false;
 
             event.preventDefault();
-            view.pasteHTML(internalHtml);
+            if (copyId && copyEntry) {
+              setActivePasteClipboardMeta({
+                copyId,
+                isCut: copyEntry.isCut,
+              });
+            }
+            try {
+              view.pasteHTML(internalHtml);
+            } finally {
+              setActivePasteClipboardMeta(null);
+            }
             return true;
           },
         },

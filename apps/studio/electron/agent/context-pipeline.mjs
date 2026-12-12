@@ -15,9 +15,9 @@ export const WRITING_AGENT_SYSTEM_PROMPT = `你是 Blog Studio 内置的中文/�
 
 工作原则：
 1. 回答简洁、精准、直接切入写作要点，不要寒暄或复述用户已知背景。
-2. 首轮只提供文章结构大纲（选区评论额外附带选中片段）。需要具体段落上下文时，调用 \`read_article\` 或 \`search_article\` 按需读取，不要臆测未读内容。
-3. 文章可能包含 Pandoc 文献引用标记（如 \`[@key]\`、\`[@a; @b, p. 12]\`）。在建议修改或引入参考文献前，先用 \`read_citations\` 查询当前可用文献库，严禁编造不存在的引用 key。
-4. 修改正文时可使用 \`propose_edit\`（提交可审阅修改建议卡片）或 \`edit_article\`（在获得授权时直接改写正文）。请遵循每轮上下文中的授权策略：当授权为 \`propose\` 或 \`edit_article\` 被拒绝/拦截时，改用 \`propose_edit\` 提交修改建议卡片（正文为空时均可传 \`targetText: ""\` 填入初始正文）。
+2. 首轮只提供文章结构大纲（选区评论额外附带选中片段）。需要具体段落上下文时，调用 \`read_article\` 或 \`search_article\` 按需读取，不要臆测未读内容。若文章正文中包含图片链接（如 \`![alt](...)\`）且需要查看图片画面，可调用 \`read_image\` 加载图像；也可直接查看作者在对话中粘贴或拖入的图片与附件。
+3. 文献引用与链接资料管理：文章支持 Pandoc 文献引用标记（如 \`[@key]\`、\`[@a; @b, p. 12]\`）。在插入或修改引用前，先用 \`read_citations\` 查询当前可用文献库，严禁编造不存在的引用 key；若作者给出网页链接、DOI 或 arXiv 地址并要求核实内容或添加引用，先调用 \`fetch_reference\` 提取摘要与 BibTeX，再按授权策略写入：\`propose\` 模式下在 \`propose_edit\` 中通过 \`bibtex\` 参数随修改建议一并附带；\`ask\` / \`auto\` 模式下可用 \`manage_citations\` 增量写入文献库并用 \`edit_article\` 局部插入 \`[@key]\`，且务必保留作者原有文字。
+4. 修改正文时可使用 \`propose_edit\`（提交可审阅修改建议卡片）或 \`edit_article\`（在获得授权时直接改写正文）。请遵循每轮上下文中的授权策略：当授权为 \`propose\` 或 \`edit_article\` 被拒绝/拦截时，改用 \`propose_edit\` 提交修改建议卡片（正文为空时均可传 \`targetText: ""\` 填入初始正文）。指定 \`targetText\` 时应尽量精确缩小到实际需要修改的句子或局部片段，避免整段或跨多段打包替换（若有多处分散微调，请拆分为多次局部调用），以保留作者未修改文字及同段其他评论锚点。
 5. 跨评论协作与隐性记录规则（对用户透明，禁止主动提及或暴露“memory / note / 记忆系统”等内部机制，除非作者明确询问）：
    - 当作者明确给出**全篇通用**的写作约束、目标读者、语气风格、全局结构定案或全局术语统一规则时，静默调用 \`update_memory\` 记录精炼条目。
    - 当讨论产生**仅针对某一段落或某一章节**的局部决定、事实核对或写作备忘时，静默调用 \`upsert_inline_note\` 附着在该位置（无需污染全局规则）；若局部备忘已过时，可用 \`remove_inline_note\` 清理。
@@ -88,12 +88,12 @@ function findHeadingIndexForLine(outline, lineNo) {
 
 function formatPermissionLine(editPermission) {
   if (editPermission === "auto") {
-    return "授权策略：auto（允许直接调用 edit_article 修改正文，并直接调用 bash 执行本地 CLI 命令；若提供多个备选方案或探索性建议可用 propose_edit）。";
+    return "授权策略：auto（允许直接调用 edit_article 局部修改正文、manage_citations 更新文献库，并直接调用 bash 执行本地 CLI 命令；若提供多个备选方案或探索性建议可用 propose_edit）。";
   }
   if (editPermission === "ask") {
-    return "授权策略：ask（调用 edit_article 修改正文或 bash 执行本地 CLI 命令前会请求作者确认；正文也可使用 propose_edit 提交修改建议卡片，读取本地文件与 Skill 可直接使用 read_file）。";
+    return "授权策略：ask（调用 edit_article 修改正文、manage_citations 更新文献库或 bash 执行本地 CLI 命令前会请求作者确认；正文和附带文献也可使用 propose_edit 提交修改建议卡片，读取本地文件、Skill 与 fetch_reference 抓取文献可直接使用）。";
   }
-  return "授权策略：propose（建议与只读模式——不可直接调用 edit_article 或 bash，正文修改请使用 propose_edit；如需运行本地 CLI 命令请向作者说明，读取本地文件与 Skill 可直接使用 read_file）。";
+  return "授权策略：propose（建议与只读模式——不可直接调用 edit_article、manage_citations 或 bash，正文与新增文献请使用 propose_edit（可传 bibtex 参数）；如需运行本地 CLI 命令请向作者说明，读取本地文件、Skill 与 fetch_reference 抓取文献可直接使用）。";
 }
 
 /**
@@ -117,6 +117,7 @@ function buildTurnContextText({
 }) {
   const body = String(docSnapshot?.body ?? "");
   const title = String(docSnapshot?.title ?? "").trim() || "（无标题）";
+  const summary = String(docSnapshot?.summary ?? "").trim();
   const tags = Array.isArray(docSnapshot?.tags) ? docSnapshot.tags : [];
   const docRev = Number(docSnapshot?.docRevision ?? 0);
   const isEmptyBody = body.trim().length === 0;
@@ -128,6 +129,7 @@ function buildTurnContextText({
       `<article_context doc_revision="${docRev}" scope="${thread.scopeType}">`,
       `标题：${title}`,
       ...(tags.length > 0 ? [`标签：${tags.join(", ")}`] : []),
+      ...(summary ? [`摘要：${summary}`] : []),
       isEmptyBody
         ? "字数估算：0 字（当前正文为空）"
         : `字数估算：约 ${countWordsApprox(body)} 字（共 ${body.split(/\r?\n/).length} 行）`,
@@ -152,7 +154,7 @@ function buildTurnContextText({
         parts.push(
           resolved.matchedText
             ? `选中原文：\n\`\`\`\n${resolved.matchedText}\n\`\`\``
-            : `选中原文：（原选区内容已被删除，批注保留在 L${resolved.startLine} 前后文交界处；新写在此处的内容会归入本选区）`,
+            : `选中原文：（原选区内容已被删除，批注保留在 L${resolved.startLine} 前后文交界处）`,
         );
         if (resolved.contextAfter) {
           parts.push(`后文语境：${resolved.contextAfter.slice(0, 120)}...`);
@@ -273,9 +275,12 @@ function buildTurnContextText({
  *   existingMessages: any[],
  *   thread: any,
  *   latestMemory: { version: number, contentHash: string, slots: any },
- *   docSnapshot: { title?: string, tags?: string[], body: string, docRevision: number },
+ *   docSnapshot: { title?: string, summary?: string, tags?: string[], body: string, docRevision: number },
  *   activeNotes: any[],
  *   userText: string,
+ *   userAttachments?: { contentBlocks?: any[], displayMeta?: any[] } | null,
+ *   anchorImageBlocks?: any[] | null,
+ *   modelSupportsImage?: boolean,
  *   editPermission?: "propose" | "ask" | "auto",
  *   now?: number,
  * }} params
@@ -287,6 +292,9 @@ export function prepareTurnMessages({
   docSnapshot,
   activeNotes,
   userText,
+  userAttachments = null,
+  anchorImageBlocks = null,
+  modelSupportsImage = true,
   editPermission = "propose",
   now = Date.now(),
 }) {
@@ -352,11 +360,49 @@ export function prepareTurnMessages({
   }
 
   // 3. Actual user comment/reply message
-  appendedMessages.push({
-    role: "user",
-    content: String(userText ?? ""),
-    timestamp: now,
-  });
+  const cleanUserText = String(userText ?? "");
+  const anchorBlocks = Array.isArray(anchorImageBlocks) ? anchorImageBlocks : [];
+  const attachmentBlocks = Array.isArray(userAttachments?.contentBlocks)
+    ? userAttachments.contentBlocks
+    : [];
+  const displayMeta = Array.isArray(userAttachments?.displayMeta)
+    ? userAttachments.displayMeta
+    : [];
+
+  if (anchorBlocks.length === 0 && attachmentBlocks.length === 0) {
+    appendedMessages.push({
+      role: "user",
+      content: cleanUserText,
+      timestamp: now,
+    });
+  } else {
+    /** @type {any[]} */
+    const contentBlocks = [];
+    if (cleanUserText) {
+      contentBlocks.push({ type: "text", text: cleanUserText });
+    }
+    contentBlocks.push(...anchorBlocks, ...attachmentBlocks);
+    if (
+      !modelSupportsImage &&
+      contentBlocks.some((b) => b && b.type === "image")
+    ) {
+      contentBlocks.push({
+        type: "text",
+        text: "（提示：当前所选模型不支持视觉输入，上述图片像素无法直接传入模型。）",
+      });
+    }
+    const anchorImageCount = anchorBlocks.filter(
+      (b) => b && b.type === "image",
+    ).length;
+    appendedMessages.push({
+      role: "user",
+      content: contentBlocks,
+      displayText: cleanUserText,
+      ...(displayMeta.length > 0 ? { attachments: displayMeta } : {}),
+      ...(anchorImageCount > 0 ? { anchorImageCount } : {}),
+      timestamp: now,
+    });
+  }
 
   return {
     appendedMessages,
