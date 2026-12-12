@@ -43,22 +43,73 @@ export function decodePostId(value: string): string | null {
   return decoded.toString(16).padStart(24, "0");
 }
 
-export function postTitleSlug(title: string): string {
-  const slug = title
+export interface PostUrlTarget {
+  id?: string;
+  slug?: string;
+  title?: string | null;
+  publicSlug?: string | null;
+  translations?: Partial<
+    Record<string, { title?: string | null; status?: string | null } | null>
+  > | null;
+}
+
+function rawTitleSlug(title: string): string {
+  return title
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
-  return slug || "post";
+    .slice(0, 60)
+    .replace(/-+$/, "");
 }
 
-export function publicPostPath(post: {
-  id?: string;
-  slug: string;
-  title: string;
-}): string {
-  if (!post.id) return `/blog/${post.slug}`;
-  return `/blog/${encodePostId(post.id)}-${postTitleSlug(post.title)}`;
+function readyEnglishTitleSlug(
+  translations?: PostUrlTarget["translations"],
+): string {
+  const en = translations?.en;
+  if (!en || en.status !== "ready" || typeof en.title !== "string") {
+    return "";
+  }
+  const title = en.title.trim();
+  return title ? rawTitleSlug(title) : "";
+}
+
+export function postTitleSlug(title: string): string {
+  return rawTitleSlug(title) || "post";
+}
+
+export function resolvePostTitleSlug(post: PostUrlTarget): string {
+  return (
+    readyEnglishTitleSlug(post.translations) ||
+    postTitleSlug(post.title ?? "")
+  );
+}
+
+export function publicPostSlug(post: PostUrlTarget): string {
+  const id = typeof post.id === "string" ? post.id.trim() : "";
+  if (!id) {
+    const slug = typeof post.slug === "string" ? post.slug.trim() : "";
+    return slug || resolvePostTitleSlug(post);
+  }
+  const encodedId = encodePostId(id);
+  const enSlug = readyEnglishTitleSlug(post.translations);
+  if (enSlug) {
+    return `${encodedId}-${enSlug}`;
+  }
+  const existingPublicSlug =
+    typeof post.publicSlug === "string" ? post.publicSlug.trim() : "";
+  if (
+    existingPublicSlug &&
+    existingPublicSlug.startsWith(`${encodedId}-`) &&
+    existingPublicSlug.length > encodedId.length + 1 &&
+    existingPublicSlug !== `${encodedId}-post`
+  ) {
+    return existingPublicSlug;
+  }
+  return `${encodedId}-${postTitleSlug(post.title ?? "")}`;
+}
+
+export function publicPostPath(post: PostUrlTarget): string {
+  return `/blog/${publicPostSlug(post)}`;
 }

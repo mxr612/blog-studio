@@ -7,7 +7,8 @@ import {
   normalizeBodyForCompare,
   parseDateTime,
   POST_STATUSES,
-  postTitleSlug,
+  publicPostSlug,
+  resolvePostTitleSlug,
   stripCitationFrontmatter,
   type BlogPost,
   type CitationStyle,
@@ -43,6 +44,7 @@ export function isLivePostStatus(status: PostStatus | string): boolean {
 }
 
 export function toPublicPost(post: BlogPost): PublicBlogPost {
+  const publicSlug = publicPostSlug(post);
   const {
     translations: _t,
     draft: _d,
@@ -51,7 +53,10 @@ export function toPublicPost(post: BlogPost): PublicBlogPost {
     typechoType: _tt,
     ...rest
   } = post;
-  return rest;
+  return {
+    ...rest,
+    ...(publicSlug ? { publicSlug } : {}),
+  };
 }
 
 export function localizePost(post: BlogPost, locale?: string): BlogPost {
@@ -349,8 +354,9 @@ export function createDraftSlug(uuid: string = randomUUID()): string {
 export function createPublishedSlug(
   title: string,
   uuid: string = randomUUID(),
+  translations?: TranslationMap | null,
 ): string {
-  return `${postTitleSlug(title)}-${uuid.slice(0, 8)}`;
+  return `${resolvePostTitleSlug({ title, translations })}-${uuid.slice(0, 8)}`;
 }
 
 export function resolvePostSlug(input: {
@@ -359,23 +365,24 @@ export function resolvePostSlug(input: {
   status: PostStatus | string;
   title: string;
   uuid?: string;
+  translations?: TranslationMap | null;
 }): string {
   const current = input.currentSlug?.trim() || "";
   const requested = input.requestedSlug?.trim().toLowerCase() || "";
   const live = isLivePostStatus(input.status);
   if (requested) {
     if (live && isDraftSlug(requested)) {
-      return createPublishedSlug(input.title, input.uuid);
+      return createPublishedSlug(input.title, input.uuid, input.translations);
     }
     return requested;
   }
   if (!current) {
     return live
-      ? createPublishedSlug(input.title, input.uuid)
+      ? createPublishedSlug(input.title, input.uuid, input.translations)
       : createDraftSlug(input.uuid);
   }
   if (live && isDraftSlug(current)) {
-    return createPublishedSlug(input.title, input.uuid);
+    return createPublishedSlug(input.title, input.uuid, input.translations);
   }
   return current;
 }

@@ -3,6 +3,8 @@ import {
   embedCitationFrontmatter,
   encodePostId,
   extractCitationFrontmatter,
+  publicPostPath,
+  type PublicBlogPost,
 } from "../src/protocol/index.js";
 import {
   ApiHttpError,
@@ -313,6 +315,8 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     expect(pageJson.items[0].translations).toBeUndefined();
 
     const base58Slug = `${encodePostId(published.id)}-agentic-blogs`;
+    expect(pageJson.items[0].publicSlug).toBe(base58Slug);
+    expect(publicPostPath(pageJson.items[0])).toBe(`/blog/${base58Slug}`);
     const publicGet = await req("GET", `/api/posts/${base58Slug}?locale=en`);
     expect(publicGet.status).toBe(200);
     const publicPost = await readJson(publicGet);
@@ -495,6 +499,25 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
       uuid: "12345678-1234-4234-8234-123456789abc",
     });
     expect(upgraded).toBe("upgraded-title-12345678");
+    expect(
+      resolvePostSlug({
+        currentSlug: "draft-12345678-1234-4234-8234-123456789abc",
+        status: "published",
+        title: "纯中文标题",
+        uuid: "12345678-1234-4234-8234-123456789abc",
+        translations: {
+          en: {
+            title: "English Title From Translation",
+            summary: "",
+            body: "Body",
+            source: "ai",
+            status: "ready",
+            contentHash: "h",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+      }),
+    ).toBe("english-title-from-translation-12345678");
 
     const storeA = new MemoryBlogStore();
     const storeB = new MemoryBlogStore();
@@ -632,5 +655,99 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
       }),
     );
     expect(dupUpdateRes.status).toBe(409);
+  });
+
+  it("emits English-translation-first publicSlug across localized public endpoints", async () => {
+    const store = new MemoryBlogStore();
+    const server = createBlogServer({
+      store,
+      auth: { apiToken: "tok-en-slug" },
+      ai: {
+        apiKey: "sk-test",
+        baseUrl: "https://ai.example.test/v1",
+        model: "test-model",
+        fetch: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      title: "English Semantic Title",
+                      summary: "English summary",
+                      body: "Translated English body content.",
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+      },
+    });
+
+    const headers = {
+      authorization: "Bearer tok-en-slug",
+      "content-type": "application/json",
+    };
+
+    const createRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          status: "published",
+          title: "中文文章标题",
+          summary: "中文摘要",
+          body: "这是一段足够长的中文正文，用来让语言检测准确识别为中文内容。",
+          publishedAt: "2026-12-01T10:00:00.000Z",
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { id: string; slug: string };
+
+    const transRes = await server.handle(
+      new Request(
+        `https://example.com/api/admin/posts/${created.id}/translate`,
+        {
+          method: "POST",
+          headers: { authorization: "Bearer tok-en-slug" },
+        },
+      ),
+    );
+    expect(transRes.status).toBe(200);
+
+    const expectedPublicSlug = `${encodePostId(created.id)}-english-semantic-title`;
+
+    const listZhRes = await server.handle(
+      new Request("https://example.com/api/posts?page=1&locale=zh"),
+    );
+    expect(listZhRes.status).toBe(200);
+    const listZh = (await listZhRes.json()) as {
+      items: PublicBlogPost[];
+    };
+    expect(listZh.items).toHaveLength(1);
+    const zhItem = listZh.items[0]!;
+    expect(zhItem.title).toBe("中文文章标题");
+    expect(
+      (zhItem as unknown as Record<string, unknown>).translations,
+    ).toBeUndefined();
+    expect(zhItem.publicSlug).toBe(expectedPublicSlug);
+    expect(publicPostPath(zhItem)).toBe(`/blog/${expectedPublicSlug}`);
+
+    const getZhRes = await server.handle(
+      new Request(
+        `https://example.com/api/posts/${expectedPublicSlug}?locale=zh`,
+      ),
+    );
+    expect(getZhRes.status).toBe(200);
+    const getZh = (await getZhRes.json()) as PublicBlogPost;
+    expect(getZh.title).toBe("中文文章标题");
+    expect(
+      (getZh as unknown as Record<string, unknown>).translations,
+    ).toBeUndefined();
+    expect(getZh.publicSlug).toBe(expectedPublicSlug);
+    expect(publicPostPath(getZh)).toBe(`/blog/${expectedPublicSlug}`);
   });
 });

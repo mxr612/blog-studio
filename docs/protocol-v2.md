@@ -45,7 +45,7 @@ Clients check both prefixes using `readProtocolHeader`.
 
 - **Statuses**: `draft`, `published`, `hidden` (direct-link only, excluded from public listings & RSS), `archived`.
 - **Deferred Slugs**: `draft` posts start with `draft-<uuid>`. On first transition to a live status (`published` or `hidden`), the slug resolves to `<title-slug>-<8hex>`.
-- **Canonical Public IDs**: 24-hex ObjectIds encode deterministically into 17-character Base58 prefixes via `/api/posts/<base58>-<title-slug>` (or `/api/posts/<slug>` fallback).
+- **Canonical Public IDs**: 24-hex ObjectIds encode deterministically into 17-character Base58 prefixes via `/api/posts/<base58>-<title-slug>` (or `/api/posts/<slug>` fallback). `<title-slug>` prefers a ready English translation title (`translations.en.title`) before falling back to `title` and `"post"`, and public post responses include `publicSlug` (`<base58>-<title-slug>`) for consistent cross-locale URLs.
 - **Admin Endpoints** (`posts` feature):
   - `GET /api/admin/posts`, `POST /api/admin/posts`
   - `GET /api/admin/posts/:id`, `PUT /api/admin/posts/:id`, `DELETE /api/admin/posts/:id` (archives)

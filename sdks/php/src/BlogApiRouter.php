@@ -554,7 +554,14 @@ final class BlogApiRouter
             $nowIso
         );
 
-        $nextSlug = PostUrl::resolvePostSlug((string) $current['slug'], $input['status'], $input['title'], null, $input['slug']);
+        $nextSlug = PostUrl::resolvePostSlug(
+            (string) $current['slug'],
+            $input['status'],
+            $input['title'],
+            null,
+            $input['slug'],
+            $author['translations']
+        );
         if ($nextSlug !== (string) $current['slug']) {
             foreach ($this->store->listAdminPosts() as $existing) {
                 if (($existing['id'] ?? '') !== $id && ($existing['slug'] ?? '') === $nextSlug) {

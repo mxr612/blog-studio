@@ -15,7 +15,9 @@ import {
   postTitleSlug,
   PublicBlogError,
   publicPostPath,
+  publicPostSlug,
   readProtocolHeaders,
+  resolvePostTitleSlug,
   stripCitationFrontmatter,
   translationLabel,
   translationOutOfDate,
@@ -36,9 +38,90 @@ describe("@mxr612/blog-sdk/protocol", () => {
     expect(decodePostId(encodePostId(generated))).toBe(generated);
 
     expect(postTitleSlug("Hello, Café & World!")).toBe("hello-cafe-world");
+    expect(postTitleSlug("纯中文标题")).toBe("post");
+    expect(postTitleSlug(`${"a".repeat(59)}-word`)).toBe("a".repeat(59));
     expect(
       publicPostPath({ id, slug: "legacy", title: "Hello World" }),
     ).toBe(`/blog/${encoded}-hello-world`);
+
+    expect(
+      resolvePostTitleSlug({
+        title: "纯中文标题",
+        translations: {
+          en: { title: "Pure Chinese Title", status: "ready" },
+        },
+      }),
+    ).toBe("pure-chinese-title");
+    expect(
+      resolvePostTitleSlug({
+        title: "2026年聊聊 AI 写作",
+        translations: {
+          en: { title: "Talking About AI Writing in 2026", status: "ready" },
+        },
+      }),
+    ).toBe("talking-about-ai-writing-in-2026");
+    expect(
+      resolvePostTitleSlug({
+        title: "纯中文标题",
+        translations: {
+          en: { title: "Failed Translation", status: "failed" },
+        },
+      }),
+    ).toBe("post");
+    expect(
+      resolvePostTitleSlug({
+        title: "2026年聊聊 AI 写作",
+        translations: {
+          en: { title: "Missing Translation", status: "missing" },
+        },
+      }),
+    ).toBe("2026-ai");
+    expect(
+      resolvePostTitleSlug({
+        title: "2026年聊聊 AI 写作",
+        translations: {
+          en: { title: "还是纯中文", status: "ready" },
+        },
+      }),
+    ).toBe("2026-ai");
+
+    expect(
+      publicPostSlug({
+        id,
+        slug: "post-12345678",
+        title: "纯中文标题",
+        translations: {
+          en: { title: "English Semantic Slug", status: "ready" },
+        },
+      }),
+    ).toBe(`${encoded}-english-semantic-slug`);
+    expect(
+      publicPostPath({
+        id,
+        slug: "post-12345678",
+        title: "纯中文标题",
+        publicSlug: `${encoded}-english-semantic-slug`,
+      }),
+    ).toBe(`/blog/${encoded}-english-semantic-slug`);
+    expect(
+      publicPostPath({
+        id,
+        slug: "post-12345678",
+        title: "Hello ASCII Fallback",
+        publicSlug: `${encodePostId("000000000000000000000001")}-wrong-id`,
+      }),
+    ).toBe(`/blog/${encoded}-hello-ascii-fallback`);
+    expect(
+      publicPostPath({
+        id,
+        slug: "post-12345678",
+        title: "Hello ASCII Fallback",
+        publicSlug: `${encoded}-post`,
+      }),
+    ).toBe(`/blog/${encoded}-hello-ascii-fallback`);
+    expect(publicPostPath({ slug: "fallback", title: "纯中文" })).toBe(
+      "/blog/fallback",
+    );
   });
 
   it("paginates posts and computes YY/MM labels in UTC", () => {

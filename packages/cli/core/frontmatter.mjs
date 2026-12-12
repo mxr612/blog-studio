@@ -86,6 +86,7 @@ const NAIVE_DATE_TIME_RE =
  * @typedef {Object} PostRecord
  * @property {string} [id]
  * @property {string} [slug]
+ * @property {string} [publicSlug]
  * @property {string} title
  * @property {string} [summary]
  * @property {string} body
@@ -155,27 +156,95 @@ export function decodePostId(value) {
 }
 
 /**
+ * @typedef {Object} PostUrlTarget
+ * @property {string} [id]
+ * @property {string} [slug]
+ * @property {string | null} [title]
+ * @property {string | null} [publicSlug]
+ * @property {Partial<Record<string, { title?: string | null, status?: string | null } | null>> | null} [translations]
+ */
+
+/**
  * @param {string} title
  * @returns {string}
  */
-export function postTitleSlug(title) {
-  const slug = title
+function rawTitleSlug(title) {
+  return title
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
-  return slug || "post";
+    .slice(0, 60)
+    .replace(/-+$/, "");
 }
 
 /**
- * @param {{ id?: string, slug?: string, title: string }} post
+ * @param {PostUrlTarget["translations"]} translations
+ * @returns {string}
+ */
+function readyEnglishTitleSlug(translations) {
+  const en = translations?.en;
+  if (!en || en.status !== "ready" || typeof en.title !== "string") {
+    return "";
+  }
+  const title = en.title.trim();
+  return title ? rawTitleSlug(title) : "";
+}
+
+/**
+ * @param {string} title
+ * @returns {string}
+ */
+export function postTitleSlug(title) {
+  return rawTitleSlug(title) || "post";
+}
+
+/**
+ * @param {PostUrlTarget} post
+ * @returns {string}
+ */
+export function resolvePostTitleSlug(post) {
+  return (
+    readyEnglishTitleSlug(post.translations) ||
+    postTitleSlug(post.title ?? "")
+  );
+}
+
+/**
+ * @param {PostUrlTarget} post
+ * @returns {string}
+ */
+export function publicPostSlug(post) {
+  const id = typeof post.id === "string" ? post.id.trim() : "";
+  if (!id) {
+    const slug = typeof post.slug === "string" ? post.slug.trim() : "";
+    return slug || resolvePostTitleSlug(post);
+  }
+  const encodedId = encodePostId(id);
+  const enSlug = readyEnglishTitleSlug(post.translations);
+  if (enSlug) {
+    return `${encodedId}-${enSlug}`;
+  }
+  const existingPublicSlug =
+    typeof post.publicSlug === "string" ? post.publicSlug.trim() : "";
+  if (
+    existingPublicSlug &&
+    existingPublicSlug.startsWith(`${encodedId}-`) &&
+    existingPublicSlug.length > encodedId.length + 1 &&
+    existingPublicSlug !== `${encodedId}-post`
+  ) {
+    return existingPublicSlug;
+  }
+  return `${encodedId}-${postTitleSlug(post.title ?? "")}`;
+}
+
+/**
+ * @param {PostUrlTarget} post
  * @returns {string}
  */
 export function publicPostPath(post) {
-  if (!post.id) return `/blog/${post.slug ?? postTitleSlug(post.title)}`;
-  return `/blog/${encodePostId(post.id)}-${postTitleSlug(post.title)}`;
+  return `/blog/${publicPostSlug(post)}`;
 }
 
 /**

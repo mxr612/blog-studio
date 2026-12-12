@@ -699,6 +699,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           requestedSlug: input.slug,
           status: input.status,
           title: input.title,
+          translations,
         });
         if (nextSlug !== current.slug) {
           const existing = await store.listAdminPosts();
