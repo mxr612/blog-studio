@@ -6,8 +6,10 @@ import {
   extractCitedKeysFromMarkdown,
   mergeBibtexPools,
   pruneBibtexForMarkdown,
+  removeBibtexEntries,
   sidecarBibPathForMarkdown,
   stripBibtexFields,
+  upsertBibtexEntries,
 } from "@mxr612/blog-cli/bibtex";
 import {
   clearPostBibPool,
@@ -207,5 +209,55 @@ describe("local bib-cache pool store", () => {
     expect(
       await readPostBibPool({ cacheDir, accountKey, postId: "post-123" }),
     ).toBe("");
+  });
+});
+
+describe("upsertBibtexEntries and removeBibtexEntries", () => {
+  it("upserts new entries, replaces colliding keys in place, deduplicates incoming entries, and preserves declarations", () => {
+    const existing = [
+      "@string{icml = {ICML}}",
+      "@article{first2020,\n  title = {First Paper},\n  year = {2020}\n}",
+      "@article{second2021,\n  title = {Second Paper Old},\n  year = {2021}\n}",
+    ].join("\n\n");
+
+    const incoming = [
+      "@string{icml = {ICML}}",
+      "@string{neurips = {NeurIPS}}",
+      "@article{second2021,\n  title = {Second Paper Draft},\n  year = {2021}\n}",
+      "@article{second2021,\n  title = {Second Paper Final},\n  year = {2022}\n}",
+      "@inproceedings{third2024,\n  title = {Third Paper},\n  booktitle = neurips,\n  year = {2024}\n}",
+    ].join("\n\n");
+
+    const res = upsertBibtexEntries(existing, incoming);
+    expect(res.addedKeys).toEqual(["third2024"]);
+    expect(res.updatedKeys).toEqual(["second2021"]);
+    expect(res.declarationsAdded).toBe(1);
+
+    expect(res.bibtex).toContain("@string{icml = {ICML}}");
+    expect(res.bibtex).toContain("@string{neurips = {NeurIPS}}");
+    expect(res.bibtex).toContain("Second Paper Final");
+    expect(res.bibtex).not.toContain("Second Paper Old");
+    expect(res.bibtex).not.toContain("Second Paper Draft");
+
+    const idxFirst = res.bibtex.indexOf("first2020");
+    const idxSecond = res.bibtex.indexOf("second2021");
+    const idxThird = res.bibtex.indexOf("third2024");
+    expect(idxFirst).toBeLessThan(idxSecond);
+    expect(idxSecond).toBeLessThan(idxThird);
+  });
+
+  it("removes entries by key (supporting optional leading @) while preserving declarations and remaining entries", () => {
+    const existing = [
+      "@string{nat = {Nature}}",
+      "@article{keep2020,\n  title = {Keep},\n  journal = nat\n}",
+      "@article{drop2021,\n  title = {Drop},\n  year = {2021}\n}",
+    ].join("\n\n");
+
+    const res = removeBibtexEntries(existing, ["@drop2021", "missing2025"]);
+    expect(res.removedKeys).toEqual(["drop2021"]);
+    expect(res.notFoundKeys).toEqual(["missing2025"]);
+    expect(res.bibtex).toContain("@string{nat = {Nature}}");
+    expect(res.bibtex).toContain("keep2020");
+    expect(res.bibtex).not.toContain("drop2021");
   });
 });

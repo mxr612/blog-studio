@@ -13,6 +13,29 @@ export function mergeBibtexPools(
   ...chunks: Array<string | null | undefined>
 ): string;
 
+export interface UpsertBibtexResult {
+  bibtex: string;
+  addedKeys: string[];
+  updatedKeys: string[];
+  declarationsAdded: number;
+}
+
+export function upsertBibtexEntries(
+  existingBibtex: string | null | undefined,
+  incomingBibtex: string | null | undefined,
+): UpsertBibtexResult;
+
+export interface RemoveBibtexResult {
+  bibtex: string;
+  removedKeys: string[];
+  notFoundKeys: string[];
+}
+
+export function removeBibtexEntries(
+  existingBibtex: string | null | undefined,
+  keysToRemove: Iterable<string>,
+): RemoveBibtexResult;
+
 export function extractCitedKeysFromMarkdown(markdown: string): string[];
 
 export function stripBibtexFields(
