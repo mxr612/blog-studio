@@ -3369,6 +3369,7 @@ function registerIpcHandlers() {
           if (
             cachedBinding.status !== bindingObj.status ||
             cachedBinding.slug !== bindingObj.slug ||
+            cachedBinding.publicPath !== bindingObj.publicPath ||
             cachedBinding.updatedAt !== effectiveUpdatedAtBinding ||
             cachedBinding.publishedAt !== bindingObj.publishedAt
           ) {
