@@ -152,9 +152,38 @@
               </button>
             </div>
 
-            <div v-if="msg.role === 'user'" class="agent-msg-body">
-              {{ msg.text }}
-            </div>
+            <template v-if="msg.role === 'user'">
+              <div v-if="msg.text" class="agent-msg-body">
+                {{ msg.text }}
+              </div>
+              <div
+                v-if="msg.attachments && msg.attachments.length > 0"
+                class="agent-msg-attachments"
+              >
+                <template v-for="att in msg.attachments" :key="att.id">
+                  <img
+                    v-if="att.kind === 'image' && att.previewUrl"
+                    :src="att.previewUrl"
+                    :alt="att.name"
+                    :title="att.name"
+                    class="agent-msg-attachment-img"
+                  />
+                  <span
+                    v-else
+                    class="agent-msg-attachment-file"
+                    :title="att.localPath || att.name"
+                  >
+                    <span class="agent-attachment-ext">{{
+                      att.kind === "image" ? "IMG" : fileExtLabel(att.name)
+                    }}</span>
+                    <span class="truncate">{{ att.name }}</span>
+                    <span class="agent-attachment-size">{{
+                      formatAttachmentSize(att.size)
+                    }}</span>
+                  </span>
+                </template>
+              </div>
+            </template>
 
             <template v-else-if="msg.blocks && msg.blocks.length > 0">
               <template
@@ -411,6 +440,7 @@ import type {
   AgentEditProposal,
   AgentTurnBlock,
 } from "../types/studio";
+import { formatAttachmentSize } from "../utils/agent-attachments";
 import { renderAgentMarkdown } from "../utils/agent-markdown";
 
 const props = defineProps<{
@@ -456,6 +486,11 @@ const proposalById = computed(() => {
 type ProcessBlock = Extract<AgentTurnBlock, { type: "thinking" | "tool" }>;
 type TextBlock = Extract<AgentTurnBlock, { type: "text" }>;
 type ProposalBlock = Extract<AgentTurnBlock, { type: "proposal" }>;
+
+function fileExtLabel(name: string): string {
+  const m = /\.([a-z0-9]+)$/i.exec(String(name ?? "").trim());
+  return (m?.[1]?.toUpperCase() ?? "FILE").slice(0, 5);
+}
 
 function partitionTurnBlocks(blocks: AgentTurnBlock[]) {
   const processBlocks: ProcessBlock[] = [];

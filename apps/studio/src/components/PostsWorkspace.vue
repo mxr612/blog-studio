@@ -607,6 +607,7 @@
             ref="agentPanelRef"
             :doc-key="agentDocKey"
             :doc-title="draft.title"
+            :doc-summary="draft.summary"
             :doc-tags="draft.tags"
             :doc-body="draft.body"
             :doc-revision="agentDocRevision"
@@ -1005,6 +1006,7 @@ import {
 } from "vue";
 import { siteDisplayName } from "@mxr612/blog-cli/site-utils";
 import type {
+  ActiveDraftMirror,
   AgentCommentThreadSummary,
   AgentEditPermission,
   AgentEditProposal,
@@ -1033,7 +1035,10 @@ import CrepeEditor, {
 import PublishModal from "./PublishModal.vue";
 import ReferencesPanel from "./ReferencesPanel.vue";
 import WorkspaceShell from "./WorkspaceShell.vue";
-import { applyMarkdownEditProposal } from "../utils/edit-proposal";
+import {
+  applyBridgeBodyPatch,
+  applyMarkdownEditProposal,
+} from "../utils/edit-proposal";
 import type { CommentAnchorUpdate } from "../editor/comment-anchor-feature";
 import {
   isBlankDraft,
@@ -1042,6 +1047,8 @@ import {
 import {
   mergeBibtexPools,
   pruneBibtexForMarkdown,
+  removeBibtexEntries,
+  upsertBibtexEntries,
 } from "@mxr612/blog-cli/bibtex";
 import {
   normalizeCitationStyle,
@@ -1884,9 +1891,9 @@ function syncCitedBibliography(bodyText = draft.body): boolean {
   return true;
 }
 
-function persistBibPool(bibtex: string) {
+async function persistBibPoolAsync(bibtex: string) {
   if (!draft.id && !draft.localFilePath) return;
-  void window.studio
+  await window.studio
     .setBibPool({
       postId: draft.id || null,
       localFilePath: draft.localFilePath,
@@ -1894,6 +1901,74 @@ function persistBibPool(bibtex: string) {
       bibtex,
     })
     .catch(() => {});
+}
+
+function persistBibPool(bibtex: string) {
+  void persistBibPoolAsync(bibtex);
+}
+
+function applyBodyPatchInPlace(nextBody: string): string {
+  const inPlace = crepeRef.value?.patchMarkdownInPlace(nextBody);
+  if (inPlace?.ok) {
+    draft.body = inPlace.markdown;
+    return inPlace.markdown;
+  }
+  draft.body = nextBody;
+  docVersion.value += 1;
+  return nextBody;
+}
+
+async function applyIncrementalBibMutation(mutation: {
+  action: "upsert" | "remove";
+  bibtex?: string;
+  keys?: string[];
+}) {
+  const basePool = mergeBibtexPools(candidateBib.value, draft.bibliography);
+  const prevCitedBib = draft.bibliography;
+  if (mutation.action === "upsert") {
+    const res = upsertBibtexEntries(basePool, mutation.bibtex ?? "");
+    candidateBib.value = res.bibtex;
+    await persistBibPoolAsync(res.bibtex);
+    const citedChanged = syncCitedBibliography(draft.body);
+    if (
+      citedChanged ||
+      normalizeBodyForCompare(draft.bibliography) !==
+        normalizeBodyForCompare(prevCitedBib)
+    ) {
+      markDirty();
+    }
+    return {
+      ok: true,
+      addedKeys: res.addedKeys,
+      updatedKeys: res.updatedKeys,
+      removedKeys: [] as string[],
+      notFoundKeys: [] as string[],
+      nextPool: res.bibtex,
+    };
+  }
+
+  const res = removeBibtexEntries(basePool, mutation.keys ?? []);
+  candidateBib.value = res.bibtex;
+  await persistBibPoolAsync(res.bibtex);
+  draft.bibliography = removeBibtexEntries(
+    draft.bibliography,
+    mutation.keys ?? [],
+  ).bibtex;
+  syncCitedBibliography(draft.body);
+  if (
+    normalizeBodyForCompare(draft.bibliography) !==
+    normalizeBodyForCompare(prevCitedBib)
+  ) {
+    markDirty();
+  }
+  return {
+    ok: true,
+    addedKeys: [] as string[],
+    updatedKeys: [] as string[],
+    removedKeys: res.removedKeys,
+    notFoundKeys: res.notFoundKeys,
+    nextPool: res.bibtex,
+  };
 }
 
 async function loadBibPoolForActiveDoc() {
@@ -2640,6 +2715,7 @@ async function onReopenAgentComment(commentId: string) {
       resolved: false,
       document: {
         title: draft.title,
+        summary: draft.summary,
         tags: [...draft.tags],
         body: draft.body,
         docRevision: agentDocRevision.value,
@@ -2757,6 +2833,15 @@ function clonePlainAnchor(anchor: SelectionAnchor): SelectionAnchor {
     suffix: String(anchor.suffix ?? ""),
     headingPath: [...(anchor.headingPath ?? [])],
     approxCharOffset: Number(anchor.approxCharOffset ?? 0),
+    ...(typeof anchor.blockBefore === "string"
+      ? { blockBefore: anchor.blockBefore }
+      : {}),
+    ...(typeof anchor.blockAfter === "string"
+      ? { blockAfter: anchor.blockAfter }
+      : {}),
+    ...(typeof anchor.docRatio === "number" && Number.isFinite(anchor.docRatio)
+      ? { docRatio: anchor.docRatio }
+      : {}),
   };
 }
 
@@ -2840,6 +2925,10 @@ function onEditorCommentAnchorsChanged(updates: CommentAnchorUpdate[]) {
       : t;
   });
 
+  if (byId.size > 0) {
+    void nextTick().then(scheduleMeasureCommentAnchors);
+  }
+
   if (anchorSyncTimer) clearTimeout(anchorSyncTimer);
   anchorSyncTimer = setTimeout(() => {
     flushPendingAgentAnchors();
@@ -2874,9 +2963,15 @@ async function onApplyAgentProposal(payload: {
 
   cancelPendingAgentAnchors();
   recordHistory(activeHistoryKey, "before-agent", currentContent());
-  draft.body = res.nextBody;
-  syncCitedBibliography(res.nextBody);
-  docVersion.value += 1;
+  if (payload.proposal.bibtex && payload.proposal.bibtex.trim()) {
+    await applyIncrementalBibMutation({
+      action: "upsert",
+      bibtex: payload.proposal.bibtex,
+    });
+  }
+  const finalBody = applyBodyPatchInPlace(res.nextBody);
+  cancelPendingAgentAnchors();
+  syncCitedBibliography(finalBody);
   agentDocRevision.value += 1;
   markDirty();
 
@@ -2890,7 +2985,7 @@ async function onApplyAgentProposal(payload: {
       status: "accepted",
       appliedEdit: {
         prevBody,
-        nextBody: res.nextBody,
+        nextBody: finalBody,
         startOffset: res.startOffset,
         endOffset: res.endOffset,
         replacement: payload.proposal.replacement,
@@ -2908,6 +3003,7 @@ async function onApplyAgentProposal(payload: {
         resolved: true,
         document: {
           title: draft.title,
+          summary: draft.summary,
           tags: [...draft.tags],
           body: draft.body,
           docRevision: agentDocRevision.value,
@@ -3096,6 +3192,35 @@ function markDirty() {
   scheduleAutoSave();
 }
 
+function commitBodyEdit(markdown: string) {
+  draft.body = markdown;
+  syncCitedBibliography(markdown);
+  agentDocRevision.value += 1;
+  markDirty();
+  if (
+    hasActiveDoc.value &&
+    agentDocKey.value &&
+    agentThreads.value.some((t) => t.isStreaming)
+  ) {
+    void window.studio
+      .syncAgentLiveDocument?.({
+        docKey: agentDocKey.value,
+        document: {
+          title: draft.title,
+          summary: draft.summary,
+          tags: [...draft.tags],
+          body: draft.body,
+          docRevision: agentDocRevision.value,
+          bibliography: editorBibPool.value,
+          postId: draft.id || null,
+          localFilePath: draft.localFilePath,
+          siteUrl: draft.siteUrl || null,
+        },
+      })
+      .catch(() => {});
+  }
+}
+
 function onCrepeUpdate(markdown: string) {
   if (markdown === draft.body) return;
   // The editor re-serialises what it loads: CRLF from imported posts comes back
@@ -3107,10 +3232,7 @@ function onCrepeUpdate(markdown: string) {
     draft.body = markdown;
     return;
   }
-  draft.body = markdown;
-  syncCitedBibliography(markdown);
-  agentDocRevision.value += 1;
-  markDirty();
+  commitBodyEdit(markdown);
 }
 
 function commitTagInput() {
@@ -5528,6 +5650,162 @@ watch(sitesWatchSignature, () => {
   void refreshList(true, true);
 });
 
+function buildActiveDraftMirrorSnapshot(): ActiveDraftMirror {
+  return {
+    id: draft.id || undefined,
+    docId: draft.docId || null,
+    siteUrl: draft.siteUrl || null,
+    targetSites: [...draft.targetSites],
+    siteBindings: draft.siteBindings.map((b) => ({ ...b })),
+    slug: draft.slug || undefined,
+    title: draft.title,
+    summary: draft.summary,
+    body: draft.body,
+    status: draft.status,
+    tags: [...draft.tags],
+    publishedAt: draft.publishedAt,
+    bibliography: draft.bibliography,
+    citationStyle: draft.citationStyle,
+    hasUnpublishedDraft: draft.hasUnpublishedDraft,
+    draftUpdatedAt: draft.draftUpdatedAt,
+    sourceLocale: draft.sourceLocale || null,
+    publicPath: draft.publicPath,
+    localFilePath: draft.localFilePath,
+    dirty: draft.dirty,
+  };
+}
+
+async function applyRendererBridgeDraftPatch(patch: Record<string, unknown>) {
+  const hasTargeted =
+    Array.isArray(patch?.edits) || typeof patch?.targetText === "string";
+  if (hasTargeted && typeof patch?.body === "string") {
+    return {
+      ok: false as const,
+      code: "VALIDATION_ERROR",
+      status: 400,
+      error: "不能同时传入 body 与局部替换字段（edits / targetText）。",
+    };
+  }
+  if (!hasActiveDoc.value) {
+    if (hasTargeted) {
+      return {
+        ok: false as const,
+        code: "CONFLICT",
+        status: 409,
+        error: "Desktop Studio 当前没有打开的文章，无法执行局部替换。",
+      };
+    }
+    const stamp = Date.now();
+    loadDraftFromItem({
+      key: `new:${stamp}`,
+      docId: null,
+      siteUrl: null,
+      targetSites: [],
+      siteBindings: [],
+      slug: "",
+      title: "",
+      summary: "",
+      body: "",
+      status: "draft",
+      tags: [],
+      publishedAt: null,
+      updatedAt: new Date().toISOString(),
+      translationStatus: "missing",
+      publicPath: "",
+      localFilePath: null,
+      localFilename: null,
+      syncState: "local-only",
+    });
+  }
+  syncLiveEditor();
+  const prevBody = draft.body;
+  const bodyRes = applyBridgeBodyPatch(prevBody, patch);
+  if (!bodyRes.ok) {
+    return {
+      ok: false as const,
+      code: bodyRes.code,
+      status: bodyRes.status,
+      error: bodyRes.error,
+    };
+  }
+
+  cancelPendingAgentAnchors();
+  recordHistory(activeHistoryKey, "before-bridge", currentContent());
+  if (typeof patch.title === "string") draft.title = patch.title;
+  if (typeof patch.summary === "string") draft.summary = patch.summary;
+  if (
+    !draft.id &&
+    (patch.status === "draft" ||
+      patch.status === "published" ||
+      patch.status === "hidden")
+  ) {
+    draft.status = patch.status;
+  }
+  if (Array.isArray(patch.tags)) {
+    draft.tags = patch.tags.map((t) => String(t).trim()).filter(Boolean);
+  }
+  if (patch.publishedAt === null) {
+    draft.publishedAt = null;
+    draft.hasPublishedAt = true;
+  } else if (typeof patch.publishedAt === "string") {
+    draft.publishedAt = patch.publishedAt;
+    draft.hasPublishedAt = true;
+  }
+  if (typeof patch.citationStyle === "string") {
+    draft.citationStyle = normalizeCitationStyle(patch.citationStyle);
+  }
+  if (typeof patch.bibliography === "string") {
+    if (patch.bibliographyMode === "upsert") {
+      await applyIncrementalBibMutation({
+        action: "upsert",
+        bibtex: patch.bibliography,
+      });
+    } else {
+      candidateBib.value = patch.bibliography;
+      await persistBibPoolAsync(patch.bibliography);
+      syncCitedBibliography(draft.body);
+    }
+  }
+  if (
+    Array.isArray(patch.removeBibliographyKeys) &&
+    patch.removeBibliographyKeys.length > 0
+  ) {
+    await applyIncrementalBibMutation({
+      action: "remove",
+      keys: patch.removeBibliographyKeys.map((k) => String(k)),
+    });
+  }
+  if (bodyRes.changed || typeof patch.body === "string") {
+    const finalBody = applyBodyPatchInPlace(bodyRes.nextBody);
+    cancelPendingAgentAnchors();
+    syncCitedBibliography(finalBody);
+    agentDocRevision.value += 1;
+    if (
+      agentDocKey.value &&
+      finalBody !== prevBody &&
+      typeof window.studio?.rebaseAgentCommentAnchors === "function"
+    ) {
+      await window.studio
+        .rebaseAgentCommentAnchors({
+          docKey: agentDocKey.value,
+          localFilePath: draft.localFilePath,
+          siteUrl: draft.siteUrl || null,
+          prevBody,
+          nextBody: finalBody,
+        })
+        .catch(() => {});
+      await refreshAgentThreadsForActiveDoc();
+    }
+    void nextTick().then(scheduleMeasureCommentAnchors);
+  }
+  markDirty();
+  emit("toast", "AI / CLI Bridge 已更新当前草稿");
+  return {
+    ok: true as const,
+    activeDraft: buildActiveDraftMirrorSnapshot(),
+  };
+}
+
 let bridgeMirrorTimer: ReturnType<typeof setTimeout> | null = null;
 watch(
   () => ({
@@ -5708,71 +5986,98 @@ onMounted(() => {
       }
     }),
     window.studio.onBridgeDraftPatch((patch) => {
-      if (!hasActiveDoc.value) {
-        const stamp = Date.now();
-        loadDraftFromItem({
-          key: `new:${stamp}`,
-          docId: null,
-          siteUrl: null,
-          targetSites: [],
-          siteBindings: [],
-          slug: "",
-          title: "",
-          summary: "",
-          body: "",
-          status: "draft",
-          tags: [],
-          publishedAt: null,
-          updatedAt: new Date().toISOString(),
-          translationStatus: "missing",
-          publicPath: "",
-          localFilePath: null,
-          localFilename: null,
-          syncState: "local-only",
-        });
-      }
-      syncLiveEditor();
-      recordHistory(activeHistoryKey, "before-bridge", currentContent());
-      if (typeof patch.title === "string") draft.title = patch.title;
-      if (typeof patch.summary === "string") draft.summary = patch.summary;
-      if (
-        !draft.id &&
-        (patch.status === "draft" ||
-          patch.status === "published" ||
-          patch.status === "hidden")
-      ) {
-        draft.status = patch.status;
-      }
-      if (Array.isArray(patch.tags)) {
-        draft.tags = patch.tags.map((t) => String(t).trim()).filter(Boolean);
-      }
-      if (patch.publishedAt === null) {
-        draft.publishedAt = null;
-        draft.hasPublishedAt = true;
-      } else if (typeof patch.publishedAt === "string") {
-        draft.publishedAt = patch.publishedAt;
-        draft.hasPublishedAt = true;
-      }
-      if (typeof patch.body === "string") {
-        draft.body =
-          patch.mode === "append" && draft.body
-            ? `${draft.body.replace(/\n+$/, "")}\n\n${patch.body}`
-            : patch.body;
-      }
-      if (typeof patch.bibliography === "string") {
-        candidateBib.value = patch.bibliography;
-        persistBibPool(patch.bibliography);
-        syncCitedBibliography(draft.body);
-      } else if (typeof patch.body === "string") {
-        syncCitedBibliography(draft.body);
-      }
-      if (typeof patch.citationStyle === "string") {
-        draft.citationStyle = normalizeCitationStyle(patch.citationStyle);
-      }
-      markDirty();
-      docVersion.value += 1;
-      emit("toast", "AI / CLI Bridge 已更新当前草稿");
+      void applyRendererBridgeDraftPatch(patch);
     }),
+    typeof window.studio?.onBridgeApplyDraftPatch === "function"
+      ? window.studio.onBridgeApplyDraftPatch((patch) =>
+          applyRendererBridgeDraftPatch(patch),
+        )
+      : () => {},
+    typeof window.studio?.onAgentGetLiveDoc === "function"
+      ? window.studio.onAgentGetLiveDoc((payload) => {
+          if (!hasActiveDoc.value || payload?.docKey !== agentDocKey.value) {
+            return { activeDocMatched: false };
+          }
+          syncLiveEditor();
+          return {
+            activeDocMatched: true,
+            title: draft.title,
+            summary: draft.summary,
+            tags: [...draft.tags],
+            body: draft.body,
+            docRevision: agentDocRevision.value,
+            bibliography: editorBibPool.value,
+            siteUrl: draft.siteUrl || null,
+          };
+        })
+      : () => {},
+    typeof window.studio?.onAgentApplyLiveEdit === "function"
+      ? window.studio.onAgentApplyLiveEdit((payload) => {
+          if (!hasActiveDoc.value || payload?.docKey !== agentDocKey.value) {
+            return {
+              ok: false,
+              activeDocMatched: false,
+              reason: "inactive_doc",
+              message:
+                "当前编辑器已切换到其他文章或关闭了该文档，无法直接修改原正文。",
+            };
+          }
+          syncLiveEditor();
+          const prevBody = draft.body;
+          const res = applyMarkdownEditProposal(prevBody, {
+            targetText: String(payload.targetText ?? ""),
+            replacement: String(payload.replacement ?? ""),
+            contextBefore: payload.contextBefore ?? null,
+            contextAfter: payload.contextAfter ?? null,
+          });
+          if (!res.ok) {
+            return {
+              ok: false,
+              activeDocMatched: true,
+              reason: res.reason,
+              message: res.message,
+              latestBody: prevBody,
+              latestDocRevision: agentDocRevision.value,
+              latestBibliography: editorBibPool.value,
+            };
+          }
+          cancelPendingAgentAnchors();
+          recordHistory(activeHistoryKey, "before-agent", currentContent());
+          const finalBody = applyBodyPatchInPlace(res.nextBody);
+          cancelPendingAgentAnchors();
+          syncCitedBibliography(finalBody);
+          agentDocRevision.value += 1;
+          markDirty();
+          void nextTick().then(scheduleMeasureCommentAnchors);
+          return {
+            ok: true,
+            activeDocMatched: true,
+            prevBody,
+            nextBody: finalBody,
+            startOffset: res.startOffset,
+            endOffset: res.endOffset,
+            docRevision: agentDocRevision.value,
+            appliedInRenderer: true,
+          };
+        })
+      : () => {},
+    typeof window.studio?.onAgentApplyLiveBib === "function"
+      ? window.studio.onAgentApplyLiveBib(async (payload) => {
+          if (!hasActiveDoc.value || payload?.docKey !== agentDocKey.value) {
+            return { activeDocMatched: false };
+          }
+          const result = await applyIncrementalBibMutation({
+            action: payload.action === "remove" ? "remove" : "upsert",
+            bibtex: payload.bibtex,
+            keys: payload.keys,
+          });
+          return {
+            ...result,
+            activeDocMatched: true,
+            appliedInRenderer: true,
+          };
+        })
+      : () => {},
     window.studio.onFlushBeforeClose(async () => {
       await flushAutoSave();
       await localSaveChain;
@@ -5792,16 +6097,35 @@ onMounted(() => {
             return;
           }
           if (
+            event.type === "bibliography_updated" &&
+            hasActiveDoc.value &&
+            event.docKey === agentDocKey.value
+          ) {
+            if (!event.appliedInRenderer && typeof event.nextPool === "string") {
+              candidateBib.value = event.nextPool;
+              persistBibPool(event.nextPool);
+              if (syncCitedBibliography(draft.body)) {
+                markDirty();
+              }
+            }
+            return;
+          }
+          if (
             event.type === "document_edited" &&
             hasActiveDoc.value &&
             event.docKey === agentDocKey.value
           ) {
+            if (event.appliedInRenderer) {
+              void refreshAgentThreadsForActiveDoc();
+              void nextTick().then(scheduleMeasureCommentAnchors);
+              return;
+            }
             syncLiveEditor();
             cancelPendingAgentAnchors();
             recordHistory(activeHistoryKey, "before-agent", currentContent());
-            draft.body = event.nextBody;
-            syncCitedBibliography(event.nextBody);
-            docVersion.value += 1;
+            const finalBody = applyBodyPatchInPlace(event.nextBody);
+            cancelPendingAgentAnchors();
+            syncCitedBibliography(finalBody);
             agentDocRevision.value += 1;
             markDirty();
             void refreshAgentThreadsForActiveDoc();
