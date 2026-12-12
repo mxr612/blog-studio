@@ -72,7 +72,11 @@
           :style="{ paddingLeft: `${8 + (h.level - 1) * 12}px` }"
           :title="h.text"
           type="button"
-          @click="crepeRef?.scrollToHeading(idx)"
+          @click="
+            sourceMode
+              ? sourceEditorRef?.scrollToHeading(idx)
+              : crepeRef?.scrollToHeading(idx)
+          "
         >
           {{ h.text || "（空标题）" }}
         </button>
@@ -227,6 +231,34 @@
 
     <template #topbar-right>
       <template v-if="hasActiveDoc">
+        <button
+          class="btn btn-quiet btn-sm topbar-mode-btn"
+          :class="{ active: sourceMode }"
+          type="button"
+          :aria-pressed="sourceMode"
+          :title="
+            sourceMode
+              ? '返回富文本编辑 (Cmd+/)'
+              : '切换为 Markdown 源码 (Cmd+/)'
+          "
+          @click="toggleSourceMode"
+        >
+          <svg
+            class="topbar-mode-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="8 6 2 12 8 18" />
+            <polyline points="16 6 22 12 16 18" />
+            <line x1="13.5" y1="4" x2="10.5" y2="20" />
+          </svg>
+          <span>源码</span>
+        </button>
         <button
           class="btn btn-primary btn-sm"
           type="button"
@@ -538,6 +570,7 @@
             </div>
 
             <CrepeEditor
+              v-if="!sourceMode"
               ref="crepeRef"
               :model-value="draft.body"
               :doc-key="docVersion"
@@ -561,6 +594,23 @@
               @create-selection-comment="onCreateSelectionComment"
               @select-comment="onSelectEditorComment"
               @comment-anchors-changed="onEditorCommentAnchorsChanged"
+            />
+            <MarkdownSourceEditor
+              v-else
+              ref="sourceEditorRef"
+              :model-value="draft.body"
+              :doc-key="docVersion"
+              :upload-site-url="singleUploadSiteUrl"
+              :local-file-path="draft.localFilePath"
+              :bibliography="editorBibPool"
+              :citation-style="draft.citationStyle"
+              :comment-anchors="agentCommentAnchors"
+              @update:model-value="onSourceMarkdownUpdate"
+              @headings="headings = $event"
+              @citation-stats="onCitationStats"
+              @image-uploaded="onImageUploaded"
+              @image-upload-error="onImageUploadError"
+              @create-selection-comment="onCreateSelectionComment"
             />
 
             <section
@@ -1032,6 +1082,7 @@ import CrepeEditor, {
   type CitationStatsPayload,
   type HeadingItem,
 } from "./CrepeEditor.vue";
+import MarkdownSourceEditor from "./MarkdownSourceEditor.vue";
 import PublishModal from "./PublishModal.vue";
 import ReferencesPanel from "./ReferencesPanel.vue";
 import WorkspaceShell from "./WorkspaceShell.vue";
@@ -1262,6 +1313,10 @@ const candidateBib = ref("");
 let zoteroPollTimer: ReturnType<typeof setInterval> | null = null;
 let zoteroSyncInFlight = false;
 const crepeRef = ref<InstanceType<typeof CrepeEditor> | null>(null);
+const sourceEditorRef = ref<InstanceType<typeof MarkdownSourceEditor> | null>(
+  null,
+);
+const sourceMode = ref(false);
 const tagInput = ref("");
 
 interface PublishTarget {
@@ -1908,6 +1963,10 @@ function persistBibPool(bibtex: string) {
 }
 
 function applyBodyPatchInPlace(nextBody: string): string {
+  if (sourceMode.value) {
+    draft.body = nextBody;
+    return nextBody;
+  }
   const inPlace = crepeRef.value?.patchMarkdownInPlace(nextBody);
   if (inPlace?.ok) {
     draft.body = inPlace.markdown;
@@ -2116,7 +2175,11 @@ function onClearBib() {
 }
 
 function onInsertCitation(key: string) {
-  crepeRef.value?.insertCitation(key);
+  if (sourceMode.value) {
+    sourceEditorRef.value?.insertCitation(key);
+  } else {
+    crepeRef.value?.insertCitation(key);
+  }
   referencesOpen.value = false;
 }
 
@@ -2816,7 +2879,9 @@ function onSelectEditorComment(commentId: string) {
 
 function onScrollToAgentAnchor(commentId: string) {
   resolvedHistoryOpen.value = false;
-  const ok = crepeRef.value?.scrollToComment(commentId);
+  const ok = sourceMode.value
+    ? sourceEditorRef.value?.scrollToComment(commentId)
+    : crepeRef.value?.scrollToComment(commentId);
   if (!ok) {
     emit("toast", "当前正文中未定位到该选区", "error");
   }
@@ -3233,6 +3298,26 @@ function onCrepeUpdate(markdown: string) {
     return;
   }
   commitBodyEdit(markdown);
+}
+
+function onSourceMarkdownUpdate(markdown: string) {
+  if (markdown === draft.body) return;
+  commitBodyEdit(markdown);
+}
+
+function toggleSourceMode() {
+  if (!hasActiveDoc.value) return;
+  if (!sourceMode.value) {
+    syncLiveEditor();
+    sourceMode.value = true;
+    void nextTick().then(() => {
+      sourceEditorRef.value?.focus();
+      scheduleMeasureCommentAnchors();
+    });
+  } else {
+    sourceMode.value = false;
+    void nextTick().then(scheduleMeasureCommentAnchors);
+  }
 }
 
 function commitTagInput() {
@@ -5902,6 +5987,27 @@ function onGlobalPointerDown(event: PointerEvent) {
 }
 
 function onGlobalKeyDown(event: KeyboardEvent) {
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    event.key === "/"
+  ) {
+    if (
+      !hasActiveDoc.value ||
+      publishModalOpen.value ||
+      historyPreviewEntry.value
+    ) {
+      return;
+    }
+    const target = event.target;
+    if (target instanceof Element && target.closest(".cm-editor")) {
+      return;
+    }
+    event.preventDefault();
+    toggleSourceMode();
+    return;
+  }
   if (event.key !== "Escape") return;
   if (historyPreviewEntry.value) {
     historyPreviewEntry.value = null;
