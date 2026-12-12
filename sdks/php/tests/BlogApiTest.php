@@ -319,17 +319,29 @@ final class BlogApiTest extends TestCase
 
         // Public post HTML includes rendered citations from body frontmatter
         $publicSlug = PostUrl::publicSlug($enriched);
+        self::assertSame(PostUrl::encodePostId($id) . '-translated-title', $publicSlug);
         $pubGet = $this->router->handle(
             ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/posts/{$publicSlug}?locale=en"],
             ['locale' => 'en']
         );
         self::assertSame(200, $pubGet->status);
         $pubJson = json_decode($pubGet->body, true);
+        self::assertSame($publicSlug, $pubJson['publicSlug']);
         self::assertStringContainsString('<h1>Heading</h1>', $pubJson['body']);
         self::assertStringContainsString('Smith, 2024', $pubJson['body']);
         self::assertArrayNotHasKey('translations', $pubJson);
         self::assertArrayNotHasKey('draft', $pubJson);
         self::assertArrayNotHasKey('bibliography', $pubJson);
+
+        $pubGetZh = $this->router->handle(
+            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/posts/{$publicSlug}?locale=zh"],
+            ['locale' => 'zh']
+        );
+        self::assertSame(200, $pubGetZh->status);
+        $pubZhJson = json_decode($pubGetZh->body, true);
+        self::assertSame('测试文章', $pubZhJson['title']);
+        self::assertSame($publicSlug, $pubZhJson['publicSlug']);
+        self::assertArrayNotHasKey('translations', $pubZhJson);
 
         // Upload & serve + traversal rejection
         $pngBytes = "\x89PNG\r\n\x1a\n" . str_repeat("\0", 24);

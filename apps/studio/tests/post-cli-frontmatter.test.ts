@@ -14,6 +14,8 @@ import {
   parseFrontmatter,
   postTitleSlug,
   publicPostPath,
+  publicPostSlug,
+  resolvePostTitleSlug,
   rewriteMarkdownImages,
   translationStatusOf,
 } from "@mxr612/blog-cli/frontmatter";
@@ -36,6 +38,7 @@ describe("ID, slug, date, and translation helpers", () => {
       "hello-nuxt-4-typescript",
     );
     expect(postTitleSlug("中文标题")).toBe("post");
+    expect(postTitleSlug(`${"a".repeat(59)}-word`)).toBe("a".repeat(59));
     expect(
       publicPostPath({
         id: "68c2e1f4a0b1c2d3e4f50001",
@@ -43,6 +46,80 @@ describe("ID, slug, date, and translation helpers", () => {
         title: "Hello World",
       }),
     ).toBe(`/blog/${encodePostId("68c2e1f4a0b1c2d3e4f50001")}-hello-world`);
+    expect(
+      resolvePostTitleSlug({
+        title: "纯中文标题",
+        translations: {
+          en: { title: "Pure Chinese Title", status: "ready" },
+        },
+      }),
+    ).toBe("pure-chinese-title");
+    expect(
+      resolvePostTitleSlug({
+        title: "2026年聊聊 AI 写作",
+        translations: {
+          en: { title: "Talking About AI Writing in 2026", status: "ready" },
+        },
+      }),
+    ).toBe("talking-about-ai-writing-in-2026");
+    expect(
+      resolvePostTitleSlug({
+        title: "纯中文标题",
+        translations: {
+          en: { title: "Failed Translation", status: "failed" },
+        },
+      }),
+    ).toBe("post");
+    expect(
+      resolvePostTitleSlug({
+        title: "2026年聊聊 AI 写作",
+        translations: {
+          en: { title: "还是纯中文", status: "ready" },
+        },
+      }),
+    ).toBe("2026-ai");
+    expect(
+      publicPostSlug({
+        id: "68c2e1f4a0b1c2d3e4f50001",
+        slug: "post-12345678",
+        title: "纯中文标题",
+        translations: {
+          en: { title: "English Semantic Slug", status: "ready" },
+        },
+      }),
+    ).toBe(
+      `${encodePostId("68c2e1f4a0b1c2d3e4f50001")}-english-semantic-slug`,
+    );
+    expect(
+      publicPostPath({
+        id: "68c2e1f4a0b1c2d3e4f50001",
+        slug: "post-12345678",
+        title: "纯中文标题",
+        publicSlug: `${encodePostId("68c2e1f4a0b1c2d3e4f50001")}-english-semantic-slug`,
+      }),
+    ).toBe(
+      `/blog/${encodePostId("68c2e1f4a0b1c2d3e4f50001")}-english-semantic-slug`,
+    );
+    expect(
+      publicPostPath({
+        id: "68c2e1f4a0b1c2d3e4f50001",
+        slug: "post-12345678",
+        title: "Hello ASCII Fallback",
+        publicSlug: `${encodePostId("000000000000000000000001")}-wrong-id`,
+      }),
+    ).toBe(
+      `/blog/${encodePostId("68c2e1f4a0b1c2d3e4f50001")}-hello-ascii-fallback`,
+    );
+    expect(
+      publicPostPath({
+        id: "68c2e1f4a0b1c2d3e4f50001",
+        slug: "post-12345678",
+        title: "Hello ASCII Fallback",
+        publicSlug: `${encodePostId("68c2e1f4a0b1c2d3e4f50001")}-post`,
+      }),
+    ).toBe(
+      `/blog/${encodePostId("68c2e1f4a0b1c2d3e4f50001")}-hello-ascii-fallback`,
+    );
     expect(publicPostPath({ slug: "fallback", title: "Hello" })).toBe(
       "/blog/fallback",
     );

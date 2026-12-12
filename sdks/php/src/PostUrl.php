@@ -105,7 +105,7 @@ final class PostUrl
         return $hex;
     }
 
-    public static function postTitleSlug(string $title): string
+    private static function rawTitleSlug(string $title): string
     {
         $normalized = $title;
         if (class_exists(\Normalizer::class)) {
@@ -121,9 +121,46 @@ final class PostUrl
         if (strlen($slug) > 60) {
             $slug = substr($slug, 0, 60);
         }
-        $slug = trim($slug, '-');
+
+        return trim($slug, '-');
+    }
+
+    /**
+     * @param array<string,mixed>|null $translations
+     */
+    private static function readyEnglishTitleSlug(?array $translations): string
+    {
+        if (!is_array($translations)) {
+            return '';
+        }
+        $en = $translations['en'] ?? null;
+        if (!is_array($en) || ($en['status'] ?? '') !== 'ready' || !is_string($en['title'] ?? null)) {
+            return '';
+        }
+        $title = trim($en['title']);
+
+        return $title !== '' ? self::rawTitleSlug($title) : '';
+    }
+
+    public static function postTitleSlug(string $title): string
+    {
+        $slug = self::rawTitleSlug($title);
 
         return $slug !== '' ? $slug : 'post';
+    }
+
+    /**
+     * @param array<string,mixed> $post
+     */
+    public static function resolveTitleSlug(array $post): string
+    {
+        $translations = is_array($post['translations'] ?? null) ? $post['translations'] : null;
+        $enSlug = self::readyEnglishTitleSlug($translations);
+        if ($enSlug !== '') {
+            return $enSlug;
+        }
+
+        return self::postTitleSlug((string) ($post['title'] ?? ''));
     }
 
     /**
@@ -135,10 +172,29 @@ final class PostUrl
         if ($id === '') {
             $slug = trim((string) ($post['slug'] ?? ''));
 
-            return $slug !== '' ? $slug : self::postTitleSlug((string) ($post['title'] ?? ''));
+            return $slug !== '' ? $slug : self::resolveTitleSlug($post);
         }
 
-        return self::encodePostId($id) . '-' . self::postTitleSlug((string) ($post['title'] ?? ''));
+        $encodedId = self::encodePostId($id);
+        $translations = is_array($post['translations'] ?? null) ? $post['translations'] : null;
+        $enSlug = self::readyEnglishTitleSlug($translations);
+        if ($enSlug !== '') {
+            return $encodedId . '-' . $enSlug;
+        }
+
+        $existingPublicSlug = isset($post['publicSlug']) && is_string($post['publicSlug'])
+            ? trim($post['publicSlug'])
+            : '';
+        if (
+            $existingPublicSlug !== ''
+            && str_starts_with($existingPublicSlug, $encodedId . '-')
+            && strlen($existingPublicSlug) > strlen($encodedId) + 1
+            && $existingPublicSlug !== $encodedId . '-post'
+        ) {
+            return $existingPublicSlug;
+        }
+
+        return $encodedId . '-' . self::postTitleSlug((string) ($post['title'] ?? ''));
     }
 
     /**
@@ -181,11 +237,14 @@ final class PostUrl
         return 'draft-' . ($uuid ?? self::uuidV4());
     }
 
-    public static function createPublishedSlug(string $title, ?string $uuid = null): string
+    /**
+     * @param array<string,mixed>|null $translations
+     */
+    public static function createPublishedSlug(string $title, ?string $uuid = null, ?array $translations = null): string
     {
         $id = $uuid ?? self::uuidV4();
 
-        return self::postTitleSlug($title) . '-' . substr($id, 0, 8);
+        return self::resolveTitleSlug(['title' => $title, 'translations' => $translations]) . '-' . substr($id, 0, 8);
     }
 
     public static function isValidSlug(string $slug): bool
@@ -193,28 +252,32 @@ final class PostUrl
         return preg_match(self::POST_SLUG_PATTERN, trim($slug)) === 1;
     }
 
+    /**
+     * @param array<string,mixed>|null $translations
+     */
     public static function resolvePostSlug(
         ?string $currentSlug,
         string $status,
         string $title,
         ?string $uuid = null,
         ?string $requestedSlug = null,
+        ?array $translations = null,
     ): string {
         $current = is_string($currentSlug) ? trim($currentSlug) : '';
         $requested = is_string($requestedSlug) ? strtolower(trim($requestedSlug)) : '';
         $live = BlogHelper::isLivePostStatus($status);
         if ($requested !== '') {
             if ($live && self::isDraftSlug($requested)) {
-                return self::createPublishedSlug($title, $uuid);
+                return self::createPublishedSlug($title, $uuid, $translations);
             }
 
             return $requested;
         }
         if ($current === '') {
-            return $live ? self::createPublishedSlug($title, $uuid) : self::createDraftSlug($uuid);
+            return $live ? self::createPublishedSlug($title, $uuid, $translations) : self::createDraftSlug($uuid);
         }
         if ($live && self::isDraftSlug($current)) {
-            return self::createPublishedSlug($title, $uuid);
+            return self::createPublishedSlug($title, $uuid, $translations);
         }
 
         return $current;

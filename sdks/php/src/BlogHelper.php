@@ -429,7 +429,11 @@ final class BlogHelper
      */
     public static function toPublicPost(array $post): array
     {
+        $publicSlug = PostUrl::publicSlug($post);
         unset($post['translations'], $post['draft'], $post['bibliography'], $post['citationStyle']);
+        if ($publicSlug !== '') {
+            $post['publicSlug'] = $publicSlug;
+        }
 
         return $post;
     }

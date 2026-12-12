@@ -71,6 +71,7 @@ export interface BlogPost {
 export interface PublicBlogPost {
   id: string;
   slug: string;
+  publicSlug?: string;
   title: string;
   summary: string;
   body: string;
