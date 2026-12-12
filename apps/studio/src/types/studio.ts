@@ -500,6 +500,9 @@ export interface SelectionAnchor {
   suffix: string;
   headingPath: string[];
   approxCharOffset: number;
+  blockBefore?: string;
+  blockAfter?: string;
+  docRatio?: number;
 }
 
 export interface AgentEditProposal {
@@ -511,6 +514,7 @@ export interface AgentEditProposal {
   replacement: string;
   contextBefore: string | null;
   contextAfter: string | null;
+  bibtex?: string | null;
   rationale: string;
   status: "pending" | "accepted" | "rejected" | "outdated";
   createdAt: string;
@@ -559,10 +563,32 @@ export type AgentTurnBlock =
       proposalId: string;
     };
 
+export interface AgentComposerAttachmentInput {
+  id?: string;
+  kind: "image" | "file";
+  name: string;
+  mimeType: string;
+  size: number;
+  dataBase64?: string;
+  textContent?: string;
+  localPath?: string | null;
+}
+
+export interface AgentMessageAttachmentView {
+  id: string;
+  kind: "image" | "file";
+  name: string;
+  mimeType: string;
+  size: number;
+  localPath?: string;
+  previewUrl?: string;
+}
+
 export interface AgentDisplayMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  attachments?: AgentMessageAttachmentView[];
   tools?: AgentVisibleToolActivity[];
   blocks?: AgentTurnBlock[];
   stopReason?: string;
@@ -604,6 +630,7 @@ export interface AgentCommentThreadDetail extends AgentCommentThreadSummary {
 
 export interface AgentDocumentSnapshotInput {
   title: string;
+  summary?: string;
   tags: string[];
   body: string;
   docRevision: number;
@@ -628,6 +655,7 @@ export type AgentStreamEvent =
       commentId: string;
       steerId: string;
       text: string;
+      attachments?: AgentMessageAttachmentView[];
       timestamp: number;
     }
   | {
@@ -636,6 +664,7 @@ export type AgentStreamEvent =
       commentId: string;
       steerId: string;
       text: string;
+      attachments?: AgentMessageAttachmentView[];
       timestamp: number;
     }
   | { type: "thinking_delta"; docKey: string; commentId: string; delta: string }
@@ -672,10 +701,13 @@ export type AgentStreamEvent =
       commentId: string;
       requestId: string;
       toolCallId: string;
-      kind?: "edit" | "bash";
+      kind?: "edit" | "bash" | "bibliography";
       toolName?: string;
       command?: string;
       cwd?: string;
+      bibAction?: "upsert" | "remove";
+      bibtex?: string;
+      bibKeys?: string[];
       targetText: string;
       replacement: string;
       rationale: string;
@@ -696,6 +728,20 @@ export type AgentStreamEvent =
       nextBody: string;
       startOffset: number;
       endOffset: number;
+      rationale: string;
+      appliedInRenderer?: boolean;
+    }
+  | {
+      type: "bibliography_updated";
+      docKey: string;
+      commentId: string;
+      toolCallId: string;
+      action: "upsert" | "remove";
+      addedKeys: string[];
+      updatedKeys: string[];
+      removedKeys: string[];
+      nextPool: string;
+      appliedInRenderer: boolean;
       rationale: string;
     }
   | {
@@ -1121,6 +1167,7 @@ export interface StudioApi {
     modelProvider?: string;
     modelId?: string;
     prompt: string;
+    attachments?: AgentComposerAttachmentInput[];
     clientRequestId?: string;
     document: AgentDocumentSnapshotInput;
   }) => Promise<AgentCommentThreadDetail>;
@@ -1128,12 +1175,14 @@ export interface StudioApi {
     docKey: string;
     commentId: string;
     prompt: string;
+    attachments?: AgentComposerAttachmentInput[];
     document: AgentDocumentSnapshotInput;
   }) => Promise<AgentCommentThreadDetail>;
   steerAgentComment: (payload: {
     docKey: string;
     commentId: string;
     prompt: string;
+    attachments?: AgentComposerAttachmentInput[];
     document: AgentDocumentSnapshotInput;
   }) => Promise<
     | { ok: true; status: "queued"; steerId: string }
@@ -1189,6 +1238,16 @@ export interface StudioApi {
       anchorStatus?: "attached" | "detached";
     }>;
   }) => Promise<{ ok: boolean; updatedCount: number }>;
+  rebaseAgentCommentAnchors?: (payload: {
+    docKey: string;
+    localFilePath?: string | null;
+    siteUrl?: string | null;
+    prevBody: string;
+    nextBody: string;
+    startOffset?: number;
+    endOffset?: number;
+    replacement?: string;
+  }) => Promise<{ ok: boolean; updatedCount: number }>;
   respondAgentEditApproval: (payload: {
     requestId: string;
     approved: boolean;
@@ -1201,6 +1260,11 @@ export interface StudioApi {
     localFilePath?: string | null;
     siteUrl?: string | null;
   }) => Promise<{ ok: boolean }>;
+  syncAgentLiveDocument?: (payload: {
+    docKey: string;
+    document: AgentDocumentSnapshotInput;
+  }) => Promise<{ ok: boolean; updated: number }>;
+  getPathForFile?: (file: File) => string;
 
   onConfigChanged: (cb: (config: StudioConfigView) => void) => () => void;
   onThemeUpdated: (cb: (prefs: StudioPreferencesView) => void) => () => void;
@@ -1214,6 +1278,35 @@ export interface StudioApi {
   onMenuCommand: (cb: (command: string) => void) => () => void;
   onAgentEvent: (cb: (event: AgentStreamEvent) => void) => () => void;
   onUpdateState: (cb: (state: UpdateState) => void) => () => void;
+  onAgentGetLiveDoc?: (
+    cb: (payload: { docKey: string }) => unknown | Promise<unknown>,
+  ) => () => void;
+  onAgentApplyLiveEdit?: (
+    cb: (payload: {
+      docKey: string;
+      commentId: string;
+      toolCallId: string;
+      targetText: string;
+      replacement: string;
+      contextBefore?: string | null;
+      contextAfter?: string | null;
+      rationale: string;
+    }) => unknown | Promise<unknown>,
+  ) => () => void;
+  onAgentApplyLiveBib?: (
+    cb: (payload: {
+      docKey: string;
+      commentId: string;
+      toolCallId: string;
+      action: "upsert" | "remove";
+      bibtex?: string;
+      keys?: string[];
+      rationale: string;
+    }) => unknown | Promise<unknown>,
+  ) => () => void;
+  onBridgeApplyDraftPatch?: (
+    cb: (patch: Record<string, unknown>) => unknown | Promise<unknown>,
+  ) => () => void;
   onFlushBeforeClose: (cb: () => Promise<void> | void) => () => void;
 }
 

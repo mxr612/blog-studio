@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import os from "node:os";
 import path from "node:path";
 import { Type } from "@mariozechner/pi-ai";
+import { detectImageMime, MAX_IMAGE_BYTES } from "@mxr612/blog-cli/frontmatter";
 
 const READ_FILE_MAX_BYTES = 32 * 1024;
 const READ_FILE_DEFAULT_LIMIT = 250;
@@ -203,19 +204,16 @@ function truncateTailLinesAndBytes(text, maxLines, maxBytes) {
 }
 
 /**
- * Create local filesystem & CLI harness tools (`read_file` and `bash`).
- *
+ * Build a credential/secret path guard shared across local tools, image loaders,
+ * and user attachment preparation.
  * @param {{
- *   getWorkspaceDir?: () => string,
- *   getActiveArticlePath?: () => string | null,
- *   settingsPath?: string,
- *   piAgentDir?: string,
  *   homeDir?: string,
- *   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
- *   probeLoginShell?: boolean,
+ *   piAgentDir?: string,
+ *   settingsPath?: string | null,
  * }} [options]
+ * @returns {(targetPath: string) => boolean}
  */
-export function createLocalHarnessTools(options = {}) {
+export function createSensitivePathChecker(options = {}) {
   const homeDir = path.resolve(options.homeDir ?? os.homedir());
   const piAgentDir = path.resolve(
     options.piAgentDir ?? path.join(homeDir, ".pi", "agent"),
@@ -223,26 +221,23 @@ export function createLocalHarnessTools(options = {}) {
   const settingsPath = options.settingsPath
     ? path.resolve(options.settingsPath)
     : null;
-  const baseEnv = options.env ?? process.env;
-  const probeLoginShell = options.probeLoginShell;
 
-  function resolveBaseDir() {
-    const ws = String(options.getWorkspaceDir?.() ?? "").trim();
-    if (ws && existsSync(ws)) {
-      return path.resolve(ws);
-    }
-    return homeDir;
+  const sensitiveExact = [];
+  if (settingsPath) {
+    sensitiveExact.push(settingsPath, canonicalizePath(settingsPath));
   }
+  const piAuthPath = path.join(piAgentDir, "auth.json");
+  sensitiveExact.push(piAuthPath, canonicalizePath(piAuthPath));
 
-  function isSensitiveCredentialPath(resolvedPath) {
-    const candidates = new Set([
-      path.resolve(resolvedPath),
-      canonicalizePath(resolvedPath),
-    ]);
-    const sensitiveExact = [];
-    if (settingsPath) sensitiveExact.push(settingsPath, canonicalizePath(settingsPath));
-    const piAuthPath = path.join(piAgentDir, "auth.json");
-    sensitiveExact.push(piAuthPath, canonicalizePath(piAuthPath));
+  const sshDirs = [
+    path.join(homeDir, ".ssh"),
+    canonicalizePath(path.join(homeDir, ".ssh")),
+  ];
+
+  return (resolvedPath) => {
+    const raw = String(resolvedPath ?? "").trim();
+    if (!raw) return false;
+    const candidates = new Set([path.resolve(raw), canonicalizePath(raw)]);
 
     for (const candidate of candidates) {
       if (sensitiveExact.includes(candidate)) {
@@ -250,10 +245,6 @@ export function createLocalHarnessTools(options = {}) {
       }
     }
 
-    const sshDirs = [
-      path.join(homeDir, ".ssh"),
-      canonicalizePath(path.join(homeDir, ".ssh")),
-    ];
     for (const candidate of candidates) {
       if (sshDirs.some((dir) => isWithinDir(dir, candidate))) {
         const base = path.basename(candidate);
@@ -267,13 +258,52 @@ export function createLocalHarnessTools(options = {}) {
       }
     }
     return false;
+  };
+}
+
+/**
+ * Create local filesystem & CLI harness tools (`read_file` and `bash`).
+ *
+ * @param {{
+ *   getWorkspaceDir?: () => string,
+ *   getActiveArticlePath?: () => string | null,
+ *   settingsPath?: string,
+ *   piAgentDir?: string,
+ *   homeDir?: string,
+ *   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+ *   probeLoginShell?: boolean,
+ *   resizeImage?: (buffer: Buffer, mime: string) => Promise<{ buffer: Buffer, mime: string, width?: number, height?: number }> | { buffer: Buffer, mime: string, width?: number, height?: number },
+ *   supportsImageInput?: () => boolean,
+ *   isSensitivePath?: (targetPath: string) => boolean,
+ * }} [options]
+ */
+export function createLocalHarnessTools(options = {}) {
+  const homeDir = path.resolve(options.homeDir ?? os.homedir());
+  const piAgentDir = path.resolve(
+    options.piAgentDir ?? path.join(homeDir, ".pi", "agent"),
+  );
+  const settingsPath = options.settingsPath
+    ? path.resolve(options.settingsPath)
+    : null;
+  const baseEnv = options.env ?? process.env;
+  const probeLoginShell = options.probeLoginShell;
+  const isSensitiveCredentialPath =
+    options.isSensitivePath ??
+    createSensitivePathChecker({ homeDir, piAgentDir, settingsPath });
+
+  function resolveBaseDir() {
+    const ws = String(options.getWorkspaceDir?.() ?? "").trim();
+    if (ws && existsSync(ws)) {
+      return path.resolve(ws);
+    }
+    return homeDir;
   }
 
   const readFileTool = {
     name: "read_file",
     label: "读取本地文件",
     description:
-      "读取本机上的 Skill 文档（如 SKILL.md）、辅助参考文件、配置文件或脚本。读取当前正在编辑的文章正文请使用 read_article，不要用此工具读取当前文章源文件。",
+      "读取本机上的 Skill 文档（如 SKILL.md）、辅助参考文件、图片（PNG/JPEG/GIF/WebP）、配置文件或脚本。读取当前正在编辑的文章正文请使用 read_article，不要用此工具读取当前文章源文件。",
     parameters: ReadFileParams,
     execute: async (_toolCallId, params) => {
       const baseDir = resolveBaseDir();
@@ -384,6 +414,52 @@ export function createLocalHarnessTools(options = {}) {
             },
           ],
           details: { path: targetPath, error: "read_failed" },
+        };
+      }
+
+      const detectedImageMime = detectImageMime(rawBuf);
+      if (detectedImageMime) {
+        if (rawBuf.length > MAX_IMAGE_BYTES) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `图片文件超过 5 MB 限制，无法读取：${targetPath}（${rawBuf.length} bytes）`,
+              },
+            ],
+            details: { path: targetPath, error: "image_too_large" },
+          };
+        }
+        const normalized = options.resizeImage
+          ? await options.resizeImage(rawBuf, detectedImageMime)
+          : { buffer: rawBuf, mime: detectedImageMime };
+        const finalBuf = normalized?.buffer ?? rawBuf;
+        const finalMime = normalized?.mime || detectedImageMime;
+        const dims =
+          normalized?.width && normalized?.height
+            ? `, ${normalized.width}×${normalized.height}`
+            : "";
+        const supportsVision = options.supportsImageInput
+          ? options.supportsImageInput()
+          : true;
+        return {
+          content: [
+            {
+              type: "text",
+              text: `[image: ${targetPath} · ${finalMime}, ${finalBuf.length} bytes${dims}]${supportsVision ? "" : "\n（注意：当前所选模型不支持视觉输入，图像像素未传入模型）"}`,
+            },
+            {
+              type: "image",
+              data: finalBuf.toString("base64"),
+              mimeType: finalMime,
+            },
+          ],
+          details: {
+            path: targetPath,
+            isImage: true,
+            mimeType: finalMime,
+            bytes: finalBuf.length,
+          },
         };
       }
 

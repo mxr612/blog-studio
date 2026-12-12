@@ -3,7 +3,9 @@ import {
   extractCitationFrontmatter,
   extractCitedKeysFromMarkdown,
   mergeBibtexPools,
+  removeBibtexEntries,
   splitBibtexEntries,
+  upsertBibtexEntries,
 } from "@mxr612/blog-cli/bibtex";
 import {
   applyMarkdownEditProposal,
@@ -11,6 +13,8 @@ import {
   resolveAnchorInMarkdown,
   searchMarkdown,
 } from "./document-utils.mjs";
+import { formatByteSize, loadAgentImage } from "./media-utils.mjs";
+import { fetchReferenceMetadata } from "./reference-fetch.mjs";
 
 const ReadArticleParams = Type.Object({
   sectionHeading: Type.Optional(
@@ -32,6 +36,13 @@ const ReadArticleParams = Type.Object({
   ),
 });
 
+const ReadImageParams = Type.Object({
+  source: Type.String({
+    description:
+      "图片 URL、文章内相对路径（如 ./.assets/xxx.png 或 /uploads/...）、studio-asset:// 地址或本机图片文件路径。",
+  }),
+});
+
 const SearchArticleParams = Type.Object({
   query: Type.String({
     description: "要在当前文章正文中检索的关键词或正则表达式。",
@@ -49,6 +60,34 @@ const ReadCitationsParams = Type.Object({
   ),
 });
 
+const FetchReferenceParams = Type.Object({
+  urlOrDoi: Type.String({
+    description:
+      "要提取元数据和摘要的网页 URL（http/https）、DOI（如 10.1145/... 或 https://doi.org/...）或 arXiv 链接/编号（如 arXiv:2301.00001）。",
+  }),
+});
+
+const ManageCitationsParams = Type.Object({
+  action: StringEnum(["upsert", "remove"], {
+    description:
+      "操作类型：upsert（新增或按 citekey 更新一条或多条 BibTeX 条目到当前文章候选池），remove（按 citekey 从当前文章候选池移除条目）。",
+  }),
+  bibtex: Type.Optional(
+    Type.String({
+      description:
+        "当 action 为 upsert 时提供一条或多条合法 BibTeX 条目（@article{...}、@misc{...} 等）。",
+    }),
+  ),
+  keys: Type.Optional(
+    Type.Array(Type.String(), {
+      description: "当 action 为 remove 时提供要移除的 citekey 列表。",
+    }),
+  ),
+  rationale: Type.String({
+    description: "简短说明本次文献库更新的原因。",
+  }),
+});
+
 const ListCommentsParams = Type.Object({
   status: Type.Optional(
     StringEnum(["all", "open", "resolved"], {
@@ -60,7 +99,7 @@ const ListCommentsParams = Type.Object({
 const ProposeEditParams = Type.Object({
   targetText: Type.String({
     description:
-      '要替换的文章原文片段；正文非空时必须逐字精确匹配正文（不含行号或 <!-- [note#...] --> 隐形批注）。当当前文章正文为空且需要起草或写入初始正文时，请传空字符串 ""。',
+      '要替换的最小必要文章原文片段（尽量只包含实际修改的句子或局部片段，多处分散改动请多次调用）；正文非空时必须逐字精确匹配正文（不含行号或 <!-- [note#...] --> 隐形批注）。当当前文章正文为空且需要起草或写入初始正文时，请传空字符串 ""。',
   }),
   replacement: Type.String({
     description: "建议替换后的 Markdown 新文本（允许为空字符串表示删除该片段）。",
@@ -75,6 +114,12 @@ const ProposeEditParams = Type.Object({
       description: "targetText 紧邻的后文片段（用于消歧定位）。",
     }),
   ),
+  bibtex: Type.Optional(
+    Type.String({
+      description:
+        "可选：需要随该建议一并合入当前文章 .bib 文献池的 BibTeX 条目（作者接受此建议时自动增量合入，不会覆盖已有条目）。",
+    }),
+  ),
   rationale: Type.String({
     description: "简短说明为什么这样改（展示给作者）。",
   }),
@@ -83,7 +128,7 @@ const ProposeEditParams = Type.Object({
 const EditArticleParams = Type.Object({
   targetText: Type.String({
     description:
-      '要直接修改的原文片段；正文非空时必须逐字精确匹配正文（不含行号或 <!-- [note#...] --> 隐形批注）。当前文章正文为空且需要写入初始正文时，请传空字符串 ""。',
+      '要直接修改的最小必要原文片段（尽量只覆盖实际改动句段，多处分散微调请多次调用）；正文非空时必须逐字精确匹配正文（不含行号或 <!-- [note#...] --> 隐形批注）。当前文章正文为空且需要写入初始正文时，请传空字符串 ""。',
   }),
   replacement: Type.String({
     description: "替换后的 Markdown 新文本（为空字符串表示删除 targetText 片段）。",
@@ -170,7 +215,7 @@ function extractBibField(raw, fieldName) {
 }
 
 /**
- * Create the fixed 8-tool writing toolset for a Pi Agent turn.
+ * Create the writing toolset for a Pi Agent turn.
  * Tool schemas remain constant across every article and turn for prompt cache stability.
  *
  * @param {{
@@ -179,10 +224,22 @@ function extractBibField(raw, fieldName) {
  *   docKey: string,
  *   getDocKey?: () => string,
  *   commentId: string,
- *   getDocument: () => { body: string, title: string, tags: string[], docRevision: number, bibliography?: string, postId?: string | null, localFilePath?: string | null },
+ *   getDocument: () => { body: string, title: string, summary?: string, tags: string[], docRevision: number, bibliography?: string, postId?: string | null, localFilePath?: string | null, siteUrl?: string | null },
+ *   getWorkspaceDir?: () => string,
+ *   getAssetCandidateDirs?: () => string[],
+ *   refreshLiveDocument?: () => Promise<void>,
+ *   applyLiveDocumentEdit?: (payload: { toolCallId: string, targetText: string, replacement: string, contextBefore?: string | null, contextAfter?: string | null, rationale: string }) => Promise<any>,
+ *   applyLiveBibliography?: (payload: { toolCallId: string, action: "upsert" | "remove", bibtex?: string, keys?: string[], rationale: string }) => Promise<any>,
  *   readBibPool?: (doc: any) => Promise<string>,
+ *   writeBibPool?: (doc: any, bibtex: string) => Promise<void>,
+ *   fetchReference?: (urlOrDoi: string, opts?: { signal?: AbortSignal }) => Promise<any>,
+ *   fetchImage?: typeof fetch,
+ *   resizeImage?: (buffer: Buffer, mime: string) => Promise<{ buffer: Buffer, mime: string, width?: number, height?: number }> | { buffer: Buffer, mime: string, width?: number, height?: number },
+ *   isSensitivePath?: (targetPath: string) => boolean,
+ *   supportsImageInput?: () => boolean,
  *   onProposalCreated?: (proposal: any) => void,
- *   onDocumentEdited?: (payload: { toolCallId: string, prevBody: string, nextBody: string, startOffset: number, endOffset: number, replacement: string, rationale: string }) => void,
+ *   onDocumentEdited?: (payload: { toolCallId: string, prevBody: string, nextBody: string, startOffset: number, endOffset: number, replacement: string, rationale: string, docRevision?: number, appliedInRenderer?: boolean }) => void,
+ *   onBibliographyUpdated?: (payload: { toolCallId: string, action: "upsert" | "remove", bibtex?: string, keys?: string[], addedKeys: string[], updatedKeys: string[], removedKeys: string[], nextPool: string, appliedInRenderer: boolean, rationale: string }) => void,
  *   onSelfMemoryWrite?: (prevVersion: number, newVersion: number) => void,
  * }} ctx
  * @returns {import("@mariozechner/pi-agent-core").AgentTool<any>[]}
@@ -200,6 +257,7 @@ export function createWritingTools(ctx) {
         "按章节标题或行号范围读取最新文章正文；若该范围存在历史隐形批注，会以内联注释形式一并返回。",
       parameters: ReadArticleParams,
       execute: async (_toolCallId, params) => {
+        await ctx.refreshLiveDocument?.();
         const doc = ctx.getDocument();
         const activeNotes = db.resolveActiveNotesForMarkdown(
           scope,
@@ -236,6 +294,7 @@ export function createWritingTools(ctx) {
       description: "在最新文章正文中检索关键词或正则表达式，返回匹配行及前后上下文。",
       parameters: SearchArticleParams,
       execute: async (_toolCallId, params) => {
+        await ctx.refreshLiveDocument?.();
         const doc = ctx.getDocument();
         const res = searchMarkdown(doc.body, {
           query: params.query,
@@ -249,11 +308,68 @@ export function createWritingTools(ctx) {
     },
 
     {
+      name: "read_image",
+      label: "查看图片",
+      description:
+        "读取文章正文里的图片（支持相对路径、/uploads/...、studio-asset:// 或公开 http/https 图片链接）或本机图片文件，返回图像内容供模型视觉理解。",
+      parameters: ReadImageParams,
+      execute: async (_toolCallId, params, signal) => {
+        await ctx.refreshLiveDocument?.();
+        const doc = ctx.getDocument();
+        const res = await loadAgentImage(params?.source, {
+          localFilePath: doc.localFilePath,
+          siteUrl: doc.siteUrl,
+          workspaceDir: ctx.getWorkspaceDir?.(),
+          candidateDirs: ctx.getAssetCandidateDirs?.(),
+          fetchImpl: ctx.fetchImage,
+          resizeImage: ctx.resizeImage,
+          isSensitivePath: ctx.isSensitivePath,
+          signal,
+        });
+        if (!res.ok) {
+          return {
+            content: [{ type: "text", text: `读取图片失败：${res.error}` }],
+            details: { ok: false, error: res.error, source: params?.source },
+          };
+        }
+        const supportsVision = ctx.supportsImageInput
+          ? ctx.supportsImageInput()
+          : true;
+        const dims =
+          typeof res.width === "number" && typeof res.height === "number"
+            ? `，${res.width}×${res.height}`
+            : "";
+        return {
+          content: [
+            {
+              type: "text",
+              text: `已加载图片：${res.label}（${res.mimeType}，${formatByteSize(res.bytes)}${dims}）${supportsVision ? "" : "\n注意：当前模型不支持视觉输入，无法直接查看图片画面，请提醒作者切换支持视觉的模型。"}`,
+            },
+            {
+              type: "image",
+              data: res.data,
+              mimeType: res.mimeType,
+            },
+          ],
+          details: {
+            ok: true,
+            mimeType: res.mimeType,
+            bytes: res.bytes,
+            width: res.width,
+            height: res.height,
+            source: res.resolvedSource,
+          },
+        };
+      },
+    },
+
+    {
       name: "read_citations",
       label: "检索文献",
       description: "查询当前文章已嵌入文献与候选参考文献池（含 citekey、作者、年份、标题）。",
       parameters: ReadCitationsParams,
       execute: async (_toolCallId, params) => {
+        await ctx.refreshLiveDocument?.();
         const doc = ctx.getDocument();
         const extracted = extractCitationFrontmatter(doc.body);
         const poolBib = ctx.readBibPool ? await ctx.readBibPool(doc) : "";
@@ -313,6 +429,228 @@ export function createWritingTools(ctx) {
     },
 
     {
+      name: "fetch_reference",
+      label: "抓取文献",
+      description:
+        "从网页 URL、DOI 或 arXiv 链接提取标题、作者、年份、正文摘要及可直接入库的 BibTeX 条目。",
+      parameters: FetchReferenceParams,
+      execute: async (_toolCallId, params, signal) => {
+        const target = String(params?.urlOrDoi ?? "").trim();
+        if (!target) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "抓取失败：请提供有效的 URL、DOI 或 arXiv 标识。",
+              },
+            ],
+            details: { ok: false, reason: "empty_target" },
+          };
+        }
+        const fetcher = ctx.fetchReference ?? fetchReferenceMetadata;
+        const meta = await fetcher(target, { signal });
+        if (!meta || !meta.ok) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `抓取失败：${meta?.error || "未知错误"}`,
+              },
+            ],
+            details: {
+              ok: false,
+              error: meta?.error || "fetch_failed",
+              url: meta?.url || target,
+            },
+          };
+        }
+        const lines = [
+          `来源类型：${meta.source}`,
+          `标题：${meta.title || "（未识别）"}`,
+          `作者：${
+            Array.isArray(meta.authors) && meta.authors.length > 0
+              ? meta.authors.join("; ")
+              : "（未识别）"
+          }`,
+          `年份：${meta.year || "（未识别）"}`,
+          ...(meta.venue ? [`发表载体/站点：${meta.venue}`] : []),
+          ...(meta.doi ? [`DOI：${meta.doi}`] : []),
+          `链接：${meta.url}`,
+          ...(meta.excerpt ? [`内容摘要：\n${meta.excerpt}`] : []),
+          `建议 citekey：@${meta.suggestedKey}`,
+          `建议 BibTeX：\n\`\`\`bibtex\n${meta.suggestedBibtex}\n\`\`\``,
+        ];
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          details: {
+            ok: true,
+            source: meta.source,
+            suggestedKey: meta.suggestedKey,
+            suggestedBibtex: meta.suggestedBibtex,
+            url: meta.url,
+            doi: meta.doi,
+          },
+        };
+      },
+    },
+
+    {
+      name: "manage_citations",
+      label: "管理文献库",
+      executionMode: "sequential",
+      description:
+        "在获得授权时向当前文章的本地文献池增量写入/更新（upsert）或移除（remove）BibTeX 条目，保留原有条目。若当前为「建议」模式，请改用 propose_edit 的 bibtex 参数。",
+      parameters: ManageCitationsParams,
+      execute: async (toolCallId, params) => {
+        await ctx.refreshLiveDocument?.();
+        const action = params?.action === "remove" ? "remove" : "upsert";
+        const rationale = String(params?.rationale ?? "");
+        const bibtex = typeof params?.bibtex === "string" ? params.bibtex.trim() : "";
+        const keys = Array.isArray(params?.keys)
+          ? params.keys.map((k) => String(k ?? "").trim().replace(/^@+/, "")).filter(Boolean)
+          : [];
+
+        if (action === "upsert") {
+          const parsed = splitBibtexEntries(bibtex);
+          if (parsed.entries.length === 0) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: "文献更新失败：未检测到合法的 BibTeX 条目（至少需要一条 @type{key, ...}）。",
+                },
+              ],
+              details: { ok: false, reason: "invalid_bibtex" },
+            };
+          }
+        } else if (keys.length === 0) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "文献更新失败：remove 操作需要至少提供一个 citekey。",
+              },
+            ],
+            details: { ok: false, reason: "empty_keys" },
+          };
+        }
+
+        let res;
+        if (ctx.applyLiveBibliography) {
+          res = await ctx.applyLiveBibliography({
+            toolCallId,
+            action,
+            bibtex: action === "upsert" ? bibtex : undefined,
+            keys: action === "remove" ? keys : undefined,
+            rationale,
+          });
+        } else {
+          const doc = ctx.getDocument();
+          const extracted = extractCitationFrontmatter(doc.body);
+          const poolBib = ctx.readBibPool ? await ctx.readBibPool(doc) : "";
+          const currentPool = mergeBibtexPools(
+            doc.bibliography,
+            extracted.bibliography,
+            poolBib,
+          );
+          if (action === "upsert") {
+            const up = upsertBibtexEntries(currentPool, bibtex);
+            if (ctx.writeBibPool) {
+              await ctx.writeBibPool(doc, up.bibtex);
+            }
+            res = {
+              ok: true,
+              addedKeys: up.addedKeys,
+              updatedKeys: up.updatedKeys,
+              removedKeys: [],
+              notFoundKeys: [],
+              nextPool: up.bibtex,
+              appliedInRenderer: false,
+            };
+          } else {
+            const rm = removeBibtexEntries(currentPool, keys);
+            if (ctx.writeBibPool) {
+              await ctx.writeBibPool(doc, rm.bibtex);
+            }
+            res = {
+              ok: true,
+              addedKeys: [],
+              updatedKeys: [],
+              removedKeys: rm.removedKeys,
+              notFoundKeys: rm.notFoundKeys,
+              nextPool: rm.bibtex,
+              appliedInRenderer: false,
+            };
+          }
+        }
+
+        if (!res?.ok) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `文献更新失败：${res?.message || "无法写入当前文章文献库"}`,
+              },
+            ],
+            details: { ok: false, reason: res?.reason || "bib_update_failed" },
+          };
+        }
+
+        const addedKeys = Array.isArray(res.addedKeys) ? res.addedKeys : [];
+        const updatedKeys = Array.isArray(res.updatedKeys) ? res.updatedKeys : [];
+        const removedKeys = Array.isArray(res.removedKeys) ? res.removedKeys : [];
+        const notFoundKeys = Array.isArray(res.notFoundKeys) ? res.notFoundKeys : [];
+
+        ctx.onBibliographyUpdated?.({
+          toolCallId,
+          action,
+          bibtex: action === "upsert" ? bibtex : undefined,
+          keys: action === "remove" ? keys : undefined,
+          addedKeys,
+          updatedKeys,
+          removedKeys,
+          nextPool: typeof res.nextPool === "string" ? res.nextPool : "",
+          appliedInRenderer: Boolean(res.appliedInRenderer),
+          rationale,
+        });
+
+        const summaryParts = [];
+        if (addedKeys.length > 0) {
+          summaryParts.push(`新增：${addedKeys.map((k) => `@${k}`).join(", ")}`);
+        }
+        if (updatedKeys.length > 0) {
+          summaryParts.push(`更新：${updatedKeys.map((k) => `@${k}`).join(", ")}`);
+        }
+        if (removedKeys.length > 0) {
+          summaryParts.push(`移除：${removedKeys.map((k) => `@${k}`).join(", ")}`);
+        }
+        if (notFoundKeys.length > 0) {
+          summaryParts.push(`未找到：${notFoundKeys.map((k) => `@${k}`).join(", ")}`);
+        }
+
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                summaryParts.length > 0
+                  ? `文献库已更新（${summaryParts.join("；")}）。`
+                  : "文献库无实质变更。",
+            },
+          ],
+          details: {
+            ok: true,
+            action,
+            addedKeys,
+            updatedKeys,
+            removedKeys,
+            notFoundKeys,
+          },
+        };
+      },
+    },
+
+    {
       name: "list_comments",
       label: "查看同文评论",
       description: "列出同篇文章的其他评论线程摘要与状态，用于跨批注协调。",
@@ -357,12 +695,30 @@ export function createWritingTools(ctx) {
         "向作者提交一条结构化正文修改建议卡片（供作者审阅后一键应用，不会直接改写原文）。",
       parameters: ProposeEditParams,
       execute: async (toolCallId, params) => {
+        await ctx.refreshLiveDocument?.();
         const doc = ctx.getDocument();
         const normalizedBody = String(doc.body ?? "").replace(/\r\n?/g, "\n");
         const targetText = String(params.targetText ?? "");
         const normalizedTarget = targetText.replace(/\r\n?/g, "\n");
         const replacement = String(params.replacement ?? "");
+        const rawBibtex =
+          typeof params.bibtex === "string" ? params.bibtex.trim() : "";
         const bodyIsEmpty = normalizedBody.trim().length === 0;
+
+        if (rawBibtex) {
+          const parsedBib = splitBibtexEntries(rawBibtex);
+          if (parsedBib.entries.length === 0) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: "提交失败：传入的 bibtex 不包含合法的 BibTeX 条目（至少需要一条 @type{key, ...}）。",
+                },
+              ],
+              details: { ok: false, reason: "invalid_bibtex" },
+            };
+          }
+        }
 
         if (bodyIsEmpty) {
           if (normalizedTarget.trim().length > 0) {
@@ -399,15 +755,24 @@ export function createWritingTools(ctx) {
               details: { ok: false, reason: "empty_target" },
             };
           }
-          if (!normalizedBody.includes(normalizedTarget)) {
+          const probe = applyMarkdownEditProposal(normalizedBody, {
+            targetText,
+            replacement,
+            contextBefore: params.contextBefore ?? null,
+            contextAfter: params.contextAfter ?? null,
+          });
+          if (!probe.ok) {
             return {
               content: [
                 {
                   type: "text",
-                  text: "提交失败：当前最新正文中找不到精确匹配的 targetText，请先用 read_article 确认原文后再试。",
+                  text:
+                    probe.reason === "ambiguous"
+                      ? `提交失败：${probe.message} 请补充 contextBefore 或 contextAfter 后再试。`
+                      : "提交失败：当前最新正文中找不到精确匹配的 targetText，请先用 read_article 确认原文后再试。",
                 },
               ],
-              details: { ok: false, reason: "not_found" },
+              details: { ok: false, reason: probe.reason },
             };
           }
         }
@@ -419,6 +784,7 @@ export function createWritingTools(ctx) {
           replacement,
           contextBefore: params.contextBefore ?? null,
           contextAfter: params.contextAfter ?? null,
+          bibtex: rawBibtex || null,
           rationale: params.rationale,
         });
         ctx.onProposalCreated?.(proposal);
@@ -427,7 +793,9 @@ export function createWritingTools(ctx) {
           content: [
             {
               type: "text",
-              text: `已创建修改建议卡片（${proposal.id}），状态：pending，等待作者审阅应用。`,
+              text: rawBibtex
+                ? `已创建修改建议卡片（${proposal.id}，含附带 BibTeX 文献条目），状态：pending，等待作者审阅应用。`
+                : `已创建修改建议卡片（${proposal.id}），状态：pending，等待作者审阅应用。`,
             },
           ],
           details: { ok: true, proposalId: proposal.id },
@@ -443,36 +811,65 @@ export function createWritingTools(ctx) {
         "在获得授权时直接修改当前文章正文。若授权策略为「建议」或被拒绝，请改用 propose_edit 提交修改建议卡片。",
       parameters: EditArticleParams,
       execute: async (toolCallId, params) => {
-        const doc = ctx.getDocument();
-        const prevBody = String(doc.body ?? "");
-        const applied = applyMarkdownEditProposal(prevBody, {
-          targetText: String(params.targetText ?? ""),
-          replacement: String(params.replacement ?? ""),
-          contextBefore: params.contextBefore ?? null,
-          contextAfter: params.contextAfter ?? null,
-        });
-        if (!applied.ok) {
+        const targetText = String(params.targetText ?? "");
+        const replacement = String(params.replacement ?? "");
+        const rationale = String(params.rationale ?? "");
+        const contextBefore = params.contextBefore ?? null;
+        const contextAfter = params.contextAfter ?? null;
+
+        let applied;
+        if (ctx.applyLiveDocumentEdit) {
+          applied = await ctx.applyLiveDocumentEdit({
+            toolCallId,
+            targetText,
+            replacement,
+            contextBefore,
+            contextAfter,
+            rationale,
+          });
+        } else {
+          const doc = ctx.getDocument();
+          const prevBody = String(doc.body ?? "");
+          const res = applyMarkdownEditProposal(prevBody, {
+            targetText,
+            replacement,
+            contextBefore,
+            contextAfter,
+          });
+          applied = res.ok
+            ? {
+                ok: true,
+                prevBody,
+                nextBody: res.nextBody,
+                startOffset: res.startOffset,
+                endOffset: res.endOffset,
+                appliedInRenderer: false,
+              }
+            : res;
+        }
+
+        if (!applied?.ok) {
           return {
             content: [
               {
                 type: "text",
-                text: `编辑失败：${applied.message}`,
+                text: `编辑失败：${applied?.message || "未能定位原文片段"}`,
               },
             ],
-            details: { ok: false, reason: applied.reason },
+            details: { ok: false, reason: applied?.reason || "not_found" },
           };
         }
 
-        const replacement = String(params.replacement ?? "");
-        const rationale = String(params.rationale ?? "");
         ctx.onDocumentEdited?.({
           toolCallId,
-          prevBody,
+          prevBody: applied.prevBody,
           nextBody: applied.nextBody,
           startOffset: applied.startOffset,
           endOffset: applied.endOffset,
           replacement,
           rationale,
+          docRevision: applied.docRevision,
+          appliedInRenderer: Boolean(applied.appliedInRenderer),
         });
 
         const clipDiff = (value, maxLen = 120) => {
@@ -480,8 +877,8 @@ export function createWritingTools(ctx) {
           return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
         };
         const diffLines = [];
-        if (String(params.targetText ?? "")) {
-          diffLines.push(`- ${clipDiff(params.targetText)}`);
+        if (targetText) {
+          diffLines.push(`- ${clipDiff(targetText)}`);
         }
         diffLines.push(
           `+ ${replacement ? clipDiff(replacement) : "（删除该段）"}`,

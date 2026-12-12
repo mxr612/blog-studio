@@ -652,6 +652,21 @@ export function isRegistryModel(provider, modelId) {
   }
 }
 
+export function inferModelSupportsImage(provider, modelId) {
+  const id = String(modelId ?? "").trim();
+  const p = String(provider ?? "").trim();
+  if (p === "anthropic" || p === "google") return true;
+  if (p === "openai") {
+    return !/^(?:gpt-3\.5|o1-mini|o3-mini|text-|davinci|babbage)/i.test(id);
+  }
+  if (p === "deepseek") {
+    return /vl|vision|multimodal/i.test(id);
+  }
+  return /claude|gpt-4|gpt-5|gemini|vision|-vl\b|\bvl-|qwen.*vl|glm-4v|glm-4\.5v|pixtral|llava|internvl|minicpm-v|grok-2-vision|grok-4|kimi-vl|doubao.*vision|step-1v|\bo1\b|\bo3\b|\bo4/i.test(
+    id,
+  );
+}
+
 /**
  * Resolve a stored settings object into a `pi-ai` `Model`.
  * Falls back cleanly to constructing a compliant custom `Model` for custom
@@ -682,6 +697,11 @@ export function resolvePiModel(settings) {
 
   const modelId = norm.model || preset.defaultModel;
   const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const input = /** @type {("text" | "image")[]} */ (
+    inferModelSupportsImage(norm.provider, modelId)
+      ? ["text", "image"]
+      : ["text"]
+  );
 
   if (norm.provider === "anthropic") {
     return {
@@ -691,7 +711,7 @@ export function resolvePiModel(settings) {
       provider: "anthropic",
       baseUrl: customBaseUrl || preset.defaultBaseUrl,
       reasoning: /claude-(?:3-7|sonnet-4|opus-4)/i.test(modelId),
-      input: ["text"],
+      input,
       cost: zeroCost,
       contextWindow: 200_000,
       maxTokens: 16_384,
@@ -706,7 +726,7 @@ export function resolvePiModel(settings) {
       provider: "google",
       baseUrl: customBaseUrl || preset.defaultBaseUrl,
       reasoning: /2\.5|3\.|thinking/i.test(modelId),
-      input: ["text"],
+      input,
       cost: zeroCost,
       contextWindow: 1_000_000,
       maxTokens: 16_384,
@@ -721,7 +741,7 @@ export function resolvePiModel(settings) {
       provider: "openai",
       baseUrl: customBaseUrl || preset.defaultBaseUrl,
       reasoning: /^(?:o1|o3|o4|gpt-5)/i.test(modelId),
-      input: ["text"],
+      input,
       cost: zeroCost,
       contextWindow: 128_000,
       maxTokens: 16_384,
@@ -736,7 +756,7 @@ export function resolvePiModel(settings) {
       provider: "deepseek",
       baseUrl: customBaseUrl || preset.defaultBaseUrl,
       reasoning: /reasoner|r1|v4/i.test(modelId),
-      input: ["text"],
+      input,
       cost: zeroCost,
       contextWindow: 128_000,
       maxTokens: 8_192,
@@ -750,7 +770,7 @@ export function resolvePiModel(settings) {
     provider: "openai-compatible",
     baseUrl: customBaseUrl || "https://api.openai.com/v1",
     reasoning: /reasoner|r1|thinking|o1|o3|o4/i.test(modelId),
-    input: ["text"],
+    input,
     cost: zeroCost,
     contextWindow: 128_000,
     maxTokens: 8_192,

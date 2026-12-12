@@ -140,6 +140,7 @@ import {
   postsContentDiffers,
 } from "./post-sync-compare.mjs";
 import { createWritingAgentCoordinator } from "./agent/coordinator.mjs";
+import { applyHeadlessBridgePatch } from "./bridge-patch.mjs";
 import { defaultPiAgentDir } from "./agent/pi-config.mjs";
 import { defaultAgentSettingsPath } from "./agent/settings.mjs";
 import { createUpdateController } from "./update-check.mjs";
@@ -1703,6 +1704,44 @@ function requestRendererFlush(timeoutMs = 3000) {
   });
 }
 
+function requestRendererAction(
+  reqChannel,
+  resChannel,
+  data,
+  timeoutMs = 5000,
+) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return Promise.resolve({ handled: false });
+  }
+  const win = mainWindow;
+  const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      ipcMain.removeListener(resChannel, onRes);
+      resolve(outcome);
+    };
+    const onRes = (ackEvent, payload) => {
+      if (
+        ackEvent.sender === win.webContents &&
+        payload?.requestId === requestId
+      ) {
+        finish(payload);
+      }
+    };
+    ipcMain.on(resChannel, onRes);
+    timer = setTimeout(
+      () => finish({ handled: false, timedOut: true }),
+      timeoutMs,
+    );
+    win.webContents.send(reqChannel, { requestId, data });
+  });
+}
+
 async function loadConfigViewAndConn() {
   const [conn, sites] = await Promise.all([
     resolveStudioConnection(),
@@ -1907,6 +1946,119 @@ async function focusMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+const MAX_AGENT_IMAGE_EDGE = 1568;
+const MAX_PNG_BEFORE_JPEG_BYTES = 512 * 1024;
+
+function resizeImageWithNativeImage(buffer, mime) {
+  if (mime === "image/gif") {
+    return { buffer, mime };
+  }
+  try {
+    const img = nativeImage.createFromBuffer(buffer);
+    if (img.isEmpty()) {
+      return { buffer, mime };
+    }
+    const origSize = img.getSize();
+    const width = Number(origSize?.width ?? 0);
+    const height = Number(origSize?.height ?? 0);
+    const maxEdge = Math.max(width, height);
+    let working = img;
+    let outWidth = width;
+    let outHeight = height;
+
+    if (maxEdge > MAX_AGENT_IMAGE_EDGE && width > 0 && height > 0) {
+      const scale = MAX_AGENT_IMAGE_EDGE / maxEdge;
+      outWidth = Math.max(1, Math.round(width * scale));
+      outHeight = Math.max(1, Math.round(height * scale));
+      working = img.resize({ width: outWidth, height: outHeight, quality: "good" });
+    }
+
+    if (mime === "image/jpeg") {
+      const jpg = working.toJPEG(84);
+      if (maxEdge <= MAX_AGENT_IMAGE_EDGE && jpg.length >= buffer.length) {
+        return {
+          buffer,
+          mime,
+          ...(width > 0 && height > 0 ? { width, height } : {}),
+        };
+      }
+      return {
+        buffer: jpg,
+        mime: "image/jpeg",
+        ...(outWidth > 0 && outHeight > 0
+          ? { width: outWidth, height: outHeight }
+          : {}),
+      };
+    }
+
+    const png = working.toPNG();
+    if (png.length > MAX_PNG_BEFORE_JPEG_BYTES) {
+      const jpg = working.toJPEG(84);
+      if (
+        jpg.length < png.length &&
+        (maxEdge > MAX_AGENT_IMAGE_EDGE || jpg.length < buffer.length)
+      ) {
+        return {
+          buffer: jpg,
+          mime: "image/jpeg",
+          ...(outWidth > 0 && outHeight > 0
+            ? { width: outWidth, height: outHeight }
+            : {}),
+        };
+      }
+    }
+    if (maxEdge <= MAX_AGENT_IMAGE_EDGE && png.length >= buffer.length) {
+      return {
+        buffer,
+        mime,
+        ...(width > 0 && height > 0 ? { width, height } : {}),
+      };
+    }
+    return {
+      buffer: png,
+      mime: "image/png",
+      ...(outWidth > 0 && outHeight > 0
+        ? { width: outWidth, height: outHeight }
+        : {}),
+    };
+  } catch {
+    return { buffer, mime };
+  }
+}
+
+function collectStudioAssetCandidateDirs({
+  localFilePath = null,
+  workspaceRoot = currentWorkspaceDir,
+  localDir = path.resolve(resolveLocalWorkspaceDir(process.env)),
+} = {}) {
+  /** @type {string[]} */
+  const candidateDirs = [];
+  const seen = new Set();
+  const addCandidate = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidateDirs.push(resolved);
+  };
+
+  if (
+    typeof localFilePath === "string" &&
+    localFilePath.trim() &&
+    workspaceRoot
+  ) {
+    const activePath = path.resolve(localFilePath.trim());
+    if (isPathInsideDir(workspaceRoot, activePath)) {
+      addCandidate(path.dirname(activePath));
+    }
+  }
+  addCandidate(localDir);
+  for (const dir of workspaceWatchers.keys()) {
+    addCandidate(dir);
+  }
+  return candidateDirs;
 }
 
 function registerIpcHandlers() {
@@ -6738,6 +6890,9 @@ function registerIpcHandlers() {
     settingsPath: defaultAgentSettingsPath(process.env),
     piAgentDir: defaultPiAgentDir(process.env),
     getWorkspaceDir: () => currentWorkspaceDir,
+    getAssetCandidateDirs: (localFilePath) =>
+      collectStudioAssetCandidateDirs({ localFilePath }),
+    resizeImage: resizeImageWithNativeImage,
     env: process.env,
     readBibPool: async (doc) => {
       try {
@@ -6753,6 +6908,64 @@ function registerIpcHandlers() {
       } catch {
         return "";
       }
+    },
+    writeBibPool: async (doc, bibtex) => {
+      try {
+        const scope = await resolveDocScope({
+          localFilePath: doc?.localFilePath ?? null,
+          siteUrl: doc?.siteUrl ?? null,
+        });
+        await writePostBibPool({
+          accountKey: scope.accountKey,
+          postId: doc?.postId ? String(doc.postId) : null,
+          localFilePath: scope.localFilePath,
+          bibtex: typeof bibtex === "string" ? bibtex : "",
+        });
+      } catch {
+        // Ignore pool write failures when doc scope is unavailable
+      }
+    },
+    getLiveDocument: async (docKey) => {
+      const res = await requestRendererAction(
+        "agent:get-live-doc",
+        "agent:get-live-doc-result",
+        { docKey },
+      );
+      if (!res?.handled || !res.result) return null;
+      return {
+        ...res.result,
+        ...(typeof res.result.summary === "string"
+          ? { summary: res.result.summary }
+          : {}),
+      };
+    },
+    applyLiveDocumentEdit: async (payload) => {
+      const res = await requestRendererAction(
+        "agent:apply-live-edit",
+        "agent:apply-live-edit-result",
+        payload,
+      );
+      if (!res?.handled) {
+        return { handled: false };
+      }
+      return (
+        res.result ?? {
+          ok: false,
+          reason: "edit_failed",
+          message: res.error || "未知错误",
+        }
+      );
+    },
+    applyLiveBibliography: async (payload) => {
+      const res = await requestRendererAction(
+        "agent:apply-live-bib",
+        "agent:apply-live-bib-result",
+        payload,
+      );
+      if (!res?.handled) {
+        return { handled: false };
+      }
+      return res.result ?? { handled: false };
     },
     onEvent: (event) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -6810,6 +7023,9 @@ function registerIpcHandlers() {
         modelProvider: payload?.modelProvider,
         modelId: payload?.modelId,
         prompt: payload?.prompt ?? "",
+        attachments: Array.isArray(payload?.attachments)
+          ? payload.attachments
+          : undefined,
         clientRequestId: payload?.clientRequestId ?? null,
         document: payload?.document ?? {},
       },
@@ -6823,6 +7039,9 @@ function registerIpcHandlers() {
       {
         commentId: payload?.commentId ?? "",
         prompt: payload?.prompt ?? "",
+        attachments: Array.isArray(payload?.attachments)
+          ? payload.attachments
+          : undefined,
         document: payload?.document ?? {},
       },
     );
@@ -6835,6 +7054,9 @@ function registerIpcHandlers() {
       {
         commentId: payload?.commentId ?? "",
         prompt: payload?.prompt ?? "",
+        attachments: Array.isArray(payload?.attachments)
+          ? payload.attachments
+          : undefined,
         document: payload?.document ?? {},
       },
     );
@@ -6897,6 +7119,27 @@ function registerIpcHandlers() {
     );
   });
 
+  ipcMain.handle("agent:rebaseCommentAnchors", async (_event, payload) => {
+    return writingAgent.rebaseDocAnchors(
+      await historyScope(payload),
+      String(payload?.docKey ?? ""),
+      {
+        prevBody: typeof payload?.prevBody === "string" ? payload.prevBody : "",
+        nextBody: typeof payload?.nextBody === "string" ? payload.nextBody : "",
+        startOffset:
+          typeof payload?.startOffset === "number"
+            ? payload.startOffset
+            : undefined,
+        endOffset:
+          typeof payload?.endOffset === "number" ? payload.endOffset : undefined,
+        replacement:
+          typeof payload?.replacement === "string"
+            ? payload.replacement
+            : undefined,
+      },
+    );
+  });
+
   ipcMain.handle("agent:respondEditApproval", async (_event, payload) => {
     return writingAgent.respondEditApproval(String(payload?.requestId ?? ""), {
       approved: Boolean(payload?.approved),
@@ -6910,6 +7153,13 @@ function registerIpcHandlers() {
       await historyScope(payload),
       String(payload?.fromKey ?? ""),
       String(payload?.toKey ?? ""),
+    );
+  });
+
+  ipcMain.handle("agent:syncLiveDocument", async (_event, payload) => {
+    return writingAgent.syncLiveDocument(
+      String(payload?.docKey ?? ""),
+      payload?.document ?? {},
     );
   });
 }
@@ -7018,31 +7268,14 @@ app.whenReady().then(async () => {
   protocol.handle("studio-asset", async (request) => {
     const workspaceRoot = await getWorkspaceRoot().catch(() => "");
     const localDir = await getLocalWorkspaceDir().catch(() => "");
-    /** @type {string[]} */
-    const candidateDirs = [];
-    const seen = new Set();
-    const addCandidate = (dir) => {
-      if (!dir) return;
-      const resolved = path.resolve(dir);
-      if (seen.has(resolved)) return;
-      seen.add(resolved);
-      candidateDirs.push(resolved);
-    };
-
-    if (
-      typeof activeDraft?.localFilePath === "string" &&
-      activeDraft.localFilePath.trim() &&
-      workspaceRoot
-    ) {
-      const activePath = path.resolve(activeDraft.localFilePath.trim());
-      if (isPathInsideDir(workspaceRoot, activePath)) {
-        addCandidate(path.dirname(activePath));
-      }
-    }
-    addCandidate(localDir);
-    for (const dir of workspaceWatchers.keys()) {
-      addCandidate(dir);
-    }
+    const candidateDirs = collectStudioAssetCandidateDirs({
+      localFilePath:
+        typeof activeDraft?.localFilePath === "string"
+          ? activeDraft.localFilePath
+          : null,
+      workspaceRoot,
+      localDir,
+    });
 
     if (candidateDirs.length === 0) {
       return new Response("Forbidden", { status: 403 });
@@ -7120,35 +7353,25 @@ app.whenReady().then(async () => {
     },
     applyDraftPatch: async (patch) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
+        const ipcRes = await requestRendererAction(
+          "bridge:apply-draft-patch",
+          "bridge:apply-draft-patch-result",
+          patch,
+        );
+        if (ipcRes?.handled) {
+          if (!ipcRes.result?.ok) {
+            throw new ApiError(
+              ipcRes.result?.code || "CONFLICT",
+              ipcRes.result?.error || ipcRes.error || "Patch conflict",
+              ipcRes.result?.status || 409,
+            );
+          }
+          activeDraft = ipcRes.result.activeDraft;
+          return activeDraft;
+        }
         mainWindow.webContents.send("bridge:draft-patch", patch);
       }
-      const mode = patch.mode === "append" ? "append" : "replace";
-      const next = { ...(activeDraft ?? {}) };
-      if (typeof patch.title === "string") next.title = patch.title;
-      if (typeof patch.summary === "string") next.summary = patch.summary;
-      if (!next.id && typeof patch.status === "string") {
-        next.status = patch.status;
-      }
-      if (Array.isArray(patch.tags)) next.tags = patch.tags;
-      if (patch.publishedAt === null || typeof patch.publishedAt === "string") {
-        next.publishedAt = patch.publishedAt;
-      }
-      if (typeof patch.bibliography === "string") {
-        next.bibliography = patch.bibliography;
-      }
-      if (typeof patch.citationStyle === "string") {
-        next.citationStyle = normalizeCitationStyle(patch.citationStyle);
-      }
-      if (typeof patch.body === "string") {
-        next.body =
-          mode === "append" && typeof next.body === "string" && next.body
-            ? `${next.body.replace(/\n+$/, "")}\n\n${patch.body}`
-            : patch.body;
-      }
-      if (isLivePostStatus(next.status)) {
-        next.hasUnpublishedDraft = true;
-      }
-      next.dirty = true;
+      const next = applyHeadlessBridgePatch(activeDraft, patch);
       activeDraft = next;
       return activeDraft;
     },

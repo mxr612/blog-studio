@@ -151,3 +151,93 @@ export function applyMarkdownEditProposal(
     endOffset,
   };
 }
+
+export type BridgeBodyPatchResult =
+  | { ok: true; changed: boolean; nextBody: string }
+  | { ok: false; code: "VALIDATION_ERROR" | "CONFLICT"; status: 400 | 409; error: string };
+
+export function applyBridgeBodyPatch(
+  prevBody: string,
+  patch: Record<string, unknown>,
+): BridgeBodyPatchResult {
+  const hasEditsArray = Array.isArray(patch?.edits);
+  const hasSingleTarget = typeof patch?.targetText === "string";
+  const hasBody = typeof patch?.body === "string";
+
+  if ((hasEditsArray || hasSingleTarget) && hasBody) {
+    return {
+      ok: false,
+      code: "VALIDATION_ERROR",
+      status: 400,
+      error: "不能同时传入 body 与局部替换字段（edits / targetText）。",
+    };
+  }
+
+  if (hasEditsArray || hasSingleTarget) {
+    const editsList = hasEditsArray
+      ? (patch.edits as unknown[])
+      : [
+          {
+            targetText: patch.targetText,
+            replacement: patch.replacement,
+            contextBefore: patch.contextBefore,
+            contextAfter: patch.contextAfter,
+          },
+        ];
+
+    if (editsList.length === 0) {
+      return { ok: true, changed: false, nextBody: prevBody };
+    }
+
+    let working = String(prevBody ?? "");
+    for (let i = 0; i < editsList.length; i += 1) {
+      const item = editsList[i];
+      if (!item || typeof item !== "object") {
+        return {
+          ok: false,
+          code: "VALIDATION_ERROR",
+          status: 400,
+          error: `第 ${i + 1} 条局部修改格式无效。`,
+        };
+      }
+      const rec = item as Record<string, unknown>;
+      const res = applyMarkdownEditProposal(working, {
+        targetText: typeof rec.targetText === "string" ? rec.targetText : "",
+        replacement: typeof rec.replacement === "string" ? rec.replacement : "",
+        contextBefore:
+          typeof rec.contextBefore === "string" ? rec.contextBefore : null,
+        contextAfter:
+          typeof rec.contextAfter === "string" ? rec.contextAfter : null,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          code: "CONFLICT",
+          status: 409,
+          error: res.message,
+        };
+      }
+      working = res.nextBody;
+    }
+
+    return {
+      ok: true,
+      changed: working !== prevBody,
+      nextBody: working,
+    };
+  }
+
+  if (hasBody) {
+    const nextBody =
+      patch.mode === "append" && prevBody
+        ? `${prevBody.replace(/\n+$/, "")}\n\n${String(patch.body)}`
+        : String(patch.body);
+    return {
+      ok: true,
+      changed: nextBody !== prevBody,
+      nextBody,
+    };
+  }
+
+  return { ok: true, changed: false, nextBody: prevBody };
+}
