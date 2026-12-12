@@ -2004,7 +2004,30 @@ textarea {
 
 .crepe-host .milkdown .ProseMirror img {
   max-width: 100%;
+  height: auto;
   border-radius: 8px;
+}
+
+.crepe-host .milkdown .milkdown-image-inline {
+  max-width: 100%;
+}
+
+.crepe-host .milkdown .milkdown-image-block > .image-wrapper {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.crepe-host .milkdown .milkdown-image-block > .image-wrapper img {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  height: auto !important;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.crepe-host .milkdown .milkdown-image-block > .image-wrapper > .image-resize-handle {
+  display: none;
 }
 
 .crepe-host .milkdown .mermaid-preview {
