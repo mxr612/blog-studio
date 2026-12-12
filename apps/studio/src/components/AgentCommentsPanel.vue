@@ -27,9 +27,49 @@
           transform: `translateY(${layoutResult.tops['__composer__'] ?? 0}px)`,
         }"
       >
-        <form class="agent-composer-card" @submit.prevent="submitNewComment">
+        <form
+          class="agent-composer-card"
+          :class="{ 'is-drag-over': dragOverComposer }"
+          @submit.prevent="submitNewComment"
+          @dragenter="onComposerDragEnter"
+          @dragover="onComposerDragOver"
+          @dragleave="onComposerDragLeave"
+          @drop="onComposerDrop"
+        >
           <div v-if="composerMode === 'document'" class="agent-composer-top">
             <span class="badge">全文评论</span>
+          </div>
+
+          <div v-if="newCommentAttachments.length > 0" class="agent-attachment-strip">
+            <div
+              v-for="att in newCommentAttachments"
+              :key="att.id"
+              class="agent-attachment-chip"
+              :class="`is-${att.kind}`"
+              :title="att.name"
+            >
+              <img
+                v-if="att.kind === 'image' && att.previewUrl"
+                :src="att.previewUrl"
+                :alt="att.name"
+                class="agent-attachment-thumb"
+              />
+              <span v-else class="agent-attachment-ext">{{
+                fileExtLabel(att.name)
+              }}</span>
+              <span class="agent-attachment-name truncate">{{ att.name }}</span>
+              <span class="agent-attachment-size">{{
+                formatAttachmentSize(att.size)
+              }}</span>
+              <button
+                type="button"
+                class="agent-attachment-remove"
+                aria-label="移除附件"
+                @click="removeNewCommentAttachment(att.id)"
+              >
+                ×
+              </button>
+            </div>
           </div>
 
           <textarea
@@ -39,11 +79,12 @@
             rows="3"
             :placeholder="
               composerMode === 'selection'
-                ? '输入针对该段选区的修改意见、润色要求或提问（Enter 发送，Shift+Enter 换行）...'
-                : '输入针对全篇文章的审校、结构或风格问题（Enter 发送，Shift+Enter 换行）...'
+                ? '输入针对该段选区的修改意见或提问，可直接粘贴或拖入图片/文件（Enter 发送）...'
+                : '输入针对全篇文章的审校或风格问题，可直接粘贴或拖入图片/文件（Enter 发送）...'
             "
             :disabled="creatingComment"
             @keydown="onNewCommentKeydown"
+            @paste="onNewCommentPaste"
           />
           <div v-if="composerError" class="agent-error-text">
             {{ composerError }}
@@ -94,7 +135,10 @@
               <button
                 class="btn btn-primary btn-xs"
                 type="submit"
-                :disabled="creatingComment || !newCommentPrompt.trim()"
+                :disabled="
+                  creatingComment ||
+                  (!newCommentPrompt.trim() && newCommentAttachments.length === 0)
+                "
               >
                 {{ creatingComment ? "发送中..." : "发送" }}
               </button>
@@ -121,7 +165,12 @@
           class="agent-card-expanded"
           :class="{
             'is-focused': !composerVisible && selectedCommentId === thread.id,
+            'is-drag-over': Boolean(dragOverThreadMap[thread.id]),
           }"
+          @dragenter="onThreadDragEnter(thread.id, $event)"
+          @dragover="onThreadDragOver(thread.id, $event)"
+          @dragleave="onThreadDragLeave(thread.id)"
+          @drop="onThreadDrop(thread.id, $event)"
         >
           <div
             v-if="thread.scopeType === 'document'"
@@ -172,9 +221,38 @@
                     </div>
 
                     <!-- User message -->
-                    <div v-if="msg.role === 'user'" class="agent-msg-body">
-                      {{ msg.text }}
-                    </div>
+                    <template v-if="msg.role === 'user'">
+                      <div v-if="msg.text" class="agent-msg-body">
+                        {{ msg.text }}
+                      </div>
+                      <div
+                        v-if="msg.attachments && msg.attachments.length > 0"
+                        class="agent-msg-attachments"
+                      >
+                        <template v-for="att in msg.attachments" :key="att.id">
+                          <img
+                            v-if="att.kind === 'image' && att.previewUrl"
+                            :src="att.previewUrl"
+                            :alt="att.name"
+                            :title="att.name"
+                            class="agent-msg-attachment-img"
+                          />
+                          <span
+                            v-else
+                            class="agent-msg-attachment-file"
+                            :title="att.localPath || att.name"
+                          >
+                            <span class="agent-attachment-ext">{{
+                              att.kind === "image" ? "IMG" : fileExtLabel(att.name)
+                            }}</span>
+                            <span class="truncate">{{ att.name }}</span>
+                            <span class="agent-attachment-size">{{
+                              formatAttachmentSize(att.size)
+                            }}</span>
+                          </span>
+                        </template>
+                      </div>
+                    </template>
 
                     <!-- Persisted Assistant Message: Collapsed Process Group -> Reply Text -> Bottom Proposals -->
                     <template v-else-if="msg.blocks && msg.blocks.length > 0">
@@ -398,6 +476,13 @@
                                   }}</pre>
                                 </div>
                                 <div
+                                  v-if="prop.bibtex"
+                                  class="agent-diff-block is-bib"
+                                >
+                                  <span class="agent-diff-sign">Bib</span>
+                                  <pre>{{ prop.bibtex }}</pre>
+                                </div>
+                                <div
                                   v-if="prop.status === 'pending'"
                                   class="agent-diff-actions"
                                 >
@@ -529,6 +614,13 @@
                       <pre>{{ proposal.replacement || "（删除该段）" }}</pre>
                     </div>
                     <div
+                      v-if="proposal.bibtex"
+                      class="agent-diff-block is-bib"
+                    >
+                      <span class="agent-diff-sign">Bib</span>
+                      <pre>{{ proposal.bibtex }}</pre>
+                    </div>
+                    <div
                       v-if="proposal.status === 'pending'"
                       class="agent-diff-actions"
                     >
@@ -583,9 +675,38 @@
                       {{ item.role === "user" ? "我" : "助手" }}
                     </span>
                   </div>
-                  <div v-if="item.role === 'user'" class="agent-msg-body">
-                    {{ item.text }}
-                  </div>
+                  <template v-if="item.role === 'user'">
+                    <div v-if="item.text" class="agent-msg-body">
+                      {{ item.text }}
+                    </div>
+                    <div
+                      v-if="item.attachments && item.attachments.length > 0"
+                      class="agent-msg-attachments"
+                    >
+                      <template v-for="att in item.attachments" :key="att.id">
+                        <img
+                          v-if="att.kind === 'image' && att.previewUrl"
+                          :src="att.previewUrl"
+                          :alt="att.name"
+                          :title="att.name"
+                          class="agent-msg-attachment-img"
+                        />
+                        <span
+                          v-else
+                          class="agent-msg-attachment-file"
+                          :title="att.localPath || att.name"
+                        >
+                          <span class="agent-attachment-ext">{{
+                            att.kind === "image" ? "IMG" : fileExtLabel(att.name)
+                          }}</span>
+                          <span class="truncate">{{ att.name }}</span>
+                          <span class="agent-attachment-size">{{
+                            formatAttachmentSize(att.size)
+                          }}</span>
+                        </span>
+                      </template>
+                    </div>
+                  </template>
                   <template v-else>
                     <template
                       v-for="parts in [partitionLiveBlocks(item.blocks)]"
@@ -863,6 +984,32 @@
                       <pre>{{ req.command || "" }}</pre>
                     </div>
                   </template>
+                  <template v-else-if="req.kind === 'bibliography'">
+                    <div class="agent-diff-head">
+                      <span class="agent-diff-title">{{
+                        req.bibAction === "remove"
+                          ? "请求移除参考文献"
+                          : "请求写入参考文献"
+                      }}</span>
+                      <span class="badge badge-modified">待确认</span>
+                    </div>
+                    <div v-if="req.rationale" class="agent-diff-rationale">
+                      {{ req.rationale }}
+                    </div>
+                    <div
+                      v-if="req.bibAction === 'remove'"
+                      class="agent-diff-block is-del"
+                    >
+                      <span class="agent-diff-sign">-</span>
+                      <pre>{{
+                        (req.bibKeys ?? []).map((k) => `@${k}`).join(", ")
+                      }}</pre>
+                    </div>
+                    <div v-else class="agent-diff-block is-bib">
+                      <span class="agent-diff-sign">Bib</span>
+                      <pre>{{ req.bibtex || "" }}</pre>
+                    </div>
+                  </template>
                   <template v-else>
                     <div class="agent-diff-head">
                       <span class="agent-diff-title">请求直接编辑正文</span>
@@ -919,7 +1066,34 @@
                       <span class="agent-steer-pill">待插入 · 本轮调用结束后</span>
                     </span>
                   </div>
-                  <div class="agent-msg-body">{{ steer.text }}</div>
+                  <div v-if="steer.text" class="agent-msg-body">{{ steer.text }}</div>
+                  <div
+                    v-if="steer.attachments && steer.attachments.length > 0"
+                    class="agent-msg-attachments"
+                  >
+                    <template v-for="att in steer.attachments" :key="att.id">
+                      <img
+                        v-if="att.kind === 'image' && att.previewUrl"
+                        :src="att.previewUrl"
+                        :alt="att.name"
+                        :title="att.name"
+                        class="agent-msg-attachment-img"
+                      />
+                      <span
+                        v-else
+                        class="agent-msg-attachment-file"
+                        :title="att.localPath || att.name"
+                      >
+                        <span class="agent-attachment-ext">{{
+                          att.kind === "image" ? "IMG" : fileExtLabel(att.name)
+                        }}</span>
+                        <span class="truncate">{{ att.name }}</span>
+                        <span class="agent-attachment-size">{{
+                          formatAttachmentSize(att.size)
+                        }}</span>
+                      </span>
+                    </template>
+                  </div>
                 </div>
               </template>
             </div>
@@ -941,17 +1115,52 @@
             <div v-if="panelErrorsMap[thread.id]" class="agent-error-text">
               {{ panelErrorsMap[thread.id] }}
             </div>
+            <div
+              v-if="(replyAttachmentsMap[thread.id] ?? []).length > 0"
+              class="agent-attachment-strip"
+            >
+              <div
+                v-for="att in replyAttachmentsMap[thread.id]"
+                :key="att.id"
+                class="agent-attachment-chip"
+                :class="`is-${att.kind}`"
+                :title="att.name"
+              >
+                <img
+                  v-if="att.kind === 'image' && att.previewUrl"
+                  :src="att.previewUrl"
+                  :alt="att.name"
+                  class="agent-attachment-thumb"
+                />
+                <span v-else class="agent-attachment-ext">{{
+                  fileExtLabel(att.name)
+                }}</span>
+                <span class="agent-attachment-name truncate">{{ att.name }}</span>
+                <span class="agent-attachment-size">{{
+                  formatAttachmentSize(att.size)
+                }}</span>
+                <button
+                  type="button"
+                  class="agent-attachment-remove"
+                  aria-label="移除附件"
+                  @click="removeReplyAttachment(thread.id, att.id)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
             <textarea
               :value="replyPromptsMap[thread.id] ?? ''"
               class="agent-textarea"
               rows="2"
               :placeholder="
                 isThreadStreaming(thread.id)
-                  ? '生成中可直接插话，将在本轮调用结束后插入（Enter 发送）...'
-                  : '继续回复或补充要求（Enter 发送，Shift+Enter 换行）...'
+                  ? '生成中可直接插话，可粘贴或拖入图片/文件（Enter 发送）...'
+                  : '继续回复或补充要求，可粘贴或拖入图片/文件（Enter 发送）...'
               "
               @input="onReplyInput(thread.id, $event)"
               @keydown="onReplyKeydown(thread.id, $event)"
+              @paste="onReplyPaste(thread.id, $event)"
             />
             <div
               v-if="
@@ -1018,7 +1227,10 @@
                 <button
                   type="submit"
                   class="btn btn-primary btn-xs"
-                  :disabled="!(replyPromptsMap[thread.id] ?? '').trim()"
+                  :disabled="
+                    !(replyPromptsMap[thread.id] ?? '').trim() &&
+                    (replyAttachmentsMap[thread.id] ?? []).length === 0
+                  "
                 >
                   {{ isThreadStreaming(thread.id) ? "插话" : "发送" }}
                 </button>
@@ -1144,6 +1356,7 @@ import type {
   AgentDocumentSnapshotInput,
   AgentEditPermission,
   AgentEditProposal,
+  AgentMessageAttachmentView,
   AgentSettingsSource,
   AgentSettingsView,
   AgentStreamEvent,
@@ -1152,6 +1365,15 @@ import type {
   LocalPiConfigView,
   SelectionAnchor,
 } from "../types/studio";
+import {
+  extractFilesFromDataTransfer,
+  formatAttachmentSize,
+  hasDraggedFiles,
+  readComposerFiles,
+  toAttachmentInputs,
+  toAttachmentViews,
+  type AgentComposerAttachment,
+} from "../utils/agent-attachments";
 import { renderAgentMarkdown } from "../utils/agent-markdown";
 import {
   computeAnchoredCommentLayout,
@@ -1222,10 +1444,13 @@ type LiveTurnBlock =
 interface PendingApprovalItem {
   requestId: string;
   toolCallId: string;
-  kind?: "edit" | "bash";
+  kind?: "edit" | "bash" | "bibliography";
   toolName?: string;
   command?: string;
   cwd?: string;
+  bibAction?: "upsert" | "remove";
+  bibtex?: string;
+  bibKeys?: string[];
   targetText: string;
   replacement: string;
   rationale: string;
@@ -1242,18 +1467,21 @@ type LiveHistoryItem =
       role: "user";
       steerId: string;
       text: string;
+      attachments?: AgentMessageAttachmentView[];
       timestamp: number;
     };
 
 interface QueuedSteerItem {
   steerId: string;
   text: string;
+  attachments?: AgentMessageAttachmentView[];
   timestamp: number;
 }
 
 const props = defineProps<{
   docKey: string;
   docTitle: string;
+  docSummary?: string;
   docTags: string[];
   docBody: string;
   docRevision: number;
@@ -1295,6 +1523,12 @@ const isNearBottomMap = ref<Record<string, boolean>>({});
 const scrollRefsById = new Map<string, HTMLElement>();
 
 const newCommentPrompt = ref("");
+const newCommentAttachments = ref<AgentComposerAttachment[]>([]);
+const replyAttachmentsMap = ref<Record<string, AgentComposerAttachment[]>>({});
+const dragOverComposer = ref(false);
+const dragOverThreadMap = ref<Record<string, boolean>>({});
+let composerDragDepth = 0;
+const threadDragDepthMap = new Map<string, number>();
 const composerError = ref("");
 const composerEditPermission = ref<AgentEditPermission>(
   props.defaultEditPermission,
@@ -1981,6 +2215,7 @@ async function onMarkdownClick(event: MouseEvent) {
 function buildDocumentSnapshot(): AgentDocumentSnapshotInput {
   return {
     title: String(props.docTitle ?? ""),
+    summary: String(props.docSummary ?? ""),
     tags: [...(props.docTags ?? [])],
     body: String(props.docBody ?? ""),
     docRevision: Number(props.docRevision ?? 0),
@@ -2437,8 +2672,169 @@ async function updateThreadSettings(
   }
 }
 
+function resolveAttachmentLocalPath(file: File): string {
+  return window.studio?.getPathForFile?.(file) ?? "";
+}
+
+function fileExtLabel(name: string): string {
+  const m = /\.([a-z0-9]+)$/i.exec(String(name ?? "").trim());
+  const ext = m?.[1]?.toUpperCase() ?? "FILE";
+  return ext.slice(0, 5);
+}
+
+async function addComposerAttachments(files: File[]) {
+  const res = await readComposerFiles(
+    files,
+    newCommentAttachments.value,
+    resolveAttachmentLocalPath,
+  );
+  if (res.added.length > 0) {
+    newCommentAttachments.value = [...newCommentAttachments.value, ...res.added];
+  }
+  if (res.error) {
+    composerError.value = res.error;
+  }
+}
+
+async function addReplyAttachments(commentId: string, files: File[]) {
+  const existing = replyAttachmentsMap.value[commentId] ?? [];
+  const res = await readComposerFiles(
+    files,
+    existing,
+    resolveAttachmentLocalPath,
+  );
+  if (res.added.length > 0) {
+    replyAttachmentsMap.value = {
+      ...replyAttachmentsMap.value,
+      [commentId]: [...existing, ...res.added],
+    };
+  }
+  if (res.error) {
+    panelErrorsMap.value = {
+      ...panelErrorsMap.value,
+      [commentId]: res.error,
+    };
+  }
+}
+
+function removeNewCommentAttachment(attId: string) {
+  newCommentAttachments.value = newCommentAttachments.value.filter(
+    (a) => a.id !== attId,
+  );
+}
+
+function removeReplyAttachment(commentId: string, attId: string) {
+  const remaining = (replyAttachmentsMap.value[commentId] ?? []).filter(
+    (a) => a.id !== attId,
+  );
+  if (remaining.length > 0) {
+    replyAttachmentsMap.value = {
+      ...replyAttachmentsMap.value,
+      [commentId]: remaining,
+    };
+  } else if (commentId in replyAttachmentsMap.value) {
+    const { [commentId]: _removed, ...rest } = replyAttachmentsMap.value;
+    replyAttachmentsMap.value = rest;
+  }
+}
+
+function onNewCommentPaste(event: ClipboardEvent) {
+  const files = extractFilesFromDataTransfer(event.clipboardData);
+  if (files.length === 0) return;
+  event.preventDefault();
+  void addComposerAttachments(files);
+}
+
+function onReplyPaste(commentId: string, event: ClipboardEvent) {
+  const files = extractFilesFromDataTransfer(event.clipboardData);
+  if (files.length === 0) return;
+  event.preventDefault();
+  void addReplyAttachments(commentId, files);
+}
+
+function onComposerDragEnter(event: DragEvent) {
+  if (!hasDraggedFiles(event.dataTransfer)) return;
+  event.preventDefault();
+  composerDragDepth += 1;
+  dragOverComposer.value = true;
+}
+
+function onComposerDragOver(event: DragEvent) {
+  if (!hasDraggedFiles(event.dataTransfer)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  dragOverComposer.value = true;
+}
+
+function onComposerDragLeave() {
+  composerDragDepth = Math.max(0, composerDragDepth - 1);
+  if (composerDragDepth === 0) {
+    dragOverComposer.value = false;
+  }
+}
+
+function onComposerDrop(event: DragEvent) {
+  composerDragDepth = 0;
+  dragOverComposer.value = false;
+  if (!hasDraggedFiles(event.dataTransfer)) return;
+  event.preventDefault();
+  const files = extractFilesFromDataTransfer(event.dataTransfer);
+  if (files.length > 0) {
+    void addComposerAttachments(files);
+  }
+}
+
+function onThreadDragEnter(commentId: string, event: DragEvent) {
+  if (!hasDraggedFiles(event.dataTransfer)) return;
+  event.preventDefault();
+  threadDragDepthMap.set(
+    commentId,
+    (threadDragDepthMap.get(commentId) ?? 0) + 1,
+  );
+  dragOverThreadMap.value = { ...dragOverThreadMap.value, [commentId]: true };
+}
+
+function onThreadDragOver(commentId: string, event: DragEvent) {
+  if (!hasDraggedFiles(event.dataTransfer)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  if (!dragOverThreadMap.value[commentId]) {
+    dragOverThreadMap.value = { ...dragOverThreadMap.value, [commentId]: true };
+  }
+}
+
+function onThreadDragLeave(commentId: string) {
+  const nextDepth = Math.max(0, (threadDragDepthMap.get(commentId) ?? 0) - 1);
+  if (nextDepth === 0) {
+    threadDragDepthMap.delete(commentId);
+    if (commentId in dragOverThreadMap.value) {
+      const { [commentId]: _removed, ...rest } = dragOverThreadMap.value;
+      dragOverThreadMap.value = rest;
+    }
+  } else {
+    threadDragDepthMap.set(commentId, nextDepth);
+  }
+}
+
+function onThreadDrop(commentId: string, event: DragEvent) {
+  threadDragDepthMap.delete(commentId);
+  if (commentId in dragOverThreadMap.value) {
+    const { [commentId]: _removed, ...rest } = dragOverThreadMap.value;
+    dragOverThreadMap.value = rest;
+  }
+  if (!hasDraggedFiles(event.dataTransfer)) return;
+  event.preventDefault();
+  const files = extractFilesFromDataTransfer(event.dataTransfer);
+  if (files.length > 0) {
+    void addReplyAttachments(commentId, files);
+  }
+}
+
 function cancelComposer() {
   newCommentPrompt.value = "";
+  newCommentAttachments.value = [];
+  composerDragDepth = 0;
+  dragOverComposer.value = false;
   composerError.value = "";
   emit("clear-document-composer");
   emit("clear-pending-selection");
@@ -2452,6 +2848,15 @@ function clonePlainAnchor(anchor: SelectionAnchor | null) {
     suffix: String(anchor.suffix ?? ""),
     headingPath: [...(anchor.headingPath ?? [])],
     approxCharOffset: Number(anchor.approxCharOffset ?? 0),
+    ...(typeof anchor.blockBefore === "string"
+      ? { blockBefore: anchor.blockBefore }
+      : {}),
+    ...(typeof anchor.blockAfter === "string"
+      ? { blockAfter: anchor.blockAfter }
+      : {}),
+    ...(typeof anchor.docRatio === "number" && Number.isFinite(anchor.docRatio)
+      ? { docRatio: anchor.docRatio }
+      : {}),
   };
 }
 
@@ -2469,8 +2874,11 @@ function isPlainEnterSubmit(event: KeyboardEvent): boolean {
 
 async function submitNewComment() {
   const prompt = newCommentPrompt.value.trim();
+  const pendingAtts = newCommentAttachments.value;
   const mode = composerMode.value;
-  if (!prompt || !mode || creatingComment.value) return;
+  if ((!prompt && pendingAtts.length === 0) || !mode || creatingComment.value) {
+    return;
+  }
 
   if (!props.settingsConfigured) {
     emit("open-settings");
@@ -2504,12 +2912,18 @@ async function submitNewComment() {
           }
         : {}),
       prompt,
+      ...(pendingAtts.length > 0
+        ? { attachments: toAttachmentInputs(pendingAtts) }
+        : {}),
       clientRequestId: reqId,
       document: buildDocumentSnapshot(),
     });
     createdCommentId = detail.id;
     if (docKeyAtSubmit !== props.docKey) return;
     newCommentPrompt.value = "";
+    newCommentAttachments.value = [];
+    composerDragDepth = 0;
+    dragOverComposer.value = false;
     creatingCommentStreamActive.value = false;
     clearStreamState(streamKey(docKeyAtSubmit, detail.id));
     emit("clear-document-composer");
@@ -2540,6 +2954,7 @@ async function executeNormalReply(
   docKeyAtSubmit: string,
   commentId: string,
   prompt: string,
+  pendingAtts: AgentComposerAttachment[],
 ) {
   const existing = detailsMap.value[commentId];
   if (existing) {
@@ -2553,6 +2968,9 @@ async function executeNormalReply(
             id: `pending_u_${Date.now()}`,
             role: "user",
             text: prompt,
+            ...(pendingAtts.length > 0
+              ? { attachments: toAttachmentViews(pendingAtts) }
+              : {}),
             timestamp: Date.now(),
           },
         ],
@@ -2566,6 +2984,9 @@ async function executeNormalReply(
       docKey: docKeyAtSubmit,
       commentId,
       prompt,
+      ...(pendingAtts.length > 0
+        ? { attachments: toAttachmentInputs(pendingAtts) }
+        : {}),
       document: buildDocumentSnapshot(),
     });
     if (docKeyAtSubmit !== props.docKey) return;
@@ -2589,8 +3010,17 @@ async function executeNormalReply(
       ...panelErrorsMap.value,
       [commentId]: err instanceof Error ? err.message : String(err),
     };
-    if (!(replyPromptsMap.value[commentId] ?? "")) {
+    if (prompt && !(replyPromptsMap.value[commentId] ?? "")) {
       replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: prompt };
+    }
+    if (
+      pendingAtts.length > 0 &&
+      (replyAttachmentsMap.value[commentId] ?? []).length === 0
+    ) {
+      replyAttachmentsMap.value = {
+        ...replyAttachmentsMap.value,
+        [commentId]: pendingAtts,
+      };
     }
     if (docKeyAtSubmit === props.docKey) {
       await loadThreadDetail(commentId);
@@ -2600,7 +3030,8 @@ async function executeNormalReply(
 
 async function submitReply(commentId: string) {
   const prompt = (replyPromptsMap.value[commentId] ?? "").trim();
-  if (!prompt) return;
+  const pendingAtts = replyAttachmentsMap.value[commentId] ?? [];
+  if (!prompt && pendingAtts.length === 0) return;
 
   if (!props.settingsConfigured) {
     emit("open-settings");
@@ -2614,6 +3045,10 @@ async function submitReply(commentId: string) {
   const docKeyAtSubmit = props.docKey;
   const wasStreaming = isThreadStreaming(commentId);
   replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: "" };
+  if (commentId in replyAttachmentsMap.value) {
+    const { [commentId]: _removedAtts, ...restAtts } = replyAttachmentsMap.value;
+    replyAttachmentsMap.value = restAtts;
+  }
   isNearBottomMap.value[commentId] = true;
 
   if (wasStreaming) {
@@ -2622,6 +3057,9 @@ async function submitReply(commentId: string) {
         docKey: docKeyAtSubmit,
         commentId,
         prompt,
+        ...(pendingAtts.length > 0
+          ? { attachments: toAttachmentInputs(pendingAtts) }
+          : {}),
         document: buildDocumentSnapshot(),
       });
       if (docKeyAtSubmit !== props.docKey) return;
@@ -2629,20 +3067,29 @@ async function submitReply(commentId: string) {
         await scrollMessagesToBottom(commentId, true);
         return;
       }
-      await executeNormalReply(docKeyAtSubmit, commentId, prompt);
+      await executeNormalReply(docKeyAtSubmit, commentId, prompt, pendingAtts);
     } catch (err) {
       panelErrorsMap.value = {
         ...panelErrorsMap.value,
         [commentId]: err instanceof Error ? err.message : String(err),
       };
-      if (!(replyPromptsMap.value[commentId] ?? "")) {
+      if (prompt && !(replyPromptsMap.value[commentId] ?? "")) {
         replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: prompt };
+      }
+      if (
+        pendingAtts.length > 0 &&
+        (replyAttachmentsMap.value[commentId] ?? []).length === 0
+      ) {
+        replyAttachmentsMap.value = {
+          ...replyAttachmentsMap.value,
+          [commentId]: pendingAtts,
+        };
       }
     }
     return;
   }
 
-  await executeNormalReply(docKeyAtSubmit, commentId, prompt);
+  await executeNormalReply(docKeyAtSubmit, commentId, prompt, pendingAtts);
 }
 
 async function stopCurrentTurn(commentId: string) {
@@ -2839,6 +3286,7 @@ function handleAgentEvent(event: AgentStreamEvent) {
           {
             steerId: event.steerId,
             text: event.text,
+            ...(event.attachments ? { attachments: event.attachments } : {}),
             timestamp: event.timestamp,
           },
         ],
@@ -2880,6 +3328,7 @@ function handleAgentEvent(event: AgentStreamEvent) {
       role: "user",
       steerId: event.steerId,
       text: event.text,
+      ...(event.attachments ? { attachments: event.attachments } : {}),
       timestamp: event.timestamp,
     });
     liveHistoryMap.value = { ...liveHistoryMap.value, [key]: nextHistory };
@@ -2970,6 +3419,9 @@ function handleAgentEvent(event: AgentStreamEvent) {
             toolName: event.toolName,
             command: event.command,
             cwd: event.cwd,
+            bibAction: event.bibAction,
+            bibtex: event.bibtex,
+            bibKeys: event.bibKeys,
             targetText: event.targetText,
             replacement: event.replacement,
             rationale: event.rationale,
@@ -3071,8 +3523,14 @@ watch(
   (nextDocKey, prevDocKey) => {
     pendingEditedBody = null;
     newCommentPrompt.value = "";
+    newCommentAttachments.value = [];
+    composerDragDepth = 0;
+    dragOverComposer.value = false;
     composerError.value = "";
     replyPromptsMap.value = {};
+    replyAttachmentsMap.value = {};
+    threadDragDepthMap.clear();
+    dragOverThreadMap.value = {};
     panelErrorsMap.value = {};
     pendingClientRequestId.value = null;
 
@@ -3145,6 +3603,9 @@ watch(composerVisible, async (visible) => {
     composerModelId.value = defSel.modelId;
     composerError.value = "";
     newCommentPrompt.value = "";
+    newCommentAttachments.value = [];
+    composerDragDepth = 0;
+    dragOverComposer.value = false;
     await nextTick();
     newCommentInputRef.value?.focus();
   }

@@ -3118,6 +3118,38 @@ textarea {
   background: color-mix(in srgb, var(--accent), var(--crepe-color-surface) 88%);
 }
 
+.milkdown .milkdown-image-block.studio-image-block-comment-highlight {
+  border-radius: 8px;
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, #c88719, transparent 22%),
+    0 0 0 1px color-mix(in srgb, #e5a93c, transparent 55%);
+  background: color-mix(in srgb, #e5a93c, var(--crepe-color-surface) 92%);
+  transition:
+    box-shadow 0.15s ease,
+    background 0.15s ease;
+}
+
+.milkdown .milkdown-image-block.studio-image-block-comment-highlight.is-active {
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 0 0 1px color-mix(in srgb, var(--accent), transparent 38%);
+  background: color-mix(in srgb, var(--accent), var(--crepe-color-surface) 90%);
+}
+
+:root.dark .milkdown .milkdown-image-block.studio-image-block-comment-highlight {
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, #e2b56c, transparent 25%),
+    0 0 0 1px color-mix(in srgb, #e2b56c, transparent 60%);
+  background: color-mix(in srgb, #e2b56c, var(--crepe-color-surface) 92%);
+}
+
+:root.dark .milkdown .milkdown-image-block.studio-image-block-comment-highlight.is-active {
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 0 0 1px color-mix(in srgb, var(--accent), transparent 36%);
+  background: color-mix(in srgb, var(--accent), var(--crepe-color-surface) 88%);
+}
+
 .milkdown .studio-block-comment-handle[data-show="false"] {
   opacity: 0;
   pointer-events: none;
@@ -3359,6 +3391,79 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.agent-composer-card.is-drag-over,
+.agent-card-expanded.is-drag-over {
+  border-style: dashed;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent), transparent 78%);
+}
+
+.agent-attachment-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel-alt);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.agent-attachment-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+
+.agent-attachment-ext {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.agent-attachment-name {
+  max-width: 120px;
+  min-width: 0;
+}
+
+.agent-attachment-size {
+  font-size: 10.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.agent-attachment-remove {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 4px;
+}
+
+.agent-attachment-remove:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger), transparent 90%);
 }
 
 .agent-composer-top {
@@ -4291,6 +4396,39 @@ textarea {
   word-break: break-word;
 }
 
+.agent-msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.agent-msg-body + .agent-msg-attachments {
+  margin-top: 6px;
+}
+
+.agent-msg-attachment-img {
+  max-width: 140px;
+  max-height: 96px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  display: block;
+}
+
+.agent-msg-attachment-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-alt);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
 /* Rendered Assistant Markdown */
 .agent-md {
   font-size: 13px;
@@ -4590,6 +4728,13 @@ textarea {
 .agent-diff-block.is-cmd {
   background: var(--code-bg);
   color: var(--text);
+}
+
+.agent-diff-block.is-bib {
+  background: var(--code-bg);
+  color: var(--text);
+  max-height: 160px;
+  overflow-y: auto;
 }
 
 .agent-diff-sign {
