@@ -18,10 +18,10 @@ function makeBaseDoc(overrides: Record<string, unknown> = {}) {
 }
 
 describe("computeLocalSyncStateAgainstWorking", () => {
-  test("linked multi-site hidden post + synced secondary draft returns synced instead of modified", () => {
+  test("linked multi-site hidden post with locally edited summary returns modified without overwriting local", () => {
     const localFile = makeBaseDoc({
       status: "hidden",
-      summary: "来自主站点的 AI 摘要",
+      summary: "本地编辑的摘要",
       updatedAt: "2026-12-09T10:05:00.000Z",
       mtimeMs: Date.parse("2026-12-09T10:05:00.000Z"),
     });
@@ -41,7 +41,8 @@ describe("computeLocalSyncStateAgainstWorking", () => {
       },
     );
 
-    expect(cmp.syncState).toBe("synced");
+    expect(cmp.syncState).toBe("modified");
+    expect(cmp.needsWriteWorking).toBe(false);
   });
 
   test("linked multi-site hidden post with matching summary and newer mtimeMs returns synced without local rewrite", () => {
@@ -148,5 +149,28 @@ describe("computeLocalSyncStateAgainstWorking", () => {
 
     expect(cmp.syncState).toBe("synced");
     expect(cmp.needsWriteWorking).toBe(true);
+  });
+
+  test("single-site post with locally edited summary returns modified without local overwrite", () => {
+    const localFile = makeBaseDoc({
+      status: "published",
+      summary: "作者手动修改的摘要",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+      mtimeMs: Date.parse("2026-12-09T10:05:00.000Z"),
+    });
+    const remoteWorking = makeBaseDoc({
+      status: "published",
+      summary: "服务端原摘要",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+    });
+
+    const cmp = computeLocalSyncStateAgainstWorking(
+      localFile,
+      remoteWorking,
+      5,
+    );
+
+    expect(cmp.syncState).toBe("modified");
+    expect(cmp.needsWriteWorking).toBe(false);
   });
 });

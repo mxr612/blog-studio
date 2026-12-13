@@ -750,4 +750,350 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     expect(getZh.publicSlug).toBe(expectedPublicSlug);
     expect(publicPostPath(getZh)).toBe(`/blog/${expectedPublicSlug}`);
   });
+
+  it("persists summary in staged drafts and allows clearing summary on update", async () => {
+    const store = new MemoryBlogStore();
+    const server = createBlogServer({
+      store,
+      auth: { apiToken: "tok-summary-e2e" },
+    });
+    const headers = {
+      authorization: "Bearer tok-summary-e2e",
+      "content-type": "application/json",
+    };
+
+    const createRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          status: "published",
+          title: "Summary Draft Target",
+          summary: "Initial summary",
+          body: "Initial body content.",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { id: string; summary: string };
+    expect(created.summary).toBe("Initial summary");
+
+    // Same summary on staged draft leaves draft null
+    const noopDraftRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/draft`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          title: "Summary Draft Target",
+          summary: "Initial summary",
+          body: "Initial body content.",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(noopDraftRes.status).toBe(200);
+    expect((await noopDraftRes.json()).draft).toBeNull();
+
+    // Edited summary on staged draft persists without changing live summary
+    const stageSummaryRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/draft`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          title: "Summary Draft Target",
+          summary: "Staged summary",
+          body: "Initial body content.",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(stageSummaryRes.status).toBe(200);
+    const staged = (await stageSummaryRes.json()) as {
+      summary: string;
+      draft: { summary?: string } | null;
+    };
+    expect(staged.summary).toBe("Initial summary");
+    expect(staged.draft?.summary).toBe("Staged summary");
+
+    // Reverting staged summary back to live clears draft
+    const revertDraftRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/draft`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          title: "Summary Draft Target",
+          summary: "Initial summary",
+          body: "Initial body content.",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(revertDraftRes.status).toBe(200);
+    expect((await revertDraftRes.json()).draft).toBeNull();
+
+    // Explicit empty summary on PUT clears summary rather than keeping previous one
+    const clearUpdateRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          status: "published",
+          title: "Summary Draft Target",
+          summary: "",
+          body: "Initial body content.",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(clearUpdateRes.status).toBe(200);
+    expect((await clearUpdateRes.json()).summary).toBe("");
+  });
+
+  it("protects author-written summary from AI overwrite while refreshing AI-generated summary on updates", async () => {
+    const store = new MemoryBlogStore();
+    const pendingTasks: Promise<void>[] = [];
+    let summaryCalls = 0;
+    let translateCalls = 0;
+
+    const aiFetch: typeof globalThis.fetch = async (_input, init) => {
+      const reqBody = JSON.parse(String(init?.body)) as {
+        messages: Array<{ content: string }>;
+      };
+      const sys = reqBody.messages[0]?.content ?? "";
+      const userJson = JSON.parse(reqBody.messages[1]?.content ?? "{}") as {
+        summary?: string;
+      };
+      if (sys.includes("summaries")) {
+        summaryCalls += 1;
+        const n = summaryCalls;
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    zh: `AI 中文摘要 #${n}`,
+                    en: `AI English summary #${n}`,
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      translateCalls += 1;
+      const t = translateCalls;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  title: `Translated Title #${t}`,
+                  summary: `Translated: ${userJson.summary ?? ""}`,
+                  body: `Translated body #${t}`,
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const server = createBlogServer({
+      store,
+      auth: { apiToken: "tok-summary-source" },
+      ai: {
+        apiKey: "sk-test",
+        baseUrl: "https://ai.example.test/v1",
+        model: "test-model",
+        fetch: aiFetch,
+      },
+      onBackgroundTask: (task) => {
+        pendingTasks.push(task);
+      },
+    });
+    const drainTasks = async () => {
+      while (pendingTasks.length > 0) {
+        await Promise.all(pendingTasks.splice(0));
+      }
+    };
+    const headers = {
+      authorization: "Bearer tok-summary-source",
+      "content-type": "application/json",
+    };
+
+    // 1. Create draft with author-written summary -> summarySource = "author"
+    const createRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          status: "draft",
+          title: "中文文章标题",
+          summary: "人工撰写的初始摘要",
+          body: "这是一段包含足够多汉字的中文初始正文，确保语种识别稳定。",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as {
+      id: string;
+      translations?: Record<string, { summarySource?: string }>;
+    };
+    expect(created.translations?.zh?.summarySource).toBe("author");
+    expect(summaryCalls).toBe(0);
+
+    // 2. Publish with body edit while keeping author summary -> AI summary must NOT overwrite it
+    const pubRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          status: "published",
+          title: "中文文章标题",
+          summary: "人工撰写的初始摘要",
+          body: "这是一段修改后的中文正文，包含足够多汉字确保依然识别为中文。",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(pubRes.status).toBe(200);
+    await drainTasks();
+    expect(summaryCalls).toBe(0);
+    expect(translateCalls).toBe(1);
+
+    const afterPub = (await (
+      await server.handle(
+        new Request(`https://example.com/api/admin/posts/${created.id}`, {
+          headers,
+        }),
+      )
+    ).json()) as {
+      summary: string;
+      translations: {
+        zh: { summarySource?: string };
+        en: { summary: string; summarySource?: string; status: string };
+      };
+    };
+    expect(afterPub.summary).toBe("人工撰写的初始摘要");
+    expect(afterPub.translations.zh.summarySource).toBe("author");
+    expect(afterPub.translations.en.status).toBe("ready");
+    expect(afterPub.translations.en.summary).toBe("Translated: 人工撰写的初始摘要");
+    expect(afterPub.translations.en.summarySource).toBe("ai");
+
+    // 3. Clearing summary triggers AI summary generation and marks summarySource = "ai"
+    const clearRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          status: "published",
+          title: "中文文章标题",
+          summary: "",
+          body: "这是一段修改后的中文正文，包含足够多汉字确保依然识别为中文。",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(clearRes.status).toBe(200);
+    await drainTasks();
+    expect(summaryCalls).toBe(1);
+
+    const afterAiSum = (await (
+      await server.handle(
+        new Request(`https://example.com/api/admin/posts/${created.id}`, {
+          headers,
+        }),
+      )
+    ).json()) as {
+      summary: string;
+      translations: { zh: { summarySource?: string } };
+    };
+    expect(afterAiSum.summary).toBe("AI 中文摘要 #1");
+    expect(afterAiSum.translations.zh.summarySource).toBe("ai");
+
+    // 4. Updating body while keeping AI summary refreshes AI summary
+    const bodyUpdateRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          status: "published",
+          title: "中文文章标题",
+          summary: "AI 中文摘要 #1",
+          body: "这是第三次更新后的中文正文，包含足够多汉字继续作为中文文章。",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(bodyUpdateRes.status).toBe(200);
+    await drainTasks();
+    expect(summaryCalls).toBe(2);
+
+    const afterAiRefresh = (await (
+      await server.handle(
+        new Request(`https://example.com/api/admin/posts/${created.id}`, {
+          headers,
+        }),
+      )
+    ).json()) as {
+      summary: string;
+      translations: { zh: { summarySource?: string } };
+    };
+    expect(afterAiRefresh.summary).toBe("AI 中文摘要 #2");
+    expect(afterAiRefresh.translations.zh.summarySource).toBe("ai");
+
+    // 5. Manually editing the AI summary promotes it to "author" and protects future body updates
+    const manualOverrideRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          status: "published",
+          title: "中文文章标题",
+          summary: "作者接管后的摘要",
+          body: "这是第三次更新后的中文正文，包含足够多汉字继续作为中文文章。",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(manualOverrideRes.status).toBe(200);
+    await drainTasks();
+    expect(summaryCalls).toBe(2);
+
+    const protectedBodyEditRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          status: "published",
+          title: "中文文章标题",
+          summary: "作者接管后的摘要",
+          body: "这是第四次更新后的中文正文，包含足够多汉字仍不应覆盖人工摘要。",
+          tags: ["notes"],
+        }),
+      }),
+    );
+    expect(protectedBodyEditRes.status).toBe(200);
+    await drainTasks();
+    expect(summaryCalls).toBe(2);
+
+    const finalPost = (await (
+      await server.handle(
+        new Request(`https://example.com/api/admin/posts/${created.id}`, {
+          headers,
+        }),
+      )
+    ).json()) as {
+      summary: string;
+      translations: { zh: { summarySource?: string } };
+    };
+    expect(finalPost.summary).toBe("作者接管后的摘要");
+    expect(finalPost.translations.zh.summarySource).toBe("author");
+  });
 });

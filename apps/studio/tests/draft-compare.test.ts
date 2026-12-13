@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { draftMatchesPublished } from "@mxr612/blog-sdk/server";
 import {
+  isBlankDraft,
   normalizeBodyForCompare,
   stagedDraftMatchesLive,
 } from "@mxr612/blog-cli/draft-compare";
@@ -89,5 +90,46 @@ describe("draft vs live comparison (server and Studio agree)", () => {
         liveWithBib,
       ),
     ).toBe(false);
+  });
+
+  it("compares summary when draft supplies it and ignores summary when omitted", () => {
+    const liveWithSummary = { ...live, summary: "原有摘要" };
+    expect(draftMatchesPublished(reserialised, liveWithSummary)).toBe(true);
+    expect(stagedDraftMatchesLive(reserialised, liveWithSummary)).toBe(true);
+
+    expect(
+      draftMatchesPublished(
+        { ...reserialised, summary: "  原有摘要 " },
+        liveWithSummary,
+      ),
+    ).toBe(true);
+    expect(
+      stagedDraftMatchesLive(
+        { ...reserialised, summary: "  原有摘要 " },
+        liveWithSummary,
+      ),
+    ).toBe(true);
+
+    expect(
+      draftMatchesPublished(
+        { ...reserialised, summary: "修改后的摘要" },
+        liveWithSummary,
+      ),
+    ).toBe(false);
+    expect(
+      stagedDraftMatchesLive(
+        { ...reserialised, summary: "" },
+        liveWithSummary,
+      ),
+    ).toBe(false);
+  });
+
+  it("treats non-empty summary as non-blank in isBlankDraft", () => {
+    expect(
+      isBlankDraft({ title: "", summary: "只有摘要", body: "", tags: [] }),
+    ).toBe(false);
+    expect(
+      isBlankDraft({ title: "", summary: "   ", body: "", tags: [] }),
+    ).toBe(true);
   });
 });

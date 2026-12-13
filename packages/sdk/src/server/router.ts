@@ -488,6 +488,9 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           ? null
           : {
               title: parsed.title,
+              ...(parsed.summary !== undefined
+                ? { summary: parsed.summary }
+                : {}),
               body: parsed.body,
               tags: parsed.tags,
               publishedAt: parsed.publishedAt
@@ -628,6 +631,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         ...author.translations,
         [author.target]: {
           ...translated,
+          ...(translated.summary.trim() ? { summarySource: "ai" as const } : {}),
           source: "ai" as const,
           status: "ready" as const,
           contentHash: author.sourceHash,
@@ -660,11 +664,14 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         const input = validatePostInput(rawBody);
         const contentChanged =
           current.title !== input.title || current.body !== input.body;
-        const { effectiveSummary, regenerateSummary } = resolveUpdateSummary({
-          rawSummary: rawBody.summary,
-          currentSummary: current.summary,
-          contentChanged,
-        });
+        const { effectiveSummary, summarySource, regenerateSummary } =
+          resolveUpdateSummary({
+            rawSummary: rawBody.summary,
+            currentSummary: current.summary,
+            contentChanged,
+            existingTranslations: current.translations,
+            sourceLocale: current.sourceLocale,
+          });
         const now = new Date().toISOString();
         const publishedAt = resolvePublishedAt({
           status: input.status,
@@ -693,6 +700,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
             summary: effectiveSummary,
             body: input.body,
             now,
+            summarySource,
           });
         const nextSlug = resolvePostSlug({
           currentSlug: current.slug,

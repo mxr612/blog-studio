@@ -46,7 +46,7 @@ export function postsContentDiffers(local, remote) {
 /**
  * Compare a local Markdown file against a remote site's working post snapshot.
  * For multi-site linked documents (`ignoreStatus: true`), post visibility status
- * and AI summaries are owned per site rather than by the shared local file.
+ * is owned per site rather than by the shared local file.
  */
 export function computeLocalSyncStateAgainstWorking(
   localFile,
@@ -68,39 +68,41 @@ export function computeLocalSyncStateAgainstWorking(
     (Boolean(options.cachedBindingUpdatedAt) &&
       options.cachedBindingUpdatedAt === working.updatedAt);
 
-  const contentLocal = {
-    ...compareLocal,
-    ...(options.ignoreStatus ? { status: working.status } : {}),
-    summary: working.summary ?? "",
-  };
-  const editableContentMatches = !postsContentDiffers(contentLocal, working);
-  const exactContentMatches =
-    editableContentMatches &&
-    (options.ignoreStatus ||
-      (compareLocal.status ?? "draft") === (working.status ?? "draft")) &&
+  const statusMatches =
+    Boolean(options.ignoreStatus) ||
+    (compareLocal.status ?? "draft") === (working.status ?? "draft");
+  const nonSummaryMatches = !postsContentDiffers(
+    {
+      ...compareLocal,
+      ...(options.ignoreStatus ? { status: working.status } : {}),
+      summary: working.summary ?? "",
+    },
+    working,
+  );
+  const summaryMatches =
     String(compareLocal.summary ?? "").trim() ===
-      String(working.summary ?? "").trim();
+    String(working.summary ?? "").trim();
 
-  if (sameTimestamp && exactContentMatches) {
+  if (nonSummaryMatches && summaryMatches && statusMatches) {
     return {
       syncState: "synced",
       needsWriteWorking: Boolean(localFile.hasLegacyEmbeddedCitationFrontmatter),
       generation: generationAtScan,
     };
   }
-  if (editableContentMatches) {
+  if (nonSummaryMatches && !summaryMatches) {
     const workingMs = working.updatedAt ? Date.parse(working.updatedAt) : 0;
-    const serverNewerOrSame =
-      sameTimestamp ||
-      (!Number.isNaN(workingMs) && workingMs > (localFile.mtimeMs || 0));
-    return {
-      syncState: "synced",
-      needsWriteWorking: Boolean(
-        localFile.hasLegacyEmbeddedCitationFrontmatter ||
-          (!exactContentMatches && serverNewerOrSame),
-      ),
-      generation: generationAtScan,
-    };
+    const serverStrictlyNewer =
+      !sameTimestamp &&
+      !Number.isNaN(workingMs) &&
+      workingMs > (localFile.mtimeMs || 0);
+    if (serverStrictlyNewer) {
+      return {
+        syncState: "synced",
+        needsWriteWorking: true,
+        generation: generationAtScan,
+      };
+    }
   }
   return { syncState: "modified", needsWriteWorking: false };
 }

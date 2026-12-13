@@ -246,15 +246,20 @@ final class BlogAi
 
             if ($translated !== null) {
                 $targetLocale = BlogHelper::targetLocale($finalLocale);
-                $finalTranslations[$targetLocale] = [
+                $targetSummary = (string) ($generatedSummaries[$targetLocale] ?? $translated['summary']);
+                $targetEntry = [
                     'title' => $translated['title'],
-                    'summary' => $generatedSummaries[$targetLocale] ?? $translated['summary'],
+                    'summary' => $targetSummary,
                     'body' => $translated['body'],
                     'source' => 'ai',
                     'status' => 'ready',
                     'contentHash' => $finalHash,
                     'updatedAt' => $now,
                 ];
+                if (trim($targetSummary) !== '') {
+                    $targetEntry['summarySource'] = 'ai';
+                }
+                $finalTranslations[$targetLocale] = $targetEntry;
             }
 
             $this->store->updateEnrichment($postId, $finalLocale, $finalSummary, $finalTranslations, $now, $now);

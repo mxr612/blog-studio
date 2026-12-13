@@ -569,6 +569,19 @@
               </div>
             </div>
 
+            <div class="doc-summary-field">
+              <label :for="summaryInputId" class="doc-summary-label">摘要</label>
+              <textarea
+                :id="summaryInputId"
+                ref="summaryInputRef"
+                v-model="draft.summary"
+                class="doc-summary-input"
+                rows="1"
+                placeholder="输入文章摘要（可选）..."
+                @input="onSummaryInput"
+              />
+            </div>
+
             <CrepeEditor
               v-if="!sourceMode"
               ref="crepeRef"
@@ -983,6 +996,12 @@
                 ># {{ tag }}</span
               >
             </div>
+            <p
+              v-if="historyPreviewEntry.summary"
+              class="history-preview-summary"
+            >
+              {{ historyPreviewEntry.summary }}
+            </p>
             <CrepeEditor
               readonly
               :model-value="historyPreviewEntry.body"
@@ -1052,6 +1071,7 @@ import {
   onMounted,
   reactive,
   ref,
+  useId,
   watch,
 } from "vue";
 import { siteDisplayName } from "@mxr612/blog-cli/site-utils";
@@ -1188,12 +1208,21 @@ const documentComposerOpen = ref(false);
 const documentStageRef = ref<HTMLElement | null>(null);
 const documentSheetRef = ref<HTMLElement | null>(null);
 const titleInputRef = ref<HTMLTextAreaElement | null>(null);
+const summaryInputRef = ref<HTMLTextAreaElement | null>(null);
+const summaryInputId = useId();
 const commentAnchorOffsets = ref<Record<string, number>>({});
 let anchorMeasureRaf: number | null = null;
 let sheetResizeObserver: ResizeObserver | null = null;
 
 function resizeTitleTextarea() {
   const el = titleInputRef.value;
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
+
+function resizeSummaryTextarea() {
+  const el = summaryInputRef.value;
   if (!el) return;
   el.style.height = "auto";
   el.style.height = `${el.scrollHeight}px`;
@@ -1206,6 +1235,39 @@ function onTitleInput() {
   markDirty();
   void nextTick().then(() => {
     resizeTitleTextarea();
+    scheduleMeasureCommentAnchors();
+  });
+}
+
+function onSummaryInput() {
+  if (/\r/.test(draft.summary)) {
+    draft.summary = draft.summary.replace(/\r\n?/g, "\n");
+  }
+  markDirty();
+  if (
+    hasActiveDoc.value &&
+    agentDocKey.value &&
+    agentThreads.value.some((t) => t.isStreaming)
+  ) {
+    void window.studio
+      .syncAgentLiveDocument?.({
+        docKey: agentDocKey.value,
+        document: {
+          title: draft.title,
+          summary: draft.summary,
+          tags: [...draft.tags],
+          body: draft.body,
+          docRevision: agentDocRevision.value,
+          bibliography: editorBibPool.value,
+          postId: draft.id || null,
+          localFilePath: draft.localFilePath,
+          siteUrl: draft.siteUrl || null,
+        },
+      })
+      .catch(() => {});
+  }
+  void nextTick().then(() => {
+    resizeSummaryTextarea();
     scheduleMeasureCommentAnchors();
   });
 }
@@ -1272,10 +1334,12 @@ watch(documentSheetRef, (sheetEl) => {
   if (sheetEl && typeof ResizeObserver !== "undefined") {
     sheetResizeObserver = new ResizeObserver(() => {
       resizeTitleTextarea();
+      resizeSummaryTextarea();
       scheduleMeasureCommentAnchors();
     });
     sheetResizeObserver.observe(sheetEl);
     resizeTitleTextarea();
+    resizeSummaryTextarea();
     scheduleMeasureCommentAnchors();
   }
 });
@@ -1432,6 +1496,15 @@ watch(
   [() => draft.title, titleInputRef, showOpenAgentMargin],
   () => {
     resizeTitleTextarea();
+  },
+  { flush: "post" },
+);
+
+watch(
+  [() => draft.summary, summaryInputRef, showOpenAgentMargin],
+  () => {
+    resizeSummaryTextarea();
+    scheduleMeasureCommentAnchors();
   },
   { flush: "post" },
 );
@@ -2491,6 +2564,7 @@ function historyKeyOf(
 
 interface HistoryContent {
   title: string;
+  summary?: string;
   body: string;
   tags: string[];
   bibliography: string;
@@ -2525,6 +2599,7 @@ function queueHistory<T>(task: () => Promise<T>): Promise<T | undefined> {
 function currentContent(): HistoryContent {
   return {
     title: draft.title,
+    summary: draft.summary,
     body: draft.body,
     tags: [...draft.tags],
     bibliography: draft.bibliography,
@@ -2535,6 +2610,7 @@ function currentContent(): HistoryContent {
 function sameContent(a: HistoryContent, b: HistoryContent) {
   return (
     a.title === b.title &&
+    (a.summary ?? "") === (b.summary ?? "") &&
     normalizeBodyForCompare(a.body) === normalizeBodyForCompare(b.body) &&
     a.bibliography === b.bibliography &&
     (a.citationStyle || "apa") === (b.citationStyle || "apa") &&
@@ -2553,6 +2629,7 @@ function recordHistory(
   const entry = {
     reason,
     title: content.title,
+    summary: content.summary ?? "",
     body: content.body,
     tags: [...content.tags],
     bibliography: content.bibliography,
@@ -2662,6 +2739,9 @@ function ensureActiveHistoryKey() {
 function applyHistoryContent(entry: HistoryContent) {
   const bodyChanged = entry.body !== draft.body;
   draft.title = entry.title;
+  if (typeof entry.summary === "string") {
+    draft.summary = entry.summary;
+  }
   draft.body = entry.body;
   draft.tags = [...entry.tags];
   draft.bibliography = entry.bibliography;
@@ -3139,6 +3219,10 @@ function loadDraftFromItem(
   const status = item.status ?? "draft";
   const staged = isLiveStatus(status) ? item.draft : null;
   const effectiveTitle = staged ? staged.title : (item.title ?? "");
+  const effectiveSummary =
+    staged && typeof staged.summary === "string"
+      ? staged.summary
+      : (item.summary ?? "");
   const effectiveBody = staged ? staged.body : (item.body ?? "");
   const effectiveTags = staged ? staged.tags : (item.tags ?? []);
   const effectivePublishedAt = staged
@@ -3163,7 +3247,7 @@ function loadDraftFromItem(
   draft.targetSites = targetSites;
   draft.slug = item.slug ?? bindings[0]?.slug ?? "";
   draft.title = effectiveTitle;
-  draft.summary = item.summary ?? "";
+  draft.summary = effectiveSummary;
   draft.body = effectiveBody;
   draft.status = status;
   draft.tags = [...effectiveTags];
@@ -3884,7 +3968,10 @@ async function resolvePublishTarget(
             ...b,
           })),
           title: staged ? staged.title : (fresh.title ?? ""),
-          summary: fresh.summary ?? item.summary ?? "",
+          summary:
+            staged && typeof staged.summary === "string"
+              ? staged.summary
+              : (fresh.summary ?? item.summary ?? ""),
           body: staged ? staged.body : (fresh.body ?? ""),
           status: fresh.status,
           tags: [...(staged ? staged.tags : (fresh.tags ?? []))],
@@ -3917,7 +4004,10 @@ async function resolvePublishTarget(
     targetSites: resolveEffectiveTargetSites(item),
     siteBindings: (item.siteBindings ?? []).map((b) => ({ ...b })),
     title: staged ? staged.title : (item.title ?? ""),
-    summary: item.summary ?? "",
+    summary:
+      staged && typeof staged.summary === "string"
+        ? staged.summary
+        : (item.summary ?? ""),
     body: staged ? staged.body : (item.body ?? ""),
     status: item.status,
     tags: [...(staged ? staged.tags : (item.tags ?? []))],
@@ -4491,6 +4581,19 @@ async function refreshList(
           if (!draft.hasUnpublishedDraft) {
             draft.publishedAt = match.publishedAt ?? null;
           }
+          const effectiveMatchSummary =
+            isLiveStatus(match.status) &&
+            match.draft &&
+            typeof match.draft.summary === "string"
+              ? match.draft.summary
+              : (match.summary ?? "");
+          if (
+            listIsCurrent &&
+            match.syncState === "synced" &&
+            effectiveMatchSummary !== draft.summary
+          ) {
+            draft.summary = effectiveMatchSummary;
+          }
           const effectiveMatchBody =
             isLiveStatus(match.status) && match.draft
               ? match.draft.body
@@ -4596,7 +4699,9 @@ function effectiveEditableContent(item: StudioPostItem) {
         ? staged.citationStyle
         : item.citationStyle,
     ),
-    item.summary ?? "",
+    staged && typeof staged.summary === "string"
+      ? staged.summary
+      : (item.summary ?? ""),
   ]);
 }
 
@@ -4942,6 +5047,7 @@ async function syncCurrentDraft() {
     const prevPostId = draft.id;
     const sessionAtStart = docSession;
     const snapLocalPath = draft.localFilePath;
+    const sentSummary = draft.summary;
     const sentBody = draft.body;
     const bindingsSnapshot = draft.siteBindings.map((b) => ({
       siteUrl: b.siteUrl,
@@ -5046,6 +5152,7 @@ async function syncCurrentDraft() {
         ensureActiveHistoryKey();
         if (
           editSeq === seqAtStart &&
+          draft.summary === sentSummary &&
           draft.body === sentBody &&
           !res.localWriteSkipped
         ) {
@@ -5079,7 +5186,7 @@ async function syncCurrentDraft() {
               siteBindings: draft.siteBindings.map((b) => ({ ...b })),
               slug: res.post.slug,
               title: res.post.title,
-              summary: res.post.summary,
+              summary: res.post.summary ?? draft.summary,
               body: draft.body,
               status: res.post.status,
               tags: res.post.tags,
@@ -5097,7 +5204,7 @@ async function syncCurrentDraft() {
               activeKeySnap: activeKey.value,
             },
             res.localFilePath,
-            res.ok ? "synced" : "modified",
+            res.post.syncState ?? (res.ok ? "synced" : "modified"),
           );
         } else {
           draft.dirty = true;
@@ -5590,6 +5697,7 @@ async function reloadFromExternal(
     }
     const incoming: HistoryContent = {
       title: local.title ?? draft.title,
+      summary: local.summary ?? draft.summary,
       body: local.body,
       tags: local.tags ?? draft.tags,
       bibliography:

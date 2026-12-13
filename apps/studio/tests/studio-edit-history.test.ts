@@ -233,4 +233,44 @@ describe("createEditHistoryStore", () => {
     ).entries;
     expect(budgeted).toHaveLength(2);
   });
+
+  it("normalizes, compares, and persists summary changes across history entries", async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), "studio-history-summary-"));
+    let now = 0;
+    const store = createEditHistoryStore({ rootDir: dir, now: () => now });
+
+    const legacyNormalized = normalizeHistoryEntry(
+      { ...base, body: "same", reason: "open" },
+      1,
+    );
+    expect(legacyNormalized.summary).toBe("");
+
+    await store.record("ws", "post:sum", {
+      ...base,
+      summary: "第一版摘要",
+      body: "same body",
+      reason: "open",
+    });
+    now = 60_000;
+    await store.record("ws", "post:sum", {
+      ...base,
+      summary: "第二版摘要",
+      body: "same body",
+      reason: "edit",
+    });
+    now = 90_000;
+    // Identical summary + body is deduplicated
+    await store.record("ws", "post:sum", {
+      ...base,
+      summary: "第二版摘要",
+      body: "same body",
+      reason: "edit",
+    });
+
+    const entries = await store.list("ws", "post:sum");
+    expect(entries.map((e: { summary?: string }) => e.summary)).toEqual([
+      "第一版摘要",
+      "第二版摘要",
+    ]);
+  });
 });

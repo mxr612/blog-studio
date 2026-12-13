@@ -295,6 +295,7 @@ export async function runAutoEnrichment(
       ...author.translations,
       [to]: {
         ...translated,
+        ...(translated.summary.trim() ? { summarySource: "ai" as const } : {}),
         source: "ai" as const,
         status: "ready" as const,
         contentHash: author.sourceHash,

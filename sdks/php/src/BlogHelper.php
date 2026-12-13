@@ -218,6 +218,10 @@ final class BlogHelper
         if (trim((string) ($draft['title'] ?? '')) !== trim((string) ($published['title'] ?? ''))) {
             return false;
         }
+        if (array_key_exists('summary', $draft)
+            && trim((string) ($draft['summary'] ?? '')) !== trim((string) ($published['summary'] ?? ''))) {
+            return false;
+        }
         $dExt = CitationFrontmatter::extract((string) ($draft['body'] ?? ''));
         $pExt = CitationFrontmatter::extract((string) ($published['body'] ?? ''));
         if (self::normalizeBodyForCompare($dExt['body']) !== self::normalizeBodyForCompare($pExt['body'])) {
@@ -256,16 +260,79 @@ final class BlogHelper
         return $draftDate === $pubDate;
     }
 
+    private static function normalizeSummarySource(mixed $value): ?string
+    {
+        return $value === 'author' || $value === 'ai' ? $value : null;
+    }
+
+    /**
+     * @param array<string,mixed>|null $existing
+     */
+    public static function resolveSummarySource(?array $existing, ?string $sourceLocale = null, ?string $currentSummary = null): ?string
+    {
+        $hasCurrent = $currentSummary !== null;
+        $currentTrimmed = $hasCurrent ? trim($currentSummary) : '';
+        if ($hasCurrent && $currentTrimmed === '') {
+            return null;
+        }
+        $map = self::cloneTranslations($existing);
+        $locales = ($sourceLocale === 'zh' || $sourceLocale === 'en')
+            ? [$sourceLocale, self::targetLocale($sourceLocale)]
+            : ['zh', 'en'];
+        foreach ($locales as $locale) {
+            $entry = $map[$locale] ?? null;
+            if (!is_array($entry)) {
+                continue;
+            }
+            $src = self::normalizeSummarySource($entry['summarySource'] ?? null);
+            if ($src === null) {
+                continue;
+            }
+            if (!$hasCurrent || trim((string) ($entry['summary'] ?? '')) === $currentTrimmed) {
+                return $src;
+            }
+        }
+
+        return null;
+    }
+
     /**
      * @param array<string,mixed>|null $existing
      * @return array{sourceLocale:string,target:string,sourceHash:string,translations:array<string,array<string,mixed>>}
      */
-    public static function prepareAuthorTranslations(?array $existing, string $title, string $summary, string $body, string $now): array
-    {
+    public static function prepareAuthorTranslations(
+        ?array $existing,
+        string $title,
+        string $summary,
+        string $body,
+        string $now,
+        ?string $summarySource = null,
+        bool $hasExplicitSummarySource = false
+    ): array {
         $sourceLocale = self::detectLocale($title, $summary, $body);
         $target = self::targetLocale($sourceLocale);
         $sourceHash = self::contentHash($title, $summary, $body);
         $existingMap = self::cloneTranslations($existing);
+        $trimmedSummary = trim($summary);
+
+        $resolvedSummarySource = null;
+        if ($trimmedSummary === '') {
+            $resolvedSummarySource = null;
+        } elseif ($hasExplicitSummarySource) {
+            $resolvedSummarySource = self::normalizeSummarySource($summarySource);
+        } else {
+            $existingSource = self::resolveSummarySource($existingMap, $sourceLocale, $trimmedSummary);
+            if ($existingSource !== null) {
+                $resolvedSummarySource = $existingSource;
+            } elseif (
+                trim((string) ($existingMap[$sourceLocale]['summary'] ?? '')) === $trimmedSummary
+                || trim((string) ($existingMap[$target]['summary'] ?? '')) === $trimmedSummary
+            ) {
+                $resolvedSummarySource = null;
+            } else {
+                $resolvedSummarySource = 'author';
+            }
+        }
 
         $sourceEntry = [
             'title' => $title,
@@ -276,6 +343,9 @@ final class BlogHelper
             'contentHash' => $sourceHash,
             'updatedAt' => $now,
         ];
+        if ($resolvedSummarySource !== null) {
+            $sourceEntry['summarySource'] = $resolvedSummarySource;
+        }
 
         $translations = [$sourceLocale => $sourceEntry];
         $opposite = $existingMap[$target] ?? null;
@@ -314,12 +384,19 @@ final class BlogHelper
             'contentHash' => $nextHash,
             'updatedAt' => $now,
         ];
+        if (trim($sourceSummary) !== '') {
+            $sourceEntry['summarySource'] = 'ai';
+        }
 
         $translations = [$sourceLocale => $sourceEntry];
         $opposite = $existingMap[$target] ?? null;
         if (is_array($opposite) && !self::isStaleOrEmptyTarget($opposite)) {
             $nextTarget = $opposite;
-            $nextTarget['summary'] = $summaries[$target];
+            $targetSummary = (string) $summaries[$target];
+            $nextTarget['summary'] = $targetSummary;
+            if (trim($targetSummary) !== '') {
+                $nextTarget['summarySource'] = 'ai';
+            }
             $nextTarget['updatedAt'] = $now;
             if (($opposite['status'] ?? '') === 'ready' && ($opposite['source'] ?? '') === 'ai' && ($opposite['contentHash'] ?? '') === $prevHash) {
                 $nextTarget['contentHash'] = $nextHash;
@@ -336,18 +413,33 @@ final class BlogHelper
     }
 
     /**
-     * @return array{effectiveSummary:string,hasExplicitSummary:bool,regenerateSummary:bool}
+     * @param array<string,mixed>|null $existingTranslations
+     * @return array{effectiveSummary:string,summarySource:?string,hasExplicitSummary:bool,regenerateSummary:bool}
      */
-    public static function resolveUpdateSummary(mixed $rawSummary, string $currentSummary, bool $contentChanged): array
-    {
-        $trimmedRaw = is_string($rawSummary) ? trim($rawSummary) : '';
+    public static function resolveUpdateSummary(
+        mixed $rawSummary,
+        string $currentSummary,
+        bool $contentChanged,
+        ?array $existingTranslations = null,
+        ?string $sourceLocale = null,
+        ?string $currentSummarySource = null
+    ): array {
+        $hasRawSummary = is_string($rawSummary);
+        $trimmedRaw = $hasRawSummary ? trim($rawSummary) : '';
         $currentTrimmed = trim($currentSummary);
         $hasExplicitSummary = $trimmedRaw !== '' && $trimmedRaw !== $currentTrimmed;
-        $effectiveSummary = $trimmedRaw !== '' ? $trimmedRaw : $currentTrimmed;
-        $regenerateSummary = !$hasExplicitSummary && ($effectiveSummary === '' || $contentChanged);
+        $effectiveSummary = $hasRawSummary ? $trimmedRaw : $currentTrimmed;
+        $resolvedCurrentSource = self::normalizeSummarySource($currentSummarySource)
+            ?? self::resolveSummarySource($existingTranslations, $sourceLocale, $currentTrimmed);
+        $summarySource = $effectiveSummary === ''
+            ? null
+            : ($hasExplicitSummary ? 'author' : $resolvedCurrentSource);
+        $preserveAuthorSummary = $effectiveSummary !== '' && $summarySource === 'author';
+        $regenerateSummary = !$preserveAuthorSummary && ($effectiveSummary === '' || $contentChanged);
 
         return [
             'effectiveSummary' => $effectiveSummary,
+            'summarySource' => $summarySource,
             'hasExplicitSummary' => $hasExplicitSummary,
             'regenerateSummary' => $regenerateSummary,
         ];

@@ -13,6 +13,7 @@ export interface StudioPreferencesView {
 export interface PostTranslation {
   title: string;
   summary: string;
+  summarySource?: "author" | "ai";
   body: string;
   source: "author" | "ai";
   status: "missing" | "ready" | "stale" | "failed";
@@ -23,6 +24,7 @@ export interface PostTranslation {
 
 export interface PostDraftRevision {
   title: string;
+  summary?: string;
   body: string;
   tags: string[];
   publishedAt: string | null;
@@ -402,6 +404,7 @@ export type EditHistoryReason =
 export interface EditHistoryInput {
   reason: EditHistoryReason;
   title: string;
+  summary?: string;
   body: string;
   tags: string[];
   bibliography: string;
@@ -917,6 +920,7 @@ export interface StudioApi {
     siteUrl?: string | null;
     id: string;
     title: string;
+    summary?: string;
     body: string;
     tags: string[];
     publishedAt: string | null;

@@ -207,6 +207,8 @@ let postLinksQueue = Promise.resolve();
 const recentlyArchivedPostKeys = new Map();
 /** @type {Set<string>} */
 const unsupportedSlugSyncKeys = new Set();
+/** @type {Set<string>} */
+const unsupportedDraftSummarySites = new Set();
 /** @type {Promise<unknown>} */
 let startupInstallSyncPromise = Promise.resolve();
 /** @type {"system" | "light" | "dark"} */
@@ -1331,12 +1333,42 @@ async function prepareBodyForSite({
  * the same check; doing it here saves the write and keeps the UI honest even
  * against an older server.
  */
-async function saveOrDropStagedDraft(client, postId, payload) {
+async function saveOrDropStagedDraft(client, postId, payload, options = {}) {
   const live = await client.getPost(postId);
-  if (live && stagedDraftMatchesLive(payload, unpackPostCitations(live))) {
-    return live.draft ? client.discardPostDraft(postId) : live;
+  if (live) {
+    const unpacked = unpackPostCitations(live);
+    if (
+      options.skipSummaryOnlyDraft &&
+      stagedDraftMatchesLive({ ...payload, summary: undefined }, unpacked)
+    ) {
+      return live.draft ? client.discardPostDraft(postId) : live;
+    }
+    if (stagedDraftMatchesLive(payload, unpacked)) {
+      return live.draft ? client.discardPostDraft(postId) : live;
+    }
   }
   return client.savePostDraft(postId, payload);
+}
+
+/**
+ * Reconcile a staged draft response from a site that may not yet persist
+ * `draft.summary`, preserving the local summary and tracking unsupported sites.
+ */
+function reconcileDraftSummaryResult(siteUrl, working, desiredSummary) {
+  if (typeof desiredSummary !== "string") {
+    return { effectiveWorking: working, summaryUnsupported: false };
+  }
+  const summarySynced =
+    String(working.summary ?? "").trim() === desiredSummary.trim();
+  if (summarySynced) {
+    if (siteUrl) unsupportedDraftSummarySites.delete(siteUrl);
+    return { effectiveWorking: working, summaryUnsupported: false };
+  }
+  if (siteUrl) unsupportedDraftSummarySites.add(siteUrl);
+  return {
+    effectiveWorking: { ...working, summary: desiredSummary },
+    summaryUnsupported: true,
+  };
 }
 
 function unpackPostCitations(remote) {
@@ -1391,6 +1423,8 @@ function effectiveWorkingPost(remote) {
     return {
       ...unpacked,
       title: typeof d.title === "string" ? d.title : (unpacked.title ?? ""),
+      summary:
+        typeof d.summary === "string" ? d.summary : (unpacked.summary ?? ""),
       body: typeof d.body === "string" ? d.body : (unpacked.body ?? ""),
       tags: Array.isArray(d.tags) ? d.tags : (unpacked.tags ?? []),
       publishedAt:
@@ -1545,9 +1579,10 @@ async function autoSyncLocalDrafts(
         path.dirname(local.filePath),
         siteCache,
       );
+      const skipSummaryOnly = unsupportedDraftSummarySites.has(siteUrl);
       if (
         !postsContentDiffers(
-          { ...fresh, summary: working.summary ?? "" },
+          skipSummaryOnly ? { ...fresh, summary: working.summary ?? "" } : fresh,
           working,
         ) &&
         !hasLocalImgs
@@ -1576,6 +1611,7 @@ async function autoSyncLocalDrafts(
       });
       const draftPayload = {
         title,
+        summary: fresh.summary ?? "",
         body: packedDraftBody,
         tags: fresh.tags ?? [],
         ...(fresh.hasPublishedAt
@@ -1586,16 +1622,28 @@ async function autoSyncLocalDrafts(
       // trailing blanks is not an edit: drop any staged draft instead of
       // saving one, and leave the post alone when there is none.
       let updated;
-      if (stagedDraftMatchesLive(draftPayload, unpackPostCitations(remote))) {
+      if (
+        stagedDraftMatchesLive(
+          skipSummaryOnly
+            ? { ...draftPayload, summary: undefined }
+            : draftPayload,
+          unpackPostCitations(remote),
+        )
+      ) {
         if (!remote.draft) continue;
         updated = await client.discardPostDraft(fresh.id);
       } else {
         updated = await client.savePostDraft(fresh.id, draftPayload);
       }
       const enriched = enrichPost(updated);
+      const { effectiveWorking: nextWorking } = reconcileDraftSummaryResult(
+        siteUrl,
+        effectiveWorkingPost(enriched),
+        fresh.summary ?? "",
+      );
       await writeLocalPostFileIfUnchanged(
         local.filePath,
-        effectiveWorkingPost(enriched),
+        nextWorking,
         editGeneration,
       );
       remotePosts[remoteIdx] = enriched;
@@ -2584,6 +2632,9 @@ function registerIpcHandlers() {
     const title = useLocalContent
       ? (localFile?.title ?? "")
       : (primaryWorking?.title ?? localFile?.title ?? "");
+    const summary = useLocalContent
+      ? (localFile?.summary ?? "")
+      : (primaryWorking?.summary ?? localFile?.summary ?? "");
     const body = useLocalContent
       ? (localFile?.body ?? "")
       : (primaryWorking?.body ?? localFile?.body ?? "");
@@ -2613,7 +2664,7 @@ function registerIpcHandlers() {
         localFile?.slug ||
         (filePath ? path.basename(filePath).replace(/\.md$/i, "") : ""),
       title,
-      summary: primaryWorking?.summary ?? localFile?.summary ?? "",
+      summary,
       body,
       status,
       tags,
@@ -2785,7 +2836,6 @@ function registerIpcHandlers() {
                   ...local,
                   body: mappedBody,
                   status: "draft",
-                  summary: unpackedRemote.summary ?? "",
                 },
                 unpackedRemote,
               ) &&
@@ -2874,13 +2924,16 @@ function registerIpcHandlers() {
               path.dirname(resolvedPath),
               getSiteAssetCache(siteUrl),
             );
+            const skipSummaryOnly = unsupportedDraftSummarySites.has(siteUrl);
             if (
               !postsContentDiffers(
                 {
                   ...local,
                   body: mappedBody,
                   status: working.status,
-                  summary: working.summary ?? "",
+                  ...(skipSummaryOnly
+                    ? { summary: working.summary ?? "" }
+                    : {}),
                 },
                 working,
               ) &&
@@ -2915,6 +2968,7 @@ function registerIpcHandlers() {
             });
             const draftPayload = {
               title: local.title?.trim() ?? "",
+              summary: local.summary ?? "",
               body: packedDraftBody,
               tags: local.tags ?? [],
               ...(local.hasPublishedAt
@@ -2922,7 +2976,14 @@ function registerIpcHandlers() {
                 : {}),
             };
             let updated;
-            if (stagedDraftMatchesLive(draftPayload, unpackPostCitations(remote))) {
+            if (
+              stagedDraftMatchesLive(
+                skipSummaryOnly
+                  ? { ...draftPayload, summary: undefined }
+                  : draftPayload,
+                unpackPostCitations(remote),
+              )
+            ) {
               if (!remote.draft) continue;
               updated = await siteCtx.client.discardPostDraft(binding.postId);
             } else {
@@ -2932,7 +2993,12 @@ function registerIpcHandlers() {
               );
             }
             const enriched = enrichPost(updated);
-            const workingAfter = effectiveWorkingPost(enriched);
+            const { effectiveWorking: workingAfter } =
+              reconcileDraftSummaryResult(
+                siteUrl,
+                effectiveWorkingPost(enriched),
+                local.summary ?? "",
+              );
             siteCtx.remotePosts[remoteIdx] = enriched;
             const bindingEntry = {
               ...binding,
@@ -3954,6 +4020,10 @@ function registerIpcHandlers() {
               syncState === "modified"
                 ? (existingLocal?.title ?? working.title)
                 : working.title,
+            summary:
+              syncState === "modified"
+                ? (existingLocal?.summary ?? working.summary ?? "")
+                : (working.summary ?? ""),
             body: effectiveBody,
             tags:
               syncState === "modified"
@@ -4172,6 +4242,7 @@ function registerIpcHandlers() {
           targetSites: [conn.baseUrl],
           siteBindings: [binding],
           title: working.title,
+          summary: working.summary ?? "",
           body: working.body,
           tags: working.tags,
           bibliography: working.bibliography ?? "",
@@ -5584,18 +5655,32 @@ function registerIpcHandlers() {
                     : "",
                 citationStyle: normalizeCitationStyle(input?.citationStyle),
               });
-              saved = await saveOrDropStagedDraft(client, item.postId, {
-                title: String(input?.title ?? ""),
-                body: packedDraftBody,
-                tags: Array.isArray(input?.tags) ? input.tags : [],
-                ...(input?.hasPublishedAt
-                  ? { publishedAt: input.publishedAt ?? null }
-                  : {}),
-              });
+              saved = await saveOrDropStagedDraft(
+                client,
+                item.postId,
+                {
+                  title: String(input?.title ?? ""),
+                  ...(input?.summary !== undefined
+                    ? { summary: String(input.summary) }
+                    : {}),
+                  body: packedDraftBody,
+                  tags: Array.isArray(input?.tags) ? input.tags : [],
+                  ...(input?.hasPublishedAt
+                    ? { publishedAt: input.publishedAt ?? null }
+                    : {}),
+                },
+                {
+                  skipSummaryOnlyDraft:
+                    unsupportedDraftSummarySites.has(siteUrl),
+                },
+              );
             } else {
               const existing = await client.getPost(item.postId);
               const payload = buildUpdatePayload(existing, {
                 title: String(input?.title ?? ""),
+                ...(input?.summary !== undefined
+                  ? { summary: input.summary }
+                  : {}),
                 body: prepared.body,
                 status: "draft",
                 tags: Array.isArray(input?.tags) ? input.tags : [],
@@ -5612,25 +5697,40 @@ function registerIpcHandlers() {
             }
             const enriched = enrichPost(saved);
             const working = effectiveWorkingPost(enriched);
+            const isLiveDraftUpdate =
+              item.mode === "update" && isLivePostStatus(item.status);
+            const { effectiveWorking, summaryUnsupported } = isLiveDraftUpdate
+              ? reconcileDraftSummaryResult(
+                  siteUrl,
+                  working,
+                  typeof input?.summary === "string"
+                    ? input.summary
+                    : undefined,
+                )
+              : { effectiveWorking: working, summaryUnsupported: false };
             const binding = buildSiteBindingFromRemote(
               siteMeta,
               enriched,
-              "synced",
+              summaryUnsupported ? "modified" : "synced",
               false,
             );
+            if (summaryUnsupported) {
+              binding.hasDraft = true;
+            }
             return {
               siteUrl,
               ok: true,
               enriched,
-              working,
+              working: effectiveWorking,
               binding,
+              summaryUnsupported,
               bindingEntry: {
                 postId: binding.postId,
                 slug: binding.slug,
                 status: binding.status,
                 publishedAt: binding.publishedAt,
                 publicPath: binding.publicPath,
-                updatedAt: working.updatedAt || binding.updatedAt,
+                updatedAt: effectiveWorking.updatedAt || binding.updatedAt,
                 lastSyncedAt: new Date().toISOString(),
               },
               uploadedImageCount: prepared.rewrittenCount,
@@ -5738,7 +5838,10 @@ function registerIpcHandlers() {
                     }
                   : {}),
                 title: String(input?.title ?? ""),
-                summary: primary.working.summary ?? "",
+                summary:
+                  typeof input?.summary === "string"
+                    ? input.summary
+                    : (primary.working.summary ?? ""),
                 body: rawBody,
                 status: primary.enriched.status,
                 tags: Array.isArray(input?.tags) ? input.tags : [],
@@ -5831,6 +5934,11 @@ function registerIpcHandlers() {
                 title: isSingleSite
                   ? primaryOk.working.title
                   : String(input?.title ?? ""),
+                summary: isSingleSite
+                  ? (primaryOk.working.summary ?? "")
+                  : typeof input?.summary === "string"
+                    ? input.summary
+                    : (primaryOk.working.summary ?? ""),
                 body: isSingleSite ? primaryOk.working.body : rawBody,
                 tags: isSingleSite
                   ? primaryOk.working.tags
@@ -5854,7 +5962,10 @@ function registerIpcHandlers() {
                 localFilePath: targetLocalPath,
                 localFilename: path.basename(targetLocalPath),
                 syncState:
-                  succeeded.length === results.length ? "synced" : "modified",
+                  succeeded.length === results.length &&
+                  !succeeded.some((r) => r.summaryUnsupported)
+                    ? "synced"
+                    : "modified",
                 key: committedRecord
                   ? `doc:${committedRecord.docId}`
                   : `site:${primaryOk.siteUrl}::${primaryOk.enriched.id ?? primaryOk.enriched.slug}`,
@@ -6113,15 +6224,25 @@ function registerIpcHandlers() {
         });
         const payload = {
           title: String(input?.title ?? ""),
+          ...(input?.summary !== undefined
+            ? { summary: String(input.summary) }
+            : {}),
           body: packedDraftBody,
           tags: Array.isArray(input?.tags) ? input.tags : [],
           ...(input?.hasPublishedAt
             ? { publishedAt: input.publishedAt ?? null }
             : {}),
         };
-        const saved = await saveOrDropStagedDraft(client, postId, payload);
+        const saved = await saveOrDropStagedDraft(client, postId, payload, {
+          skipSummaryOnlyDraft: unsupportedDraftSummarySites.has(conn.baseUrl),
+        });
         const enriched = enrichPost(saved);
-        const working = effectiveWorkingPost(enriched);
+        const { effectiveWorking: working, summaryUnsupported } =
+          reconcileDraftSummaryResult(
+            conn.baseUrl,
+            effectiveWorkingPost(enriched),
+            typeof input?.summary === "string" ? input.summary : undefined,
+          );
         const targetLocalPath =
           validatedLocalPath ||
           buildSafePullPath(
@@ -6151,9 +6272,12 @@ function registerIpcHandlers() {
         const binding = buildSiteBindingFromRemote(
           { url: conn.baseUrl, alias: conn.siteAlias ?? null },
           enriched,
-          "synced",
+          summaryUnsupported ? "modified" : "synced",
           false,
         );
+        if (summaryUnsupported) {
+          binding.hasDraft = true;
+        }
         return {
           post: {
             ...enriched,
@@ -6161,6 +6285,7 @@ function registerIpcHandlers() {
             targetSites: [conn.baseUrl],
             siteBindings: [binding],
             title: working.title,
+            summary: working.summary ?? "",
             body: working.body,
             tags: working.tags,
             bibliography: working.bibliography ?? "",

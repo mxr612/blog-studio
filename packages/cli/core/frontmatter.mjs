@@ -63,6 +63,7 @@ const NAIVE_DATE_TIME_RE =
  * @typedef {Object} PostTranslation
  * @property {string} title
  * @property {string} summary
+ * @property {"author" | "ai"} [summarySource]
  * @property {string} body
  * @property {"author" | "ai"} source
  * @property {"missing" | "ready" | "stale" | "failed"} status
@@ -74,6 +75,7 @@ const NAIVE_DATE_TIME_RE =
 /**
  * @typedef {Object} PostDraftRevision
  * @property {string} title
+ * @property {string} [summary]
  * @property {string} body
  * @property {string[]} tags
  * @property {string | null} publishedAt
