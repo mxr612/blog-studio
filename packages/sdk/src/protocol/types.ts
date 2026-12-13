@@ -1,5 +1,6 @@
 export type PostStatus = "draft" | "published" | "hidden" | "archived";
 export type Locale = "zh" | "en";
+export type SummarySource = "author" | "ai";
 
 export const POST_STATUSES = [
   "draft",
@@ -31,6 +32,7 @@ export type CommentStatus = (typeof COMMENT_STATUSES)[number];
 export interface PostTranslation {
   title: string;
   summary: string;
+  summarySource?: SummarySource;
   body: string;
   source: "author" | "ai";
   status: "missing" | "ready" | "stale" | "failed";
@@ -41,6 +43,7 @@ export interface PostTranslation {
 
 export interface PostDraftRevision {
   title: string;
+  summary?: string;
   body: string;
   tags: string[];
   publishedAt: string | null;

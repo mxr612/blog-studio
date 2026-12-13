@@ -1,5 +1,6 @@
 export interface ComparablePost {
   title?: unknown;
+  summary?: unknown;
   body?: unknown;
   tags?: unknown;
   publishedAt?: unknown;

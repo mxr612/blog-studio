@@ -1162,6 +1162,10 @@ function overlayDraft(post) {
   return {
     ...base,
     title: post.draft.title,
+    summary:
+      typeof post.draft.summary === "string"
+        ? post.draft.summary
+        : (base.summary ?? ""),
     body: draftExt.body,
     tags: [...(post.draft.tags ?? [])],
     publishedAt: post.draft.publishedAt ?? null,
@@ -4682,6 +4686,9 @@ export async function runCli(argv, io = {}) {
           if (isLivePostStatus(existing.status)) {
             const draftPayload = buildDraftPayload(existing, {
               title: extracted.title,
+              ...(extracted.summary !== undefined
+                ? { summary: extracted.summary }
+                : {}),
               body,
               tags: extracted.tags,
               publishedAt: extracted.publishedAt,

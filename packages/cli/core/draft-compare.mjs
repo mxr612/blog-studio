@@ -44,7 +44,10 @@ function normalizeTags(raw) {
  */
 function normalizeDate(value) {
   if (value === null || value === undefined || value === "") return null;
-  const time = new Date(/** @type {string} */ (value)).getTime();
+  const time =
+    value instanceof Date
+      ? value.getTime()
+      : new Date(/** @type {string} */ (value)).getTime();
   return Number.isNaN(time) ? null : time;
 }
 
@@ -54,12 +57,18 @@ function normalizeDate(value) {
  * separate `bibliography`/`citationStyle` fields (legacy or Studio editor state).
  * A `publishedAt` the draft does not mention is treated as unchanged.
  *
- * @param {{ title?: unknown, body?: unknown, tags?: unknown, publishedAt?: unknown, bibliography?: unknown, citationStyle?: unknown }} draft
- * @param {{ title?: unknown, body?: unknown, tags?: unknown, publishedAt?: unknown, bibliography?: unknown, citationStyle?: unknown }} live
+ * @param {{ title?: unknown, summary?: unknown, body?: unknown, tags?: unknown, publishedAt?: unknown, bibliography?: unknown, citationStyle?: unknown }} draft
+ * @param {{ title?: unknown, summary?: unknown, body?: unknown, tags?: unknown, publishedAt?: unknown, bibliography?: unknown, citationStyle?: unknown }} live
  * @returns {boolean}
  */
 export function stagedDraftMatchesLive(draft, live) {
   if (String(draft.title ?? "").trim() !== String(live.title ?? "").trim()) {
+    return false;
+  }
+  if (
+    draft.summary !== undefined &&
+    String(draft.summary ?? "").trim() !== String(live.summary ?? "").trim()
+  ) {
     return false;
   }
   const dExt = extractCitationFrontmatter(
@@ -111,17 +120,18 @@ export function stagedDraftMatchesLive(draft, live) {
 }
 
 /**
- * Whether a post draft has no meaningful content (empty title, body, tags,
- * and bibliography). Opening "+ 新建" creates such an empty shell in memory;
- * Studio should not persist or upload it to the server until the user writes
- * something.
+ * Whether a post draft has no meaningful content (empty title, summary, body,
+ * tags, and bibliography). Opening "+ 新建" creates such an empty shell in
+ * memory; Studio should not persist or upload it to the server until the user
+ * writes something.
  *
- * @param {{ title?: unknown, body?: unknown, tags?: unknown, bibliography?: unknown } | null | undefined} post
+ * @param {{ title?: unknown, summary?: unknown, body?: unknown, tags?: unknown, bibliography?: unknown } | null | undefined} post
  * @returns {boolean}
  */
 export function isBlankDraft(post) {
   if (!post || typeof post !== "object") return true;
   if (String(post.title ?? "").trim()) return false;
+  if (String(post.summary ?? "").trim()) return false;
   const ext = extractCitationFrontmatter(
     typeof post.body === "string" ? post.body : "",
   );

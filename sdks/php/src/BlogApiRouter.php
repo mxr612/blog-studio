@@ -529,7 +529,9 @@ final class BlogApiRouter
         $summaryRes = BlogHelper::resolveUpdateSummary(
             array_key_exists('summary', $raw) ? $raw['summary'] : null,
             (string) ($current['summary'] ?? ''),
-            $coreChanged
+            $coreChanged,
+            is_array($current['translations'] ?? null) ? $current['translations'] : null,
+            is_string($current['sourceLocale'] ?? null) ? $current['sourceLocale'] : null
         );
         $effectiveSummary = $summaryRes['effectiveSummary'];
 
@@ -551,7 +553,9 @@ final class BlogApiRouter
             $input['title'],
             $effectiveSummary,
             $input['body'],
-            $nowIso
+            $nowIso,
+            $summaryRes['summarySource'],
+            true
         );
 
         $nextSlug = PostUrl::resolvePostSlug(
@@ -628,6 +632,9 @@ final class BlogApiRouter
                 'publishedAt' => $parsed['publishedAt'],
                 'updatedAt' => $nowIso,
             ];
+            if (array_key_exists('summary', $parsed)) {
+                $nextDraft['summary'] = $parsed['summary'];
+            }
         }
 
         $updated = $this->store->savePostDraft(
@@ -745,17 +752,22 @@ final class BlogApiRouter
         $existingTrans = is_array($post['translations'] ?? null) ? $post['translations'] : [];
         $prevTarget = is_array($existingTrans[$target] ?? null) ? $existingTrans[$target] : [];
         $translations = $author['translations'];
-        $translations[$target] = [
+        $targetSummary = trim((string) ($post['summary'] ?? '')) === ''
+            ? ''
+            : (($prevTarget['summary'] ?? '') !== '' ? $prevTarget['summary'] : $translated['summary']);
+        $targetEntry = [
             'title' => $translated['title'],
-            'summary' => trim((string) ($post['summary'] ?? '')) === ''
-                ? ''
-                : (($prevTarget['summary'] ?? '') !== '' ? $prevTarget['summary'] : $translated['summary']),
+            'summary' => $targetSummary,
             'body' => $translated['body'],
             'source' => 'ai',
             'status' => 'ready',
             'contentHash' => $author['sourceHash'],
             'updatedAt' => $now,
         ];
+        if (trim((string) $targetSummary) !== '') {
+            $targetEntry['summarySource'] = 'ai';
+        }
+        $translations[$target] = $targetEntry;
 
         $updated = $this->store->updateEnrichment(
             $id,
@@ -1263,6 +1275,7 @@ final class BlogApiRouter
      * @param array<string,mixed> $body
      * @return array{
      *   title:string,
+     *   summary?:string,
      *   body:string,
      *   tags:list<string>,
      *   publishedAt:?string
@@ -1291,12 +1304,17 @@ final class BlogApiRouter
             throw new ApiHttpException(400, 'invalid published date');
         }
 
-        return [
+        $result = [
             'title' => $title,
             'body' => $content,
             'tags' => $tags,
             'publishedAt' => $publishedAt,
         ];
+        if (array_key_exists('summary', $body) && is_string($body['summary'])) {
+            $result['summary'] = trim($body['summary']);
+        }
+
+        return $result;
     }
 
     /**

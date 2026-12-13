@@ -17,6 +17,7 @@ import {
   type PostStatus,
   type PostTranslation,
   type PublicBlogPost,
+  type SummarySource,
 } from "../protocol/index.js";
 
 export { draftMatchesPublished, normalizeBodyForCompare };
@@ -149,6 +150,39 @@ function cloneTranslations(existing: unknown): TranslationMap {
   return out;
 }
 
+function normalizeSummarySource(value: unknown): SummarySource | undefined {
+  return value === "author" || value === "ai" ? value : undefined;
+}
+
+export function resolveSummarySource(input: {
+  existing?: unknown;
+  sourceLocale?: Locale | string | null;
+  currentSummary?: string;
+}): SummarySource | undefined {
+  const hasCurrent = typeof input.currentSummary === "string";
+  const currentTrimmed = hasCurrent
+    ? (input.currentSummary as string).trim()
+    : "";
+  if (hasCurrent && !currentTrimmed) {
+    return undefined;
+  }
+  const map = cloneTranslations(input.existing);
+  const locales: Locale[] =
+    input.sourceLocale === "zh" || input.sourceLocale === "en"
+      ? [input.sourceLocale, targetLocale(input.sourceLocale)]
+      : ["zh", "en"];
+  for (const locale of locales) {
+    const entry = map[locale];
+    if (!entry) continue;
+    const src = normalizeSummarySource(entry.summarySource);
+    if (!src) continue;
+    if (!hasCurrent || String(entry.summary ?? "").trim() === currentTrimmed) {
+      return src;
+    }
+  }
+  return undefined;
+}
+
 function isStaleOrEmptyTarget(entry: PostTranslation | undefined): boolean {
   if (!entry) return true;
   if (entry.source === "author") return true;
@@ -163,6 +197,7 @@ export function prepareAuthorTranslations(input: {
   summary: string;
   body: string;
   now: string;
+  summarySource?: SummarySource | null;
 }): {
   sourceLocale: Locale;
   target: Locale;
@@ -173,9 +208,34 @@ export function prepareAuthorTranslations(input: {
   const target = targetLocale(sourceLocale);
   const sourceHash = contentHash(input.title, input.summary, input.body);
   const existingMap = cloneTranslations(input.existing);
+  const trimmedSummary = input.summary.trim();
+  let resolvedSummarySource: SummarySource | undefined;
+  if (!trimmedSummary) {
+    resolvedSummarySource = undefined;
+  } else if ("summarySource" in input) {
+    resolvedSummarySource = normalizeSummarySource(input.summarySource);
+  } else {
+    const existingSource = resolveSummarySource({
+      existing: existingMap,
+      sourceLocale,
+      currentSummary: trimmedSummary,
+    });
+    if (existingSource) {
+      resolvedSummarySource = existingSource;
+    } else if (
+      String(existingMap[sourceLocale]?.summary ?? "").trim() ===
+        trimmedSummary ||
+      String(existingMap[target]?.summary ?? "").trim() === trimmedSummary
+    ) {
+      resolvedSummarySource = undefined;
+    } else {
+      resolvedSummarySource = "author";
+    }
+  }
   const sourceEntry: PostTranslation = {
     title: input.title,
     summary: input.summary,
+    ...(resolvedSummarySource ? { summarySource: resolvedSummarySource } : {}),
     body: input.body,
     source: "author",
     status: "ready",
@@ -237,6 +297,7 @@ export function applyBilingualSummaries(input: {
   const sourceEntry: PostTranslation = {
     title: input.title,
     summary: sourceSummary,
+    ...(sourceSummary.trim() ? { summarySource: "ai" as const } : {}),
     body: input.body,
     source: "author",
     status: "ready",
@@ -247,11 +308,13 @@ export function applyBilingualSummaries(input: {
   const opposite = existingMap[target];
   let nextTarget: PostTranslation | undefined;
   if (opposite && !isStaleOrEmptyTarget(opposite)) {
+    const targetSummary = input.summaries[target];
     nextTarget =
       opposite.status === "ready" && opposite.source === "ai"
         ? {
             ...opposite,
-            summary: input.summaries[target],
+            summary: targetSummary,
+            ...(targetSummary.trim() ? { summarySource: "ai" as const } : {}),
             contentHash:
               opposite.contentHash === prevHash
                 ? nextHash
@@ -260,7 +323,8 @@ export function applyBilingualSummaries(input: {
           }
         : {
             ...opposite,
-            summary: input.summaries[target],
+            summary: targetSummary,
+            ...(targetSummary.trim() ? { summarySource: "ai" as const } : {}),
             updatedAt: input.now,
           };
   }
@@ -282,20 +346,44 @@ export function resolveUpdateSummary(input: {
   rawSummary: unknown;
   currentSummary: string;
   contentChanged: boolean;
+  currentSummarySource?: SummarySource | null;
+  existingTranslations?: unknown;
+  sourceLocale?: Locale | string | null;
 }): {
   effectiveSummary: string;
+  summarySource: SummarySource | undefined;
   hasExplicitSummary: boolean;
   regenerateSummary: boolean;
 } {
+  const hasRawSummary = typeof input.rawSummary === "string";
   const trimmedRaw =
     typeof input.rawSummary === "string" ? input.rawSummary.trim() : "";
   const currentTrimmed = input.currentSummary.trim();
   const hasExplicitSummary =
     trimmedRaw.length > 0 && trimmedRaw !== currentTrimmed;
-  const effectiveSummary = trimmedRaw || currentTrimmed;
+  const effectiveSummary = hasRawSummary ? trimmedRaw : currentTrimmed;
+  const resolvedCurrentSource =
+    normalizeSummarySource(input.currentSummarySource) ??
+    resolveSummarySource({
+      existing: input.existingTranslations,
+      sourceLocale: input.sourceLocale,
+      currentSummary: currentTrimmed,
+    });
+  const summarySource: SummarySource | undefined = !effectiveSummary
+    ? undefined
+    : hasExplicitSummary
+      ? "author"
+      : resolvedCurrentSource;
+  const preserveAuthorSummary =
+    effectiveSummary.length > 0 && summarySource === "author";
   const regenerateSummary =
-    !hasExplicitSummary && (!effectiveSummary || input.contentChanged);
-  return { effectiveSummary, hasExplicitSummary, regenerateSummary };
+    !preserveAuthorSummary && (!effectiveSummary || input.contentChanged);
+  return {
+    effectiveSummary,
+    summarySource,
+    hasExplicitSummary,
+    regenerateSummary,
+  };
 }
 
 export function needsAutoEnrichment(input: {
@@ -466,6 +554,8 @@ export function normalizePostDraft(raw: unknown): PostDraftRevision | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
   const title = typeof record.title === "string" ? record.title.trim() : "";
+  const summary =
+    typeof record.summary === "string" ? record.summary.trim() : undefined;
   const body = typeof record.body === "string" ? record.body : "";
   const tags = normalizeTags(record.tags);
   const publishedAt = normalizeIsoTimestamp(record.publishedAt);
@@ -473,6 +563,7 @@ export function normalizePostDraft(raw: unknown): PostDraftRevision | null {
     normalizeIsoTimestamp(record.updatedAt) ?? new Date(0).toISOString();
   return {
     title,
+    ...(summary !== undefined ? { summary } : {}),
     body,
     tags,
     publishedAt,
@@ -593,11 +684,18 @@ export function parsePostDraftInput(
   fallbackPublishedAt?: Date | string | null,
 ): {
   title: string;
+  summary?: string;
   body: string;
   tags: string[];
   publishedAt: Date | null;
 } {
   const title = typeof body.title === "string" ? body.title.trim() : "";
+  const summary =
+    "summary" in body && body.summary !== undefined
+      ? typeof body.summary === "string"
+        ? body.summary.trim()
+        : ""
+      : undefined;
   const rawContent = typeof body.body === "string" ? body.body : "";
   const content = foldLegacyCitationFields(body, rawContent);
   const tags = normalizeTags(body.tags);
@@ -627,6 +725,7 @@ export function parsePostDraftInput(
 
   return {
     title,
+    ...(summary !== undefined ? { summary } : {}),
     body: content,
     tags,
     publishedAt,

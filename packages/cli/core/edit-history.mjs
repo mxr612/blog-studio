@@ -55,6 +55,7 @@ export function normalizeHistoryEntry(raw, now = Date.now()) {
     since: at,
     reason,
     title: typeof input.title === "string" ? input.title : "",
+    summary: typeof input.summary === "string" ? input.summary : "",
     body: typeof input.body === "string" ? input.body : "",
     tags: normalizeTags(input.tags),
     bibliography:
@@ -71,6 +72,7 @@ export function sameHistoryContent(a, b) {
   if (!a || !b) return false;
   return (
     a.title === b.title &&
+    (a.summary ?? "") === (b.summary ?? "") &&
     a.body === b.body &&
     a.bibliography === b.bibliography &&
     a.citationStyle === b.citationStyle &&
@@ -80,7 +82,12 @@ export function sameHistoryContent(a, b) {
 }
 
 function entryBaseBytes(entry) {
-  return (entry.body?.length ?? 0) + (entry.title?.length ?? 0) + 256;
+  return (
+    (entry.body?.length ?? 0) +
+    (entry.title?.length ?? 0) +
+    (entry.summary?.length ?? 0) +
+    256
+  );
 }
 
 function historyTotalBytes(entries) {

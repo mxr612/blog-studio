@@ -1786,4 +1786,257 @@ describe("App offline and multi-site mount flows", () => {
     expect(sidebarBadge.classes()).toContain("site-tone-draft");
     expect(sidebarBadge.classes()).not.toContain("site-tone-pending");
   });
+
+  it("renders summary editor before body, auto-saves summary-only drafts, and syncs/publishes edited summary", async () => {
+    const siteA = makeSite("https://mxr612.io", {
+      alias: "mxr612.io",
+      isDefault: true,
+    });
+    const saveLocalFile = vi.fn().mockResolvedValue({
+      filePath: "/tmp/posts/local/summary-post.md",
+      id: "post-sum-1",
+      docId: "doc_sum_1",
+    });
+    const saveDraftMulti = vi.fn().mockImplementation(async (p) => ({
+      ok: true,
+      docId: p.docId || "doc_sum_1",
+      localFilePath: "/tmp/posts/local/summary-post.md",
+      targetSites: [siteA.url],
+      siteBindings: [
+        {
+          siteUrl: siteA.url,
+          siteAlias: "mxr612.io",
+          siteName: "mxr612.io",
+          postId: "post-sum-1",
+          slug: "summary-post",
+          status: "published",
+          publishedAt: "2026-12-09T10:00:00.000Z",
+          updatedAt: "2026-12-09T12:00:00.000Z",
+          publicPath: "/blog/summary-post",
+          hasDraft: true,
+          draftUpdatedAt: "2026-12-09T12:00:00.000Z",
+          syncState: "synced",
+        },
+      ],
+      results: [{ siteUrl: siteA.url, ok: true }],
+      uploadedImageCount: 0,
+      post: {
+        id: "post-sum-1",
+        docId: "doc_sum_1",
+        siteUrl: siteA.url,
+        targetSites: [siteA.url],
+        siteBindings: [],
+        slug: "summary-post",
+        title: p.title,
+        summary: p.summary ?? "",
+        body: p.body,
+        status: "published",
+        tags: p.tags ?? [],
+        publishedAt: "2026-12-09T10:00:00.000Z",
+        updatedAt: "2026-12-09T12:00:00.000Z",
+        translationStatus: "missing",
+        publicPath: "/blog/summary-post",
+        key: "doc:doc_sum_1",
+        localFilePath: "/tmp/posts/local/summary-post.md",
+        localFilename: "summary-post.md",
+        syncState: "synced",
+      },
+    }));
+    const publishMulti = vi.fn().mockResolvedValue({
+      ok: true,
+      docId: "doc_sum_1",
+      localFilePath: "/tmp/posts/local/summary-post.md",
+      targetSites: [siteA.url],
+      siteBindings: [
+        {
+          siteUrl: siteA.url,
+          siteAlias: "mxr612.io",
+          siteName: "mxr612.io",
+          postId: "post-sum-1",
+          slug: "summary-post",
+          status: "published",
+          publishedAt: "2026-12-09T10:00:00.000Z",
+          updatedAt: "2026-12-09T12:05:00.000Z",
+          publicPath: "/blog/summary-post",
+          hasDraft: false,
+          draftUpdatedAt: null,
+          syncState: "synced",
+        },
+      ],
+      results: [{ siteUrl: siteA.url, ok: true }],
+      uploadedImageCount: 0,
+    });
+
+    const liveWithStagedSummary: StudioPostItem = {
+      id: "post-sum-1",
+      docId: "doc_sum_1",
+      siteUrl: siteA.url,
+      targetSites: [siteA.url],
+      siteBindings: [
+        {
+          siteUrl: siteA.url,
+          siteAlias: "mxr612.io",
+          siteName: "mxr612.io",
+          postId: "post-sum-1",
+          slug: "summary-post",
+          status: "published",
+          publishedAt: "2026-12-09T10:00:00.000Z",
+          updatedAt: "2026-12-09T10:00:00.000Z",
+          publicPath: "/blog/summary-post",
+          hasDraft: true,
+          draftUpdatedAt: "2026-12-09T10:30:00.000Z",
+          syncState: "synced",
+        },
+      ],
+      slug: "summary-post",
+      title: "带摘要的文章",
+      summary: "已发布摘要",
+      body: "正文内容",
+      status: "published",
+      tags: [],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: "2026-12-09T10:00:00.000Z",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+      translationStatus: "missing",
+      draft: {
+        title: "带摘要的文章",
+        summary: "暂存草稿摘要",
+        body: "正文内容",
+        tags: [],
+        publishedAt: "2026-12-09T10:00:00.000Z",
+        updatedAt: "2026-12-09T10:30:00.000Z",
+      },
+      hasDraft: true,
+      draftUpdatedAt: "2026-12-09T10:30:00.000Z",
+      publicPath: "/blog/summary-post",
+      key: "doc:doc_sum_1",
+      localFilePath: "/tmp/posts/local/summary-post.md",
+      localFilename: "summary-post.md",
+      syncState: "synced",
+    };
+
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([siteA])),
+      listPosts: vi.fn().mockResolvedValue({
+        items: [liveWithStagedSummary],
+        localOnly: false,
+        remoteOk: true,
+        authenticated: true,
+        remoteError: null,
+        siteStatuses: [
+          {
+            url: siteA.url,
+            alias: "mxr612.io",
+            name: "mxr612.io",
+            authenticated: true,
+            remoteOk: true,
+            remoteError: null,
+            postsEnabled: true,
+          },
+        ],
+        workspaceDir: "/tmp/posts/local",
+        baseUrl: siteA.url,
+      }),
+      saveLocalFile,
+      saveDraftMulti,
+      publishMulti,
+    });
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    // Open the published post and verify DOM placement before body editor
+    const publishedPill = activeWrapper
+      .findAll(".filter-pills .pill-btn")
+      .find((b) => b.text().trim() === "已发布");
+    await publishedPill!.trigger("click");
+    await flushPromises();
+    await activeWrapper.find(".post-item").trigger("click");
+    await flushPromises();
+
+    const sheet = activeWrapper.find(".document-sheet");
+    const sheetChildren = Array.from(sheet.element.children);
+    const metaIdx = sheetChildren.findIndex((el) =>
+      el.classList.contains("doc-meta"),
+    );
+    const summaryIdx = sheetChildren.findIndex((el) =>
+      el.classList.contains("doc-summary-field"),
+    );
+    const bodyIdx = sheetChildren.findIndex((el) =>
+      el.classList.contains("mock-crepe-editor"),
+    );
+    expect(metaIdx).toBeGreaterThanOrEqual(0);
+    expect(summaryIdx).toBe(metaIdx + 1);
+    expect(bodyIdx).toBe(summaryIdx + 1);
+
+    const summaryInput =
+      activeWrapper.find<HTMLTextAreaElement>(".doc-summary-input");
+    expect(summaryInput.element.value).toBe("暂存草稿摘要");
+
+    // Editing summary triggers local autosave and remote draft sync
+    await summaryInput.setValue("更新后的摘要");
+    await vi.advanceTimersByTimeAsync(700);
+    await flushPromises();
+    expect(saveLocalFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        post: expect.objectContaining({ summary: "更新后的摘要" }),
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(1300);
+    await flushPromises();
+    expect(saveDraftMulti).toHaveBeenCalledWith(
+      expect.objectContaining({ summary: "更新后的摘要" }),
+    );
+
+    // Toggle Markdown source mode: summary stays before the source editor
+    await activeWrapper.find(".topbar-mode-btn").trigger("click");
+    await flushPromises();
+    const sourceChildren = Array.from(sheet.element.children);
+    const sourceSummaryIdx = sourceChildren.findIndex((el) =>
+      el.classList.contains("doc-summary-field"),
+    );
+    const sourceEditorIdx = sourceChildren.findIndex((el) =>
+      el.classList.contains("markdown-source-wrap"),
+    );
+    expect(sourceSummaryIdx).toBeGreaterThanOrEqual(0);
+    expect(sourceEditorIdx).toBe(sourceSummaryIdx + 1);
+
+    // Publish sends the edited summary
+    const publishTrigger = activeWrapper
+      .findAll(".topbar-right button")
+      .find((b) => b.text().includes("更新") || b.text().includes("发布"));
+    await publishTrigger!.trigger("click");
+    await flushPromises();
+    const confirmPublishBtn = activeWrapper.find('form button[type="submit"]');
+    await confirmPublishBtn.trigger("submit");
+    await flushPromises();
+    expect(publishMulti).toHaveBeenCalledWith(
+      expect.objectContaining({ summary: "更新后的摘要" }),
+    );
+
+    // Brand-new draft with only summary filled still auto-saves locally
+    saveLocalFile.mockClear();
+    const newDraftBtn = activeWrapper
+      .findAll("button")
+      .find((b) => b.text().includes("+ 新建"));
+    await newDraftBtn!.trigger("click");
+    await flushPromises();
+    const freshSummaryInput =
+      activeWrapper.find<HTMLTextAreaElement>(".doc-summary-input");
+    expect(freshSummaryInput.element.value).toBe("");
+    await freshSummaryInput.setValue("只有摘要的新草稿");
+    await vi.advanceTimersByTimeAsync(700);
+    await flushPromises();
+    expect(saveLocalFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        post: expect.objectContaining({ summary: "只有摘要的新草稿" }),
+      }),
+    );
+  });
 });

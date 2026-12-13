@@ -475,6 +475,7 @@ export function buildUpdatePayload(existing, patch = {}) {
  * @param {PostRecord} existing
  * @param {{
  *   title?: string,
+ *   summary?: string,
  *   body?: string,
  *   tags?: string[],
  *   addTags?: string[],
@@ -487,6 +488,7 @@ export function buildUpdatePayload(existing, patch = {}) {
  * }} [patch]
  * @returns {{
  *   title: string,
+ *   summary?: string,
  *   body: string,
  *   tags: string[],
  *   publishedAt: string | null,
@@ -507,6 +509,16 @@ export function buildDraftPayload(existing, patch = {}) {
   const title = (
     patch.title !== undefined ? patch.title : (base.title ?? "")
   ).trim();
+  const hasSummary =
+    patch.summary !== undefined ||
+    (staged !== null && typeof staged.summary === "string");
+  const summary = hasSummary
+    ? String(
+        patch.summary !== undefined
+          ? (patch.summary ?? "")
+          : (staged?.summary ?? ""),
+      ).trim()
+    : undefined;
 
   const baseExt = extractCitationFrontmatter(base.body ?? "");
   const baseBib =
@@ -546,6 +558,7 @@ export function buildDraftPayload(existing, patch = {}) {
 
   return {
     title,
+    ...(summary !== undefined ? { summary } : {}),
     body,
     tags: mergeTagPatch(base.tags, patch),
     publishedAt: resolveMergedPublishedAt(fallbackPublishedAt, patch, true),
@@ -946,6 +959,7 @@ export function createPostsClient(config) {
      * @param {string} id
      * @param {{
      *   title?: string,
+     *   summary?: string,
      *   body?: string,
      *   tags?: string[],
      *   publishedAt?: string | null,

@@ -24,12 +24,14 @@ function normalizeTags(raw: unknown): string[] {
 
 function normalizeDate(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
-  const time = new Date(String(value)).getTime();
+  const time =
+    value instanceof Date ? value.getTime() : new Date(String(value)).getTime();
   return Number.isNaN(time) ? null : time;
 }
 
 export interface DraftComparableFields {
   title?: unknown;
+  summary?: unknown;
   body?: unknown;
   tags?: unknown;
   publishedAt?: unknown;
@@ -38,8 +40,8 @@ export interface DraftComparableFields {
 }
 
 /**
- * Whether a staged draft equals the live post content across title, body
- * (including optional citation YAML frontmatter), optional legacy bibliography/style,
+ * Whether a staged draft equals the live post content across title, optional summary,
+ * body (including optional citation YAML frontmatter), optional legacy bibliography/style,
  * tags, and optional publishedAt.
  */
 export function draftMatchesPublished(
@@ -47,6 +49,12 @@ export function draftMatchesPublished(
   live: DraftComparableFields,
 ): boolean {
   if (String(draft.title ?? "").trim() !== String(live.title ?? "").trim()) {
+    return false;
+  }
+  if (
+    draft.summary !== undefined &&
+    String(draft.summary ?? "").trim() !== String(live.summary ?? "").trim()
+  ) {
     return false;
   }
   const dExt = extractCitationFrontmatter(
