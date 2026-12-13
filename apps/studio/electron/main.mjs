@@ -144,6 +144,11 @@ import { applyHeadlessBridgePatch } from "./bridge-patch.mjs";
 import { defaultPiAgentDir } from "./agent/pi-config.mjs";
 import { defaultAgentSettingsPath } from "./agent/settings.mjs";
 import { createUpdateController } from "./update-check.mjs";
+import {
+  createLocalEnrichmentManager,
+  contentHash as enrichmentContentHash,
+  resolveSummarySource as resolveEnrichmentSummarySource,
+} from "./local-enrichment.mjs";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -941,6 +946,55 @@ async function writeLocalPostFileIfUnchanged(
   await writeLocalPostFile(filePath, post, options);
   return true;
 }
+
+/**
+ * Write back only an AI-generated summary to the local markdown mirror when
+ * the user has not edited the file since publish started and local summary
+ * is still empty. Preserves sidecar `.bib` and body untouched.
+ */
+async function writeLocalSummaryIfUnchanged({
+  localFilePath,
+  summary,
+  editGeneration,
+}) {
+  if (!localFilePath || !summary) return false;
+  if (localEditGeneration(localFilePath) !== editGeneration) return false;
+  const current = extractPostFromMarkdown(await readFile(localFilePath, "utf8"));
+  if ((current.summary ?? "").trim()) return false;
+  const wrote = await writeLocalPostFileIfUnchanged(
+    localFilePath,
+    { ...current, summary },
+    editGeneration,
+    { skipBibWrite: true },
+  );
+  if (
+    wrote &&
+    activeDraft &&
+    activeDraft.localFilePath &&
+    path.resolve(activeDraft.localFilePath) === path.resolve(localFilePath) &&
+    !(activeDraft.summary ?? "").trim()
+  ) {
+    activeDraft = { ...activeDraft, summary };
+  }
+  return wrote;
+}
+
+const localEnrichmentManager = createLocalEnrichmentManager({
+  mutatePostLinks,
+  readPostLinks,
+  getSiteClientContext,
+  isAuthConnection,
+  settingsPath: defaultAgentSettingsPath(process.env),
+  piAgentDir: defaultPiAgentDir(process.env),
+  writeLocalSummaryIfUnchanged,
+  getEditGeneration: localEditGeneration,
+  isNetworkFailure,
+  onStatus: (ev) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("posts:enrichmentUpdated", ev);
+    }
+  },
+});
 
 function buildSafePullPath(dir, post, usedNames) {
   const baseSlug =
@@ -3060,6 +3114,7 @@ function registerIpcHandlers() {
         }
       }, linksPath);
     }
+    void localEnrichmentManager.syncPendingEnrichments().catch(() => {});
     return linkedLocalPaths;
   }
 
@@ -4497,10 +4552,11 @@ function registerIpcHandlers() {
               }
             }
 
-            let saved;
+            const cachedEnrichment = initialLinkRecord.enrichment;
+            let basePayload;
             if (existingPostId) {
               const existing = await client.getPost(existingPostId);
-              const payload = buildUpdatePayload(existing, {
+              basePayload = buildUpdatePayload(existing, {
                 title: input.title,
                 ...(input?.summary !== undefined
                   ? { summary: input.summary }
@@ -4522,9 +4578,8 @@ function registerIpcHandlers() {
                   ? { citationStyle: input.citationStyle }
                   : {}),
               });
-              saved = await client.updatePost(existingPostId, payload);
             } else {
-              const payload = buildCreatePayload({
+              basePayload = buildCreatePayload({
                 title: input?.title,
                 ...(input?.summary !== undefined
                   ? { summary: input.summary }
@@ -4541,8 +4596,42 @@ function registerIpcHandlers() {
                   ? { citationStyle: input.citationStyle }
                   : {}),
               });
-              saved = await client.createPost(payload);
             }
+            const sitePackedHash = enrichmentContentHash(
+              basePayload.title,
+              basePayload.summary ?? "",
+              basePayload.body,
+            );
+            const cachedHit =
+              cachedEnrichment &&
+              (cachedEnrichment.sourceHash === sitePackedHash ||
+                cachedEnrichment.baseContentHash === sitePackedHash)
+                ? cachedEnrichment
+                : null;
+            const cachedSummarySource = cachedHit
+              ? cachedHit.summarySource
+              : input?.summary !== undefined &&
+                  (basePayload.summary ?? "").trim() &&
+                  cachedEnrichment?.summarySource === "ai" &&
+                  (basePayload.summary ?? "").trim() === cachedEnrichment.summary
+                ? "ai"
+                : undefined;
+            const payload = cachedHit
+              ? {
+                  ...basePayload,
+                  summary: cachedHit.summary,
+                  sourceLocale: cachedHit.sourceLocale,
+                  ...(cachedHit.summarySource
+                    ? { summarySource: cachedHit.summarySource }
+                    : {}),
+                  translations: cachedHit.translations,
+                }
+              : cachedSummarySource
+                ? { ...basePayload, summarySource: cachedSummarySource }
+                : basePayload;
+            const saved = existingPostId
+              ? await client.updatePost(existingPostId, payload)
+              : await client.createPost(payload);
 
             const enriched = enrichPost(saved);
             const binding = buildSiteBindingFromRemote(
@@ -4555,6 +4644,9 @@ function registerIpcHandlers() {
               siteUrl,
               ok: true,
               post: enriched,
+              serverBody: saved.body,
+              preparedBody: prepared.body,
+              syncedCachedSourceHash: cachedHit?.sourceHash ?? null,
               binding,
               bindingEntry: {
                 postId: binding.postId,
@@ -4623,6 +4715,13 @@ function registerIpcHandlers() {
               rawKey: asset.rawKey,
               remoteUrl: asset.remoteUrl,
             });
+          }
+          if (
+            r.syncedCachedSourceHash &&
+            rec.enrichment?.sourceHash === r.syncedCachedSourceHash
+          ) {
+            if (!rec.enrichment.syncedSites) rec.enrichment.syncedSites = {};
+            rec.enrichment.syncedSites[r.siteUrl] = r.syncedCachedSourceHash;
           }
         }
         rec.targetSites = [
@@ -4752,6 +4851,15 @@ function registerIpcHandlers() {
         0,
       );
 
+      const allSucceededBodiesUnified =
+        succeeded.length === results.length &&
+        totalBoundCount === succeeded.length &&
+        succeeded.length > 0 &&
+        succeeded.every((r) => r.preparedBody === succeeded[0].preparedBody);
+      const unifiedPreparedBody = allSucceededBodiesUnified
+        ? succeeded[0].preparedBody
+        : null;
+
       let localWriteSkipped = false;
       let primaryEnriched = succeeded[0]?.post ?? null;
       if (succeeded.length > 0 && primaryEnriched) {
@@ -4783,7 +4891,7 @@ function registerIpcHandlers() {
                   : {}),
                 title: String(input?.title ?? "").trim(),
                 summary: primaryEnriched.summary ?? "",
-                body: rawBody,
+                body: unifiedPreparedBody ?? rawBody,
                 status: primaryEnriched.status,
                 tags: Array.isArray(input?.tags) ? input.tags : [],
                 publishedAt: primaryEnriched.publishedAt ?? null,
@@ -4800,7 +4908,7 @@ function registerIpcHandlers() {
           editGeneration,
         ));
         if (
-          isSingleSiteNow &&
+          unifiedPreparedBody !== null &&
           totalUploadedImages > 0 &&
           activeDraft &&
           ((activeDraft.id && activeDraft.id === primaryEnriched.id) ||
@@ -4808,9 +4916,9 @@ function registerIpcHandlers() {
               activeDraft.localFilePath === targetLocalPath)) &&
           activeDraft.body === rawBody
         ) {
-          activeDraft = { ...activeDraft, body: primaryEnriched.body };
+          activeDraft = { ...activeDraft, body: unifiedPreparedBody };
         }
-        if (isSingleSiteNow) {
+        if (allSucceededBodiesUnified) {
           await flushPendingAssetCleanup(path.dirname(targetLocalPath));
         }
       }
@@ -4849,10 +4957,7 @@ function registerIpcHandlers() {
               slug: primaryEnriched.slug,
               title: String(input?.title ?? "").trim(),
               summary: primaryEnriched.summary ?? "",
-              body:
-                totalBoundCount === 1 && succeeded.length === 1
-                  ? primaryEnriched.body
-                  : rawBody,
+              body: unifiedPreparedBody ?? rawBody,
               status: primaryEnriched.status,
               tags: Array.isArray(input?.tags) ? input.tags : [],
               bibliography:
@@ -4870,6 +4975,39 @@ function registerIpcHandlers() {
             hasPendingLocalImages: false,
           })
         : undefined;
+
+      if (
+        succeeded.length > 0 &&
+        primaryEnriched &&
+        isLivePostStatus(primaryEnriched.status) &&
+        committedLinkRecord.docId
+      ) {
+        const canonicalServerBody = succeeded[0].serverBody;
+        const currentSummarySource = resolveEnrichmentSummarySource({
+          existing: primaryEnriched.translations,
+          sourceLocale: primaryEnriched.sourceLocale,
+          currentSummary: primaryEnriched.summary ?? "",
+        });
+        const currentHash = enrichmentContentHash(
+          primaryEnriched.title ?? "",
+          primaryEnriched.summary ?? "",
+          canonicalServerBody,
+        );
+        const regenerateSummary =
+          !(primaryEnriched.summary ?? "").trim() ||
+          (currentSummarySource !== "author" &&
+            initialLinkRecord.enrichment?.sourceHash !== currentHash);
+        void localEnrichmentManager.scheduleForDoc({
+          docId: committedLinkRecord.docId,
+          title: primaryEnriched.title ?? "",
+          summary: primaryEnriched.summary ?? "",
+          summarySource: currentSummarySource,
+          body: canonicalServerBody,
+          status: primaryEnriched.status,
+          regenerateSummary,
+          editGeneration,
+        });
+      }
 
       return {
         ok: succeeded.length === results.length,
@@ -5074,7 +5212,7 @@ function registerIpcHandlers() {
           linkRecord: initialRec,
           linksStore: null,
         });
-        const payload = buildCreatePayload({
+        const bindBasePayload = buildCreatePayload({
           title: String(input?.title ?? ""),
           summary: String(input?.summary ?? ""),
           body: prepared.body,
@@ -5086,6 +5224,28 @@ function registerIpcHandlers() {
             typeof input?.bibliography === "string" ? input.bibliography : "",
           citationStyle: normalizeCitationStyle(input?.citationStyle),
         });
+        const bindHash = enrichmentContentHash(
+          bindBasePayload.title,
+          bindBasePayload.summary ?? "",
+          bindBasePayload.body,
+        );
+        const cachedBindHit =
+          initialRec.enrichment &&
+          (initialRec.enrichment.sourceHash === bindHash ||
+            initialRec.enrichment.baseContentHash === bindHash)
+            ? initialRec.enrichment
+            : null;
+        const payload = cachedBindHit
+          ? {
+              ...bindBasePayload,
+              summary: cachedBindHit.summary,
+              sourceLocale: cachedBindHit.sourceLocale,
+              ...(cachedBindHit.summarySource
+                ? { summarySource: cachedBindHit.summarySource }
+                : {}),
+              translations: cachedBindHit.translations,
+            }
+          : bindBasePayload;
         const created = await client.createPost(payload);
         const enriched = enrichPost(created);
         const binding = buildSiteBindingFromRemote(
@@ -6494,54 +6654,6 @@ function registerIpcHandlers() {
     });
   });
 
-  ipcMain.handle("posts:translate", async (_event, input) => {
-    const id = typeof input === "string" ? input : String(input?.id ?? "");
-    const siteUrl =
-      input && typeof input === "object" && input.siteUrl
-        ? String(input.siteUrl)
-        : undefined;
-    return runAuthedForSite(siteUrl, async ({ conn, client }) => {
-      const enriched = enrichPost(await client.translatePost(id));
-      return {
-        ...enriched,
-        siteUrl: conn.baseUrl,
-        targetSites: [conn.baseUrl],
-        siteBindings: [
-          buildSiteBindingFromRemote(
-            { url: conn.baseUrl, alias: conn.siteAlias ?? null },
-            enriched,
-            "synced",
-            false,
-          ),
-        ],
-      };
-    });
-  });
-
-  ipcMain.handle("posts:summarize", async (_event, input) => {
-    const id = typeof input === "string" ? input : String(input?.id ?? "");
-    const siteUrl =
-      input && typeof input === "object" && input.siteUrl
-        ? String(input.siteUrl)
-        : undefined;
-    return runAuthedForSite(siteUrl, async ({ conn, client }) => {
-      const enriched = enrichPost(await client.summarizePost(id));
-      return {
-        ...enriched,
-        siteUrl: conn.baseUrl,
-        targetSites: [conn.baseUrl],
-        siteBindings: [
-          buildSiteBindingFromRemote(
-            { url: conn.baseUrl, alias: conn.siteAlias ?? null },
-            enriched,
-            "synced",
-            false,
-          ),
-        ],
-      };
-    });
-  });
-
   ipcMain.handle("posts:readLocal", async (_event, filePath) => {
     const safePath = await assertPathInWorkspaceRoot(filePath);
     const extracted = await readLocalPostFile(safePath);
@@ -7517,6 +7629,7 @@ app.whenReady().then(async () => {
   await createMainWindow();
   updateWindowTitle(initialSites);
   scheduleUpdateChecks();
+  void localEnrichmentManager.syncPendingEnrichments().catch(() => {});
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

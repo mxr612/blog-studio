@@ -271,6 +271,15 @@ export function buildCreatePayload(input) {
     tags,
     ...(slug ? { slug } : {}),
     publishedAt,
+    ...(input.sourceLocale !== undefined
+      ? { sourceLocale: input.sourceLocale }
+      : {}),
+    ...(input.summarySource !== undefined
+      ? { summarySource: input.summarySource }
+      : {}),
+    ...(input.translations !== undefined
+      ? { translations: input.translations }
+      : {}),
   };
 }
 
@@ -466,6 +475,15 @@ export function buildUpdatePayload(existing, patch = {}) {
       patch,
       isLivePostStatus(status),
     ),
+    ...(patch.sourceLocale !== undefined
+      ? { sourceLocale: patch.sourceLocale }
+      : {}),
+    ...(patch.summarySource !== undefined
+      ? { summarySource: patch.summarySource }
+      : {}),
+    ...(patch.translations !== undefined
+      ? { translations: patch.translations }
+      : {}),
   };
 }
 
@@ -992,23 +1010,14 @@ export function createPostsClient(config) {
     },
     /**
      * @param {string} id
+     * @param {Record<string, unknown>} payload
      * @returns {Promise<PostRecord>}
      */
-    translatePost(id) {
+    updatePostTranslations(id, payload) {
       return request(
-        "POST",
-        `/api/admin/posts/${encodeURIComponent(id)}/translate`,
-        { body: { fields: ["title", "summary", "body"] } },
-      );
-    },
-    /**
-     * @param {string} id
-     * @returns {Promise<PostRecord>}
-     */
-    summarizePost(id) {
-      return request(
-        "POST",
-        `/api/admin/posts/${encodeURIComponent(id)}/summary`,
+        "PUT",
+        `/api/admin/posts/${encodeURIComponent(id)}/translations`,
+        { body: payload },
       );
     },
     /**

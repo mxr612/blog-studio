@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   mkdir,
   readdir,
@@ -108,7 +108,7 @@ export async function stageOfflineImage(workspaceDir, bytes, _filename) {
   const { buffer, mime, ext } = validateImageBytes(bytes);
   const assetsDir = path.join(path.resolve(workspaceDir), LOCAL_ASSETS_DIR);
   await mkdir(assetsDir, { recursive: true });
-  const assetName = `${randomUUID()}${ext}`;
+  const assetName = `${createHash("sha256").update(buffer).digest("hex")}${ext}`;
   const filePath = path.join(assetsDir, assetName);
   await writeFile(filePath, buffer);
   return {

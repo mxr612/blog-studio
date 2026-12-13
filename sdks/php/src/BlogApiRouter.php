@@ -8,17 +8,15 @@ use BlogStudio\Blog\Auth\AdminAuthenticatorInterface;
 use BlogStudio\Blog\Storage\BlogStorageInterface;
 use BlogStudio\Blog\Storage\BlogUploadReaderInterface;
 use BlogStudio\Blog\Storage\BlogUploadStorageInterface;
-use Closure;
 
 /**
- * Storage-agnostic and renderer-agnostic Protocol v2 HTTP router for PHP backends.
+ * Storage-agnostic and renderer-agnostic Protocol v3 HTTP router for PHP backends.
  */
 final class BlogApiRouter
 {
     private const UPLOAD_NAME_PATTERN = '/\A[0-9a-f-]+\.(?:png|jpe?g|gif|webp)\z/i';
 
     private readonly BlogAuth $auth;
-    private readonly BlogAi $ai;
 
     /** @var (callable(string, array<string,mixed>): string)|null */
     private $renderPostBody;
@@ -43,7 +41,6 @@ final class BlogApiRouter
         private readonly BlogStorageInterface $store,
         ?BlogAuth $auth = null,
         private readonly ?BlogUploadStorageInterface $uploads = null,
-        ?BlogAi $ai = null,
         ?AdminAuthenticatorInterface $authenticator = null,
         ?callable $renderPostBody = null,
         ?callable $verifyCommentSubmission = null,
@@ -51,7 +48,6 @@ final class BlogApiRouter
         ?callable $clearRateLimit = null,
     ) {
         $this->auth = $auth ?? new BlogAuth($config, $this->store, $authenticator);
-        $this->ai = $ai ?? new BlogAi($config, $this->store);
         $this->renderPostBody = $renderPostBody;
         $this->verifyCommentSubmission = $verifyCommentSubmission;
         $this->checkRateLimit = $checkRateLimit;
@@ -66,11 +62,6 @@ final class BlogApiRouter
     public function getAuth(): BlogAuth
     {
         return $this->auth;
-    }
-
-    public function getAi(): BlogAi
-    {
-        return $this->ai;
     }
 
     public function getUploads(): ?BlogUploadStorageInterface
@@ -271,16 +262,10 @@ final class BlogApiRouter
             }
         }
 
-        if (preg_match('#\A/api/admin/posts/([^/]+)/summary\z#', $apiPath, $m) === 1 && $method === 'POST') {
+        if (preg_match('#\A/api/admin/posts/([^/]+)/translations\z#', $apiPath, $m) === 1 && $method === 'PUT') {
             $this->requireFeature('posts');
 
-            return $this->handleAdminPostSummary(self::requireObjectId(rawurldecode($m[1]), 'post not found'));
-        }
-
-        if (preg_match('#\A/api/admin/posts/([^/]+)/translate\z#', $apiPath, $m) === 1 && $method === 'POST') {
-            $this->requireFeature('posts');
-
-            return $this->handleAdminPostTranslate(self::requireObjectId(rawurldecode($m[1]), 'post not found'));
+            return $this->handleAdminPostTranslations(self::requireObjectId(rawurldecode($m[1]), 'post not found'), $rawBody);
         }
 
         if (preg_match('#\A/api/admin/posts/([^/]+)\z#', $apiPath, $m) === 1) {
@@ -466,9 +451,21 @@ final class BlogApiRouter
             self::requestedPublishedAt($raw, $input['publishedAt'], null),
             $now
         );
-        $author = BlogHelper::prepareAuthorTranslations(null, $input['title'], $input['summary'], $input['body'], $nowIso);
+        $hasSummarySource = array_key_exists('summarySource', $raw) && ($raw['summarySource'] === 'author' || $raw['summarySource'] === 'ai');
+        $author = BlogHelper::mergeAuthorAndClientTranslations(
+            null,
+            $raw['translations'] ?? null,
+            $raw['sourceLocale'] ?? null,
+            $input['title'],
+            $input['summary'],
+            $input['body'],
+            $nowIso,
+            $hasSummarySource ? (string) $raw['summarySource'] : null,
+            $hasSummarySource,
+            array_key_exists('translations', $raw)
+        );
 
-        $slug = PostUrl::resolvePostSlug(null, $input['status'], $input['title'], null, $input['slug']);
+        $slug = PostUrl::resolvePostSlug(null, $input['status'], $input['title'], null, $input['slug'], $author['translations']);
         if ($input['slug'] !== null) {
             foreach ($this->store->listAdminPosts() as $existing) {
                 if (($existing['slug'] ?? '') === $slug) {
@@ -490,19 +487,7 @@ final class BlogApiRouter
             'now' => $nowIso,
         ]);
 
-        $enrichment = BlogHelper::needsAutoEnrichment(
-            $input['status'],
-            $input['title'],
-            $input['body'],
-            $input['summary'],
-            $author['sourceLocale'],
-            $author['sourceHash'],
-            $author['translations'],
-            false
-        );
-        $afterSend = $this->makeAfterSendEnrichment((string) $created['id'], $enrichment['needsSummary'], $enrichment['needsTranslation']);
-
-        return $this->jsonResponse(200, $created, [], true, $afterSend);
+        return $this->jsonResponse(200, $created, [], true);
     }
 
     private function handleAdminPostUpdate(string $id, ?string $rawBody): BlogApiResponse
@@ -524,14 +509,14 @@ final class BlogApiRouter
             $now
         );
 
-        $coreChanged = (string) ($current['title'] ?? '') !== $input['title']
-            || (string) ($current['body'] ?? '') !== $input['body'];
         $summaryRes = BlogHelper::resolveUpdateSummary(
             array_key_exists('summary', $raw) ? $raw['summary'] : null,
             (string) ($current['summary'] ?? ''),
-            $coreChanged,
+            false,
             is_array($current['translations'] ?? null) ? $current['translations'] : null,
-            is_string($current['sourceLocale'] ?? null) ? $current['sourceLocale'] : null
+            is_string($current['sourceLocale'] ?? null) ? $current['sourceLocale'] : null,
+            null,
+            $raw['summarySource'] ?? null
         );
         $effectiveSummary = $summaryRes['effectiveSummary'];
 
@@ -548,14 +533,17 @@ final class BlogApiRouter
             ? $nowIso
             : (string) ($current['contentUpdatedAt'] ?? $current['updatedAt']);
 
-        $author = BlogHelper::prepareAuthorTranslations(
+        $author = BlogHelper::mergeAuthorAndClientTranslations(
             is_array($current['translations'] ?? null) ? $current['translations'] : null,
+            $raw['translations'] ?? null,
+            $raw['sourceLocale'] ?? null,
             $input['title'],
             $effectiveSummary,
             $input['body'],
             $nowIso,
             $summaryRes['summarySource'],
-            true
+            true,
+            array_key_exists('translations', $raw)
         );
 
         $nextSlug = PostUrl::resolvePostSlug(
@@ -591,19 +579,7 @@ final class BlogApiRouter
             throw new ApiHttpException(404, 'post not found');
         }
 
-        $enrichment = BlogHelper::needsAutoEnrichment(
-            $input['status'],
-            $input['title'],
-            $input['body'],
-            $effectiveSummary,
-            $author['sourceLocale'],
-            $author['sourceHash'],
-            $author['translations'],
-            $summaryRes['regenerateSummary']
-        );
-        $afterSend = $this->makeAfterSendEnrichment($id, $enrichment['needsSummary'], $enrichment['needsTranslation']);
-
-        return $this->jsonResponse(200, $updated, [], true, $afterSend);
+        return $this->jsonResponse(200, $updated, [], true);
     }
 
     private function handleAdminPostDraftSave(string $id, ?string $rawBody): BlogApiResponse
@@ -659,121 +635,22 @@ final class BlogApiRouter
         return $this->jsonResponse(200, $updated, [], true);
     }
 
-    private function handleAdminPostSummary(string $id): BlogApiResponse
+    private function handleAdminPostTranslations(string $id, ?string $rawBody): BlogApiResponse
     {
-        $post = $this->store->getPostById($id);
-        if ($post === null) {
+        $current = $this->store->getPostById($id);
+        if ($current === null) {
             throw new ApiHttpException(404, 'post not found');
         }
-        $detected = BlogHelper::detectLocale((string) $post['title'], (string) $post['summary'], (string) $post['body']);
-        try {
-            $summaries = $this->ai->generateBilingualSummary((string) $post['title'], (string) $post['body'], $detected);
-        } catch (\Throwable $e) {
-            $msg = $e->getMessage();
-            if ($msg === 'ai_not_configured') {
-                throw new ApiHttpException(502, 'AI provider is not configured');
-            }
-            if ($msg === 'ai_timeout') {
-                throw new ApiHttpException(502, 'summary provider timed out; retry later');
-            }
-            throw new ApiHttpException(502, 'summary provider failed; retry later');
-        }
 
+        $body = self::decodeJsonBody($rawBody);
         $now = BlogHelper::nowIso();
-        $merged = BlogHelper::applyBilingualSummaries(
-            is_array($post['translations'] ?? null) ? $post['translations'] : null,
-            (string) $post['title'],
-            (string) $post['summary'],
-            (string) $post['body'],
-            $summaries,
-            $now
-        );
-        $updated = $this->store->updateEnrichment(
-            $id,
-            $merged['sourceLocale'],
-            $merged['sourceSummary'],
-            $merged['translations'],
-            (string) ($post['contentUpdatedAt'] ?? $post['updatedAt']),
-            $now
-        );
-        if ($updated === null) {
-            throw new ApiHttpException(404, 'post not found');
-        }
-
-        $needsTranslation = BlogHelper::needsAutoTranslation(
-            (string) $updated['status'],
-            (string) $updated['title'],
-            (string) $updated['body'],
-            $merged['sourceLocale'],
-            $merged['sourceHash'],
-            is_array($updated['translations'] ?? null) ? $updated['translations'] : null
-        );
-        $afterSend = $this->makeAfterSendEnrichment($id, false, $needsTranslation);
-
-        return $this->jsonResponse(200, $updated, [], true, $afterSend);
-    }
-
-    private function handleAdminPostTranslate(string $id): BlogApiResponse
-    {
-        $post = $this->store->getPostById($id);
-        if ($post === null) {
-            throw new ApiHttpException(404, 'post not found');
-        }
-        $now = BlogHelper::nowIso();
-        $author = BlogHelper::prepareAuthorTranslations(
-            is_array($post['translations'] ?? null) ? $post['translations'] : null,
-            (string) $post['title'],
-            (string) $post['summary'],
-            (string) $post['body'],
-            $now
-        );
-        $target = $author['target'];
-        try {
-            $translated = $this->ai->translatePost(
-                [
-                    'title' => (string) $post['title'],
-                    'summary' => (string) $post['summary'],
-                    'body' => (string) $post['body'],
-                ],
-                $author['sourceLocale'],
-                $target
-            );
-        } catch (\Throwable $e) {
-            $msg = $e->getMessage();
-            if ($msg === 'ai_not_configured') {
-                throw new ApiHttpException(502, 'AI provider is not configured');
-            }
-            if ($msg === 'ai_timeout') {
-                throw new ApiHttpException(502, 'translation timed out; retry later');
-            }
-            throw new ApiHttpException(502, 'translation failed; retry later');
-        }
-
-        $existingTrans = is_array($post['translations'] ?? null) ? $post['translations'] : [];
-        $prevTarget = is_array($existingTrans[$target] ?? null) ? $existingTrans[$target] : [];
-        $translations = $author['translations'];
-        $targetSummary = trim((string) ($post['summary'] ?? '')) === ''
-            ? ''
-            : (($prevTarget['summary'] ?? '') !== '' ? $prevTarget['summary'] : $translated['summary']);
-        $targetEntry = [
-            'title' => $translated['title'],
-            'summary' => $targetSummary,
-            'body' => $translated['body'],
-            'source' => 'ai',
-            'status' => 'ready',
-            'contentHash' => $author['sourceHash'],
-            'updatedAt' => $now,
-        ];
-        if (trim((string) $targetSummary) !== '') {
-            $targetEntry['summarySource'] = 'ai';
-        }
-        $translations[$target] = $targetEntry;
+        $applied = BlogHelper::applyPostTranslationsUpdate($current, $body, $now);
 
         $updated = $this->store->updateEnrichment(
             $id,
-            $author['sourceLocale'],
-            null,
-            $translations,
+            $applied['sourceLocale'],
+            $applied['summary'],
+            $applied['translations'],
             $now,
             $now
         );
@@ -826,7 +703,7 @@ final class BlogApiRouter
             throw new ApiHttpException(415, 'unsupported image type');
         }
 
-        $filename = PostUrl::uuidV4() . $extension;
+        $filename = hash('sha256', $bytes) . $extension;
         $contentType = BlogHelper::imageMimeType($filename);
         $stored = $this->uploads->store($filename, $bytes, $contentType);
         $url = isset($stored['url']) && is_string($stored['url']) && $stored['url'] !== ''
@@ -1032,17 +909,6 @@ final class BlogApiRouter
         }
     }
 
-    private function makeAfterSendEnrichment(string $postId, bool $needsSummary, bool $needsTranslation): ?Closure
-    {
-        if ((!$needsSummary && !$needsTranslation) || !$this->ai->isConfigured()) {
-            return null;
-        }
-
-        return function () use ($postId, $needsSummary): void {
-            $this->ai->runAutoEnrichment($postId, $needsSummary);
-        };
-    }
-
     /**
      * @return array{version:string,protocolVersion:int,minCliVersion:string,capabilities:list<string>}
      */
@@ -1078,7 +944,6 @@ final class BlogApiRouter
         mixed $data,
         array $extraHeaders = [],
         bool $includeProtocolHeaders = false,
-        ?Closure $afterSend = null,
     ): BlogApiResponse {
         $meta = $this->cliVersionMeta();
         $headers = array_merge(
@@ -1096,7 +961,7 @@ final class BlogApiRouter
         );
         $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-        return new BlogApiResponse($status, $headers, $json !== false ? $json : 'null', $afterSend);
+        return new BlogApiResponse($status, $headers, $json !== false ? $json : 'null');
     }
 
     /**

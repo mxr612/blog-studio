@@ -105,8 +105,6 @@ contextBridge.exposeInMainWorld("studio", {
   discardPostDraft: (payload) =>
     ipcRenderer.invoke("posts:discardDraft", payload),
   archivePost: (payload) => ipcRenderer.invoke("posts:archive", payload),
-  translatePost: (payload) => ipcRenderer.invoke("posts:translate", payload),
-  summarizePost: (payload) => ipcRenderer.invoke("posts:summarize", payload),
   readLocalFile: (filePath) => ipcRenderer.invoke("posts:readLocal", filePath),
   saveLocalFile: (payload) => ipcRenderer.invoke("posts:saveLocal", payload),
   deleteLocalFile: (filePath) =>
@@ -204,6 +202,7 @@ contextBridge.exposeInMainWorld("studio", {
   onMenuCommand: (cb) => subscribe("menu:command", cb),
   onAgentEvent: (cb) => subscribe("agent:event", cb),
   onUpdateState: (cb) => subscribe("update:state", cb),
+  onEnrichmentUpdated: (cb) => subscribe("posts:enrichmentUpdated", cb),
   onAgentGetLiveDoc,
   onAgentApplyLiveEdit,
   onAgentApplyLiveBib,

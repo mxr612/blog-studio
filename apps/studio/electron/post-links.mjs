@@ -25,6 +25,29 @@ const DRAFT_SLUG_PATTERN =
  */
 
 /**
+ * @typedef {Object} PostLinkEnrichmentCache
+ * @property {string} baseContentHash
+ * @property {string} sourceHash
+ * @property {"zh" | "en"} sourceLocale
+ * @property {string} summary
+ * @property {"author" | "ai"} [summarySource]
+ * @property {Partial<Record<"zh" | "en", Record<string, any>>>} translations
+ * @property {Record<string, string>} syncedSites
+ * @property {string} updatedAt
+ */
+
+/**
+ * @typedef {Object} PostLinkPendingEnrichment
+ * @property {string} baseContentHash
+ * @property {string} title
+ * @property {string} summary
+ * @property {"author" | "ai"} [summarySource]
+ * @property {string} body
+ * @property {boolean} regenerateSummary
+ * @property {string} updatedAt
+ */
+
+/**
  * @typedef {Object} PostLinkRecord
  * @property {string} docId
  * @property {string} [slug]
@@ -32,6 +55,8 @@ const DRAFT_SLUG_PATTERN =
  * @property {string[]} targetSites
  * @property {Record<string, PostLinkBindingEntry>} bindings
  * @property {Record<string, Record<string, string>>} [uploadedAssets]
+ * @property {PostLinkEnrichmentCache} [enrichment]
+ * @property {PostLinkPendingEnrichment | null} [pendingEnrichment]
  * @property {string} updatedAt
  */
 
@@ -240,6 +265,111 @@ function normalizeUploadedAssets(rawAssets) {
 }
 
 /**
+ * @param {unknown} rawEnrichment
+ * @returns {PostLinkEnrichmentCache | undefined}
+ */
+function normalizeEnrichmentCache(rawEnrichment) {
+  if (
+    !rawEnrichment ||
+    typeof rawEnrichment !== "object" ||
+    Array.isArray(rawEnrichment)
+  ) {
+    return undefined;
+  }
+  const obj = /** @type {Record<string, unknown>} */ (rawEnrichment);
+  const baseContentHash =
+    typeof obj.baseContentHash === "string" ? obj.baseContentHash.trim() : "";
+  const sourceHash =
+    typeof obj.sourceHash === "string" ? obj.sourceHash.trim() : "";
+  const sourceLocale =
+    obj.sourceLocale === "zh" || obj.sourceLocale === "en"
+      ? obj.sourceLocale
+      : null;
+  if (!baseContentHash || !sourceHash || !sourceLocale) return undefined;
+  if (
+    !obj.translations ||
+    typeof obj.translations !== "object" ||
+    Array.isArray(obj.translations)
+  ) {
+    return undefined;
+  }
+  /** @type {Partial<Record<"zh" | "en", Record<string, any>>>} */
+  const translations = {};
+  for (const loc of /** @type {const} */ (["zh", "en"])) {
+    const entry = /** @type {Record<string, unknown>} */ (obj.translations)[
+      loc
+    ];
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      translations[loc] = { ...entry };
+    }
+  }
+  if (Object.keys(translations).length === 0) return undefined;
+  /** @type {Record<string, string>} */
+  const syncedSites = {};
+  if (
+    obj.syncedSites &&
+    typeof obj.syncedSites === "object" &&
+    !Array.isArray(obj.syncedSites)
+  ) {
+    for (const [rawSite, hash] of Object.entries(obj.syncedSites)) {
+      const siteUrl = normalizeSiteUrlSafe(rawSite);
+      if (siteUrl && typeof hash === "string" && hash.trim()) {
+        syncedSites[siteUrl] = hash.trim();
+      }
+    }
+  }
+  const summarySource =
+    obj.summarySource === "author" || obj.summarySource === "ai"
+      ? obj.summarySource
+      : undefined;
+  return {
+    baseContentHash,
+    sourceHash,
+    sourceLocale,
+    summary: typeof obj.summary === "string" ? obj.summary : "",
+    ...(summarySource ? { summarySource } : {}),
+    translations,
+    syncedSites,
+    updatedAt:
+      typeof obj.updatedAt === "string" && obj.updatedAt.trim()
+        ? obj.updatedAt.trim()
+        : new Date().toISOString(),
+  };
+}
+
+/**
+ * @param {unknown} rawPending
+ * @returns {PostLinkPendingEnrichment | undefined}
+ */
+function normalizePendingEnrichment(rawPending) {
+  if (!rawPending || typeof rawPending !== "object" || Array.isArray(rawPending)) {
+    return undefined;
+  }
+  const obj = /** @type {Record<string, unknown>} */ (rawPending);
+  const baseContentHash =
+    typeof obj.baseContentHash === "string" ? obj.baseContentHash.trim() : "";
+  const title = typeof obj.title === "string" ? obj.title : "";
+  const body = typeof obj.body === "string" ? obj.body : "";
+  if (!baseContentHash || !title.trim() || !body) return undefined;
+  const summarySource =
+    obj.summarySource === "author" || obj.summarySource === "ai"
+      ? obj.summarySource
+      : undefined;
+  return {
+    baseContentHash,
+    title,
+    summary: typeof obj.summary === "string" ? obj.summary : "",
+    ...(summarySource ? { summarySource } : {}),
+    body,
+    regenerateSummary: Boolean(obj.regenerateSummary),
+    updatedAt:
+      typeof obj.updatedAt === "string" && obj.updatedAt.trim()
+        ? obj.updatedAt.trim()
+        : new Date().toISOString(),
+  };
+}
+
+/**
  * @param {string} docId
  * @param {unknown} rawRecord
  * @returns {PostLinkRecord | null}
@@ -271,6 +401,8 @@ function normalizeRecord(docId, rawRecord) {
   }
 
   const uploadedAssets = normalizeUploadedAssets(obj.uploadedAssets);
+  const enrichment = normalizeEnrichmentCache(obj.enrichment);
+  const pendingEnrichment = normalizePendingEnrichment(obj.pendingEnrichment);
   const slug =
     normalizeSharedSlug(obj.slug) || pickCanonicalSlug({ bindings });
   const updatedAt =
@@ -285,6 +417,8 @@ function normalizeRecord(docId, rawRecord) {
     targetSites,
     bindings,
     ...(uploadedAssets ? { uploadedAssets } : {}),
+    ...(enrichment ? { enrichment } : {}),
+    ...(pendingEnrichment ? { pendingEnrichment } : {}),
     updatedAt,
   };
 }

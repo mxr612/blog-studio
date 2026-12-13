@@ -1,4 +1,4 @@
-# Blog Studio Protocol v2 Specification
+# Blog Studio Protocol v3 Specification
 
 This specification defines the wire contract implemented by `apps/studio`, `@mxr612/blog-cli`, `@mxr612/blog-sdk`, `@mxr612/blog-sdk/server`, and `mxr612/blog-php-sdk`.
 
@@ -7,9 +7,9 @@ This specification defines the wire contract implemented by `apps/studio`, `@mxr
 All `/api/admin/*` responses (including `401` and `4xx` errors) emit version headers:
 
 - Primary headers:
-  - `X-Blog-Studio-Cli-Version` (e.g. `2.0.0`)
-  - `X-Blog-Studio-Min-Cli-Version` (e.g. `1.0.0`)
-  - `X-Blog-Studio-Protocol-Version` (`2`)
+  - `X-Blog-Studio-Cli-Version` (e.g. `3.0.0`)
+  - `X-Blog-Studio-Min-Cli-Version` (e.g. `3.0.0`)
+  - `X-Blog-Studio-Protocol-Version` (`3`)
 - Legacy dual headers (when `emitLegacyHeaders` is enabled):
   - `X-Mxr612-Cli-Version`
   - `X-Mxr612-Min-Cli-Version`
@@ -51,8 +51,8 @@ Clients check both prefixes using `readProtocolHeader`.
   - `GET /api/admin/posts/:id`, `PUT /api/admin/posts/:id`, `DELETE /api/admin/posts/:id` (archives)
   - `PUT /api/admin/posts/:id/draft`: saves `draft` revision on live posts without modifying published content; automatically clears `draft` to `null` if normalized fields match published state.
   - `DELETE /api/admin/posts/:id/draft`: discards staged draft.
-  - `POST /api/admin/posts/:id/summary` & `POST /api/admin/posts/:id/translate`: synchronous OpenAI-compatible enrichment.
-  - `POST /api/admin/upload` + optional `GET|HEAD /uploads/:name`: PNG/JPEG/GIF/WebP magic-byte validated image uploads (5 MB max). Returns `501 Upload storage not configured` if the host has not configured an upload adapter; when using S3/CDN storage returning external URLs, hosts omit upload serving (`load()`).
+  - `PUT /api/admin/posts/:id/translations`: client-owned summary and opposite-locale translation sync. Accepts `{ expectedContentHash?, sourceLocale?, summary?, summarySource?, translations }`. Server performs zero LLM calls: if `expectedContentHash` does not match the current post (nor the post-enrichment hash or blank-to-AI retry hash) returns `409 Conflict`; preserves author-written summaries (`summarySource === "author"`) verbatim when incoming `summarySource === "ai"`; re-attaches source citation frontmatter to translated Markdown; and leaves `draft`, `status`, `tags`, and `publishedAt` untouched. `POST /api/admin/posts` and `PUT /api/admin/posts/:id` also accept optional `sourceLocale`, `summarySource`, and `translations` from clients (Desktop Studio or CLI agents), and the legacy `POST /api/admin/posts/:id/summary` and `POST /api/admin/posts/:id/translate` endpoints are removed in Protocol v3 (`404`).
+  - `POST /api/admin/upload` + optional `GET|HEAD /uploads/:name`: PNG/JPEG/GIF/WebP magic-byte validated image uploads (5 MB max) using deterministic content-addressed SHA-256 filenames (`/uploads/<sha256>.<ext>`), ensuring identical images produce identical relative URLs across multi-site targets. Returns `501 Upload storage not configured` if the host has not configured an upload adapter; when using S3/CDN storage returning external URLs, hosts omit upload serving (`load()`).
 
 ## 5. Citations & YAML Frontmatter
 

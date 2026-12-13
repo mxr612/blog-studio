@@ -1,6 +1,6 @@
 import type { CliVersionInfo } from "./types.js";
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const DEFAULT_HEADER_PREFIX = "X-Blog-Studio";
 export const LEGACY_HEADER_PREFIX = "X-Mxr612";
 
@@ -11,7 +11,7 @@ export interface ProtocolVersionHeaderValues {
 }
 
 /**
- * Build Protocol v2 response headers, optionally also emitting legacy `X-Mxr612-*` headers.
+ * Build Protocol v3 response headers, optionally also emitting legacy `X-Mxr612-*` headers.
  */
 export function buildProtocolHeaders(
   meta: Pick<CliVersionInfo, "version" | "minCliVersion" | "protocolVersion">,
@@ -57,7 +57,7 @@ function lookupHeader(
 }
 
 /**
- * Read Protocol v2 version headers, preferring `X-Blog-Studio-*` (or custom prefix)
+ * Read Protocol v3 version headers, preferring `X-Blog-Studio-*` (or custom prefix)
  * and falling back to legacy `X-Mxr612-*`.
  */
 export function readProtocolHeaders(

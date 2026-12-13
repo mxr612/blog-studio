@@ -191,6 +191,16 @@ function isStaleOrEmptyTarget(entry: PostTranslation | undefined): boolean {
   );
 }
 
+export function normalizeSourceLocaleInput(raw: unknown): Locale | undefined {
+  if (raw === undefined || raw === null || raw === "") {
+    return undefined;
+  }
+  if (raw === "zh" || raw === "en") {
+    return raw;
+  }
+  throw new ApiHttpError(400, "invalid source locale");
+}
+
 export function prepareAuthorTranslations(input: {
   existing?: unknown;
   title: string;
@@ -198,13 +208,15 @@ export function prepareAuthorTranslations(input: {
   body: string;
   now: string;
   summarySource?: SummarySource | null;
+  sourceLocale?: Locale;
 }): {
   sourceLocale: Locale;
   target: Locale;
   sourceHash: string;
   translations: TranslationMap;
 } {
-  const sourceLocale = detectLocale(input.title, input.summary, input.body);
+  const sourceLocale =
+    input.sourceLocale ?? detectLocale(input.title, input.summary, input.body);
   const target = targetLocale(sourceLocale);
   const sourceHash = contentHash(input.title, input.summary, input.body);
   const existingMap = cloneTranslations(input.existing);
@@ -253,99 +265,149 @@ export function prepareAuthorTranslations(input: {
   return { sourceLocale, target, sourceHash, translations };
 }
 
-export function needsAutoTranslation(input: {
-  status: PostStatus | string;
+export interface ClientTranslationEntryInput {
   title: string;
+  summary: string;
+  summarySource?: SummarySource;
   body: string;
-  sourceLocale: Locale;
-  sourceHash: string;
-  translations?: unknown;
-}): boolean {
-  if (!isLivePostStatus(input.status)) return false;
-  if (!input.title.trim() || !input.body.trim()) return false;
-
-  const target = targetLocale(input.sourceLocale);
-  const map = cloneTranslations(input.translations);
-  const entry = map[target];
-  if (!entry) return true;
-  if (entry.status !== "ready" || entry.source !== "ai") return true;
-  if (entry.contentHash !== input.sourceHash) return true;
-  if (!entry.title.trim() || !entry.body.trim()) return true;
-  return false;
+  source: "author" | "ai";
+  status: "ready";
 }
 
-export function applyBilingualSummaries(input: {
+export type NormalizedClientTranslations = Partial<
+  Record<Locale, ClientTranslationEntryInput | null>
+>;
+
+export function normalizeClientTranslations(
+  raw: unknown,
+): NormalizedClientTranslations | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ApiHttpError(400, "invalid translations");
+  }
+  const source = raw as Record<string, unknown>;
+  const out: NormalizedClientTranslations = {};
+  for (const locale of ["zh", "en"] as const) {
+    if (!Object.prototype.hasOwnProperty.call(source, locale)) continue;
+    const entry = source[locale];
+    if (entry === null) {
+      out[locale] = null;
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new ApiHttpError(400, "invalid translations");
+    }
+    const rec = entry as Record<string, unknown>;
+    const title = typeof rec.title === "string" ? rec.title.trim() : "";
+    const body = typeof rec.body === "string" ? rec.body : "";
+    if (!title || !stripCitationFrontmatter(body).trim()) {
+      throw new ApiHttpError(400, "invalid translation content");
+    }
+    const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+    const summarySource = normalizeSummarySource(rec.summarySource);
+    const entrySource = rec.source === "author" ? "author" : "ai";
+    out[locale] = {
+      title,
+      summary,
+      ...(summary && summarySource ? { summarySource } : {}),
+      body,
+      source: entrySource,
+      status: "ready",
+    };
+  }
+  return out;
+}
+
+function attachSourceCitationFrontmatter(
+  translatedBody: string,
+  sourceBody: string,
+): string {
+  const sourceExt = extractCitationFrontmatter(sourceBody);
+  if (
+    !sourceExt.frontmatter ||
+    extractCitationFrontmatter(translatedBody).frontmatter !== null
+  ) {
+    return translatedBody;
+  }
+  const trimmed = translatedBody.replace(/^\n+/, "");
+  return trimmed
+    ? `${sourceExt.frontmatter}\n\n${trimmed}`
+    : `${sourceExt.frontmatter}\n`;
+}
+
+export function mergeAuthorAndClientTranslations(input: {
   existing?: unknown;
+  incoming?: unknown;
+  sourceLocale?: unknown;
   title: string;
-  prevSummary: string;
+  summary: string;
   body: string;
-  summaries: Record<Locale, string>;
   now: string;
+  summarySource?: SummarySource | null;
+  omitSummarySource?: boolean;
 }): {
   sourceLocale: Locale;
-  sourceSummary: string;
+  target: Locale;
   sourceHash: string;
   translations: TranslationMap;
 } {
-  const sourceLocale = detectLocale(input.title, input.prevSummary, input.body);
-  const target = targetLocale(sourceLocale);
-  const sourceSummary = input.summaries[sourceLocale];
-  const prevHash = contentHash(input.title, input.prevSummary, input.body);
-  const nextHash = contentHash(input.title, sourceSummary, input.body);
-  const existingMap = cloneTranslations(input.existing);
-
-  const sourceEntry: PostTranslation = {
+  const explicitLocale = normalizeSourceLocaleInput(input.sourceLocale);
+  const incoming = normalizeClientTranslations(input.incoming);
+  const authorParams: Parameters<typeof prepareAuthorTranslations>[0] = {
+    existing: input.existing,
     title: input.title,
-    summary: sourceSummary,
-    ...(sourceSummary.trim() ? { summarySource: "ai" as const } : {}),
+    summary: input.summary,
     body: input.body,
-    source: "author",
-    status: "ready",
-    contentHash: nextHash,
-    updatedAt: input.now,
+    now: input.now,
+    ...(explicitLocale ? { sourceLocale: explicitLocale } : {}),
   };
-
-  const opposite = existingMap[target];
-  let nextTarget: PostTranslation | undefined;
-  if (opposite && !isStaleOrEmptyTarget(opposite)) {
-    const targetSummary = input.summaries[target];
-    nextTarget =
-      opposite.status === "ready" && opposite.source === "ai"
-        ? {
-            ...opposite,
-            summary: targetSummary,
-            ...(targetSummary.trim() ? { summarySource: "ai" as const } : {}),
-            contentHash:
-              opposite.contentHash === prevHash
-                ? nextHash
-                : opposite.contentHash,
-            updatedAt: input.now,
-          }
-        : {
-            ...opposite,
-            summary: targetSummary,
-            ...(targetSummary.trim() ? { summarySource: "ai" as const } : {}),
-            updatedAt: input.now,
-          };
+  if (!input.omitSummarySource && "summarySource" in input) {
+    authorParams.summarySource = input.summarySource;
   }
-
-  const translations: TranslationMap = {
-    [sourceLocale]: sourceEntry,
-    ...(nextTarget ? { [target]: nextTarget } : {}),
-  };
-
+  const author = prepareAuthorTranslations(authorParams);
+  const translations: TranslationMap = { ...author.translations };
+  if (
+    incoming &&
+    Object.prototype.hasOwnProperty.call(incoming, author.target)
+  ) {
+    const incomingTarget = incoming[author.target];
+    if (incomingTarget === null) {
+      delete translations[author.target];
+    } else if (incomingTarget) {
+      const targetSummary = incomingTarget.summary;
+      const resolvedTargetSummarySource = targetSummary.trim()
+        ? (incomingTarget.summarySource ??
+          (incomingTarget.source === "author" ? "author" : "ai"))
+        : undefined;
+      translations[author.target] = {
+        title: incomingTarget.title,
+        summary: targetSummary,
+        ...(resolvedTargetSummarySource
+          ? { summarySource: resolvedTargetSummarySource }
+          : {}),
+        body: attachSourceCitationFrontmatter(incomingTarget.body, input.body),
+        source: "ai",
+        status: "ready",
+        contentHash: author.sourceHash,
+        updatedAt: input.now,
+      };
+    }
+  }
   return {
-    sourceLocale,
-    sourceSummary,
-    sourceHash: nextHash,
+    sourceLocale: author.sourceLocale,
+    target: author.target,
+    sourceHash: author.sourceHash,
     translations,
   };
 }
 
 export function resolveUpdateSummary(input: {
   rawSummary: unknown;
+  rawSummarySource?: unknown;
   currentSummary: string;
-  contentChanged: boolean;
+  contentChanged?: boolean;
   currentSummarySource?: SummarySource | null;
   existingTranslations?: unknown;
   sourceLocale?: Locale | string | null;
@@ -353,7 +415,6 @@ export function resolveUpdateSummary(input: {
   effectiveSummary: string;
   summarySource: SummarySource | undefined;
   hasExplicitSummary: boolean;
-  regenerateSummary: boolean;
 } {
   const hasRawSummary = typeof input.rawSummary === "string";
   const trimmedRaw =
@@ -369,47 +430,117 @@ export function resolveUpdateSummary(input: {
       sourceLocale: input.sourceLocale,
       currentSummary: currentTrimmed,
     });
+  const explicitSource = normalizeSummarySource(input.rawSummarySource);
   const summarySource: SummarySource | undefined = !effectiveSummary
     ? undefined
     : hasExplicitSummary
-      ? "author"
-      : resolvedCurrentSource;
-  const preserveAuthorSummary =
-    effectiveSummary.length > 0 && summarySource === "author";
-  const regenerateSummary =
-    !preserveAuthorSummary && (!effectiveSummary || input.contentChanged);
+      ? (explicitSource ?? "author")
+      : (explicitSource ?? resolvedCurrentSource);
   return {
     effectiveSummary,
     summarySource,
     hasExplicitSummary,
-    regenerateSummary,
   };
 }
 
-export function needsAutoEnrichment(input: {
-  status: PostStatus | string;
-  title: string;
-  body: string;
-  summary: string;
-  sourceLocale: Locale;
-  sourceHash: string;
-  translations?: unknown;
-  regenerateSummary?: boolean;
+export function applyPostTranslationsUpdate(input: {
+  current: {
+    title: string;
+    summary: string;
+    body: string;
+    sourceLocale?: Locale | string | null;
+    translations?: unknown;
+  };
+  rawBody: Record<string, unknown>;
+  now: string;
 }): {
-  needsSummary: boolean;
-  needsTranslation: boolean;
+  sourceLocale: Locale;
+  summary: string;
+  summarySource: SummarySource | undefined;
+  sourceHash: string;
+  translations: TranslationMap;
 } {
-  if (
-    !isLivePostStatus(input.status) ||
-    !input.title.trim() ||
-    !input.body.trim()
-  ) {
-    return { needsSummary: false, needsTranslation: false };
+  const incoming = normalizeClientTranslations(input.rawBody.translations);
+  if (!incoming) {
+    throw new ApiHttpError(400, "invalid translations");
   }
-  const needsSummary =
-    Boolean(input.regenerateSummary) || !input.summary.trim();
-  const needsTranslation = needsAutoTranslation(input);
-  return { needsSummary, needsTranslation };
+  const currentTrimmedSummary = input.current.summary.trim();
+  const currentSource = resolveSummarySource({
+    existing: input.current.translations,
+    sourceLocale: input.current.sourceLocale,
+    currentSummary: currentTrimmedSummary,
+  });
+  const currentHash = contentHash(
+    input.current.title,
+    input.current.summary,
+    input.current.body,
+  );
+  const hasSummaryInput = typeof input.rawBody.summary === "string";
+  let nextSummary = currentTrimmedSummary;
+  let nextSummarySource = currentSource;
+  if (hasSummaryInput) {
+    const rawTrimmed = (input.rawBody.summary as string).trim();
+    const incomingSource =
+      normalizeSummarySource(input.rawBody.summarySource) ?? "ai";
+    if (
+      currentTrimmedSummary.length > 0 &&
+      currentSource === "author" &&
+      incomingSource === "ai"
+    ) {
+      nextSummary = currentTrimmedSummary;
+      nextSummarySource = "author";
+    } else {
+      nextSummary = rawTrimmed;
+      nextSummarySource = nextSummary ? incomingSource : undefined;
+    }
+  }
+  const finalHash = contentHash(
+    input.current.title,
+    nextSummary,
+    input.current.body,
+  );
+  const expected =
+    typeof input.rawBody.expectedContentHash === "string"
+      ? input.rawBody.expectedContentHash.trim()
+      : "";
+  if (expected) {
+    const blankSummaryHash = contentHash(
+      input.current.title,
+      "",
+      input.current.body,
+    );
+    const matchesBlankAiRetry =
+      hasSummaryInput &&
+      currentSource === "ai" &&
+      currentTrimmedSummary === nextSummary &&
+      expected === blankSummaryHash;
+    if (
+      expected !== currentHash &&
+      expected !== finalHash &&
+      !matchesBlankAiRetry
+    ) {
+      throw new ApiHttpError(409, "post content changed");
+    }
+  }
+  const requestedLocale = normalizeSourceLocaleInput(input.rawBody.sourceLocale);
+  const existingLocale = normalizeSourceLocaleInput(input.current.sourceLocale);
+  const merged = mergeAuthorAndClientTranslations({
+    existing: input.current.translations,
+    incoming,
+    sourceLocale: requestedLocale ?? existingLocale,
+    title: input.current.title,
+    summary: nextSummary,
+    body: input.current.body,
+    now: input.now,
+    summarySource: nextSummarySource ?? null,
+  });
+  return {
+    sourceLocale: merged.sourceLocale,
+    summary: nextSummary,
+    summarySource: nextSummarySource,
+    sourceHash: merged.sourceHash,
+    translations: merged.translations,
+  };
 }
 
 const DRAFT_SLUG_PATTERN =

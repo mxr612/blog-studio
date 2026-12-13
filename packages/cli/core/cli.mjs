@@ -157,7 +157,7 @@ export const CLI_SCHEMA = {
       `Archived posts (\`status: "archived"\`) are soft-deleted (\`publishedAt: null\`, hidden in Desktop Studio), while remaining readable and restorable (\`${CLI_NAME} list --status archived\`, \`${CLI_NAME} get\`, \`${CLI_NAME} unpublish\`, \`${CLI_NAME} publish\`, \`${CLI_NAME} hide\`) via CLI.`,
       `Published and hidden posts support an isolated staged \`draft\` revision via PUT/DELETE /api/admin/posts/:id/draft (\`${CLI_NAME} draft ...\`, \`${CLI_NAME} update --draft\`, \`${CLI_NAME} push --draft\`) without altering the live content until \`${CLI_NAME} publish\`, \`${CLI_NAME} hide\`, \`${CLI_NAME} draft publish\`, or PUT /api/admin/posts/:id.`,
       "On create, an omitted or null publishedAt on a published or hidden post makes the server stamp the current UTC time. On PUT /api/admin/posts/:id, an omitted publishedAt keeps the stored date and only an explicit null or empty string restamps it; partial CLI updates preserve existing publishedAt unless --published-at or --clear-published-at is given. Editing a post never moves publishedAt; the sitemap lastmod and article:modified_time follow contentUpdatedAt, which changes only when public content does (staged drafts leave it alone).",
-      "On create/update of published or hidden posts, the server automatically re-detects sourceLocale and schedules background bilingual summary + opposite-locale translation when needed; explicit `summary` / `translate` commands (or `--summarize` / `--translate` flags) remain available for synchronous force-regeneration.",
+      "On create/update of published or hidden posts in Protocol v3, servers store and serve client-supplied translations (`translations`, `sourceLocale`, `summarySource`) without calling any server-side LLM. Desktop Studio generates one canonical bilingual summary + translation locally in background and syncs it to all bound sites; CLI/Agent callers supply translations declaratively on create/update or via `translations set`.",
     ],
   },
   commands: {
@@ -269,8 +269,6 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--dry-run",
         "--json",
       ],
@@ -297,8 +295,6 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--dry-run",
         "--json",
       ],
@@ -323,8 +319,6 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--dry-run",
         "--json",
       ],
@@ -349,8 +343,6 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--dry-run",
         "--json",
       ],
@@ -384,8 +376,6 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--dry-run",
         "--json",
       ],
@@ -398,19 +388,11 @@ export const CLI_SCHEMA = {
       options: ["--dry-run", "--json"],
       supportsDryRun: true,
     },
-    translate: {
+    translations: {
       summary:
-        "Force-regenerate AI translation for a post (published posts also auto-translate in background on save)",
-      args: ["<ref>"],
-      options: ["--dry-run", "--json"],
-      supportsDryRun: true,
-    },
-    summary: {
-      summary:
-        "Force-regenerate bilingual AI summary for a post (published posts also auto-summarize in background on save)",
-      aliases: ["summarize"],
-      args: ["<ref>"],
-      options: ["--dry-run", "--json"],
+        "Inspect or declaratively update client-generated translations and summary fields for a post",
+      args: ["<get|set>", "<ref>"],
+      options: ["--stdin-json", "--json-file", "--summary", "--dry-run", "--json"],
       supportsDryRun: true,
     },
     upload: {
@@ -441,8 +423,6 @@ export const CLI_SCHEMA = {
       options: [
         "--draft",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--force",
         "--no-writeback",
         "--dry-run",
@@ -456,8 +436,6 @@ export const CLI_SCHEMA = {
       options: [
         "--editor",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--dry-run",
         "--json",
       ],
@@ -479,8 +457,6 @@ export const CLI_SCHEMA = {
         "--push",
         "--editor",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--dry-run",
         "--json",
       ],
@@ -621,9 +597,8 @@ export const CLI_SCHEMA = {
       { method: "PUT", path: "/api/admin/posts/:id", auth: true },
       { method: "PUT", path: "/api/admin/posts/:id/draft", auth: true },
       { method: "DELETE", path: "/api/admin/posts/:id/draft", auth: true },
+      { method: "PUT", path: "/api/admin/posts/:id/translations", auth: true },
       { method: "DELETE", path: "/api/admin/posts/:id", auth: true },
-      { method: "POST", path: "/api/admin/posts/:id/translate", auth: true },
-      { method: "POST", path: "/api/admin/posts/:id/summary", auth: true },
       {
         method: "POST",
         path: "/api/admin/upload",
@@ -671,8 +646,7 @@ Commands:
   unpublish <ref>               Revert a published, hidden, or archived post to draft
   draft <subcmd> <ref>          Manage staged/draft revisions (show|save|publish|discard)
   archive <ref>                 Soft-delete / archive a post (status=archived, CLI still reads)
-  translate <ref>               Force-regenerate server AI translation (published auto-translates)
-  summary | summarize <ref>     Force-regenerate bilingual AI summary (published auto-summarizes)
+  translations <get|set> <ref>  Inspect or set post translations & summary (--stdin-json / --json-file)
   upload <file...>              Upload PNG/JPEG/GIF/WebP images (max 5 MB)
   pull [ref]                    Save post(s) to per-site Markdown+Frontmatter folder (--all, --draft)
   push <file...>                Push local Markdown file(s) back to server (--draft stages changes)
@@ -732,8 +706,6 @@ const BOOLEAN_FLAGS = new Set([
   "verify",
   "no-writeback",
   "writeback",
-  "summarize",
-  "translate",
   "upload-images",
   "clear-published-at",
   "edit",
@@ -3593,9 +3565,7 @@ export async function runCli(argv, io = {}) {
       draft: "posts",
       archive: "posts",
       delete: "posts",
-      translate: "posts",
-      summary: "posts",
-      summarize: "posts",
+      translations: "posts",
       upload: "posts",
       pull: "posts",
       push: "posts",
@@ -3926,8 +3896,6 @@ export async function runCli(argv, io = {}) {
           appliedStagedDraft: staged,
           payload,
           uploads,
-          summarize: Boolean(flags.summarize),
-          translate: Boolean(flags.translate),
         };
         if (jsonMode) emitJson(preview);
         else {
@@ -3938,11 +3906,7 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      let saved = await client.updatePost(existing.id ?? "", payload);
-      if (flags.summarize && saved.id)
-        saved = await client.summarizePost(saved.id);
-      if (flags.translate && saved.id)
-        saved = await client.translatePost(saved.id);
+      const saved = await client.updatePost(existing.id ?? "", payload);
 
       const enriched = enrichPost(saved);
       if (jsonMode) {
@@ -4071,8 +4035,6 @@ export async function runCli(argv, io = {}) {
           action: "create",
           payload,
           uploads,
-          summarize: Boolean(flags.summarize),
-          translate: Boolean(flags.translate),
         };
         if (jsonMode) emitJson(preview);
         else {
@@ -4083,11 +4045,7 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      let saved = await client.createPost(payload);
-      if (flags.summarize && saved.id)
-        saved = await client.summarizePost(saved.id);
-      if (flags.translate && saved.id)
-        saved = await client.translatePost(saved.id);
+      const saved = await client.createPost(payload);
 
       const enriched = enrichPost(saved);
       if (jsonMode) {
@@ -4137,8 +4095,6 @@ export async function runCli(argv, io = {}) {
           slug: existing.slug,
           payload,
           uploads,
-          summarize: Boolean(flags.summarize),
-          translate: Boolean(flags.translate),
         };
         if (jsonMode) emitJson(preview);
         else {
@@ -4149,11 +4105,7 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      let saved = await client.updatePost(existing.id ?? "", payload);
-      if (flags.summarize && saved.id)
-        saved = await client.summarizePost(saved.id);
-      if (flags.translate && saved.id)
-        saved = await client.translatePost(saved.id);
+      const saved = await client.updatePost(existing.id ?? "", payload);
 
       const enriched = enrichPost(saved);
       if (jsonMode) {
@@ -4352,68 +4304,79 @@ export async function runCli(argv, io = {}) {
     }
 
     // ------------------------------------------------------------------
-    // translate <ref>
+    // translations <get|set> <ref>
     // ------------------------------------------------------------------
-    if (command === "translate") {
-      const ref = positionals[0];
-      if (!ref) {
-        throw new ApiError("USAGE_ERROR", `Usage: ${CLI_NAME} translate <ref>`, 400);
+    if (command === "translations") {
+      const sub = positionals[0];
+      const ref = positionals[1];
+      if (!sub || !ref || !["get", "set"].includes(sub)) {
+        throw new ApiError(
+          "USAGE_ERROR",
+          `Usage: ${CLI_NAME} translations <get|set> <ref>`,
+          400,
+        );
       }
       const existing = await client.resolvePost(ref);
+      if (sub === "get") {
+        const result = {
+          ok: true,
+          id: existing.id,
+          slug: existing.slug,
+          sourceLocale: existing.sourceLocale ?? null,
+          summary: existing.summary ?? "",
+          translations: existing.translations ?? null,
+        };
+        if (jsonMode) {
+          emitJson(result);
+        } else {
+          stdout(
+            `${existing.id} (${existing.slug}) sourceLocale=${result.sourceLocale ?? "-"}\n`,
+          );
+          if (result.summary) stdout(`summary: ${result.summary}\n`);
+          const locs = Object.keys(existing.translations ?? {});
+          stdout(
+            `translations: ${locs.length > 0 ? locs.join(", ") : "(none)"}\n`,
+          );
+        }
+        return 0;
+      }
+
+      if (!flags["stdin-json"] && typeof flags["json-file"] !== "string") {
+        throw new ApiError(
+          "USAGE_ERROR",
+          `Usage: ${CLI_NAME} translations set <ref> --stdin-json | --json-file <path>`,
+          400,
+        );
+      }
+      const { patch } = await readInputPatch();
       if (dryRun) {
         const preview = {
           ok: true,
           dryRun: true,
-          action: "translate",
+          action: "translations-set",
           id: existing.id,
           slug: existing.slug,
+          payload: patch,
         };
         if (jsonMode) emitJson(preview);
-        else
+        else {
           stdout(
-            `[dry-run] Would translate post ${existing.id} (${existing.slug}).\n`,
+            `[dry-run] Would update translations for post ${existing.id} (${existing.slug}).\n`,
           );
+        }
         return 0;
       }
-      const saved = await client.translatePost(existing.id ?? "");
+      const saved = await client.updatePostTranslations(
+        existing.id ?? "",
+        patch,
+      );
       const enriched = enrichPost(saved);
       if (jsonMode) emitJson({ ok: true, post: enriched });
       else {
         stdout(
-          `Translated post ${enriched.id} (${enriched.sourceLocale} -> ${enriched.translationStatus}).\n`,
+          `Updated translations for ${enriched.id} (${enriched.slug}).\n`,
         );
       }
-      return 0;
-    }
-
-    // ------------------------------------------------------------------
-    // summary / summarize <ref>
-    // ------------------------------------------------------------------
-    if (command === "summary" || command === "summarize") {
-      const ref = positionals[0];
-      if (!ref) {
-        throw new ApiError("USAGE_ERROR", `Usage: ${CLI_NAME} summary <ref>`, 400);
-      }
-      const existing = await client.resolvePost(ref);
-      if (dryRun) {
-        const preview = {
-          ok: true,
-          dryRun: true,
-          action: "summary",
-          id: existing.id,
-          slug: existing.slug,
-        };
-        if (jsonMode) emitJson(preview);
-        else
-          stdout(
-            `[dry-run] Would generate summary for ${existing.id} (${existing.slug}).\n`,
-          );
-        return 0;
-      }
-      const saved = await client.summarizePost(existing.id ?? "");
-      const enriched = enrichPost(saved);
-      if (jsonMode) emitJson({ ok: true, post: enriched });
-      else stdout(`Summary updated for ${enriched.id}: ${enriched.summary}\n`);
       return 0;
     }
 
@@ -4748,11 +4711,7 @@ export async function runCli(argv, io = {}) {
             uploads,
           };
         }
-        let saved = await client.updatePost(existing.id ?? "", payload);
-        if (flags.summarize && saved.id)
-          saved = await client.summarizePost(saved.id);
-        if (flags.translate && saved.id)
-          saved = await client.translatePost(saved.id);
+        const saved = await client.updatePost(existing.id ?? "", payload);
         if (readToggleFlag(flags, "writeback", "no-writeback", true)) {
           await writePushedSidecarBundle(absPath, saved);
         }
@@ -4786,11 +4745,7 @@ export async function runCli(argv, io = {}) {
           uploads,
         };
       }
-      let saved = await client.createPost(payload);
-      if (flags.summarize && saved.id)
-        saved = await client.summarizePost(saved.id);
-      if (flags.translate && saved.id)
-        saved = await client.translatePost(saved.id);
+      const saved = await client.createPost(payload);
       if (readToggleFlag(flags, "writeback", "no-writeback", true)) {
         await writePushedSidecarBundle(absPath, saved);
       }
@@ -4991,11 +4946,7 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      let saved = await client.updatePost(existing.id ?? "", payload);
-      if (flags.summarize && saved.id)
-        saved = await client.summarizePost(saved.id);
-      if (flags.translate && saved.id)
-        saved = await client.translatePost(saved.id);
+      const saved = await client.updatePost(existing.id ?? "", payload);
       await unlink(tmpPath).catch(() => {});
 
       const enriched = enrichPost(saved);

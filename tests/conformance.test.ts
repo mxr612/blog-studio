@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -12,6 +13,7 @@ import {
   extractCitationFrontmatter,
 } from "@mxr612/blog-sdk";
 import {
+  contentHash,
   createBlogServer,
   renderMarkdownWithCitations,
 } from "@mxr612/blog-sdk/server";
@@ -76,15 +78,17 @@ async function runConformanceSuite(baseUrl: string, token: string) {
 
   // 1. Manifest + protocol version headers
   const manifest = await admin.getCliManifest();
-  expect(manifest.version).toBe("2.2.5");
-  expect(manifest.protocolVersion).toBe(2);
+  expect(manifest.version).toBe("3.0.0");
+  expect(manifest.protocolVersion).toBe(3);
+  expect(manifest.minCliVersion).toBe("3.0.0");
+  expect(manifest.capabilities).toContain("posts.clientTranslations");
   expect(manifest.features).toEqual({
     posts: true,
     comments: true,
     links: true,
   });
-  expect(admin.serverVersionInfo()?.protocolVersion).toBe(2);
-  expect(admin.serverVersionInfo()?.cliVersion).toBe("2.2.5");
+  expect(admin.serverVersionInfo()?.protocolVersion).toBe(3);
+  expect(admin.serverVersionInfo()?.cliVersion).toBe("3.0.0");
 
   // 2. Create draft -> deferred draft slug -> publish with citation frontmatter -> stage draft -> discard -> update
   const draft = await admin.createPost({
@@ -133,6 +137,50 @@ async function runConformanceSuite(baseUrl: string, token: string) {
   const discarded = await admin.discardPostDraft(published.id!);
   expect(discarded.draft ?? null).toBeNull();
 
+  // 2b. Protocol v3 client-owned translations sync & legacy AI endpoints 404
+  const sum404 = await fetch(`${baseUrl}/api/admin/posts/${published.id!}/summary`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(sum404.status).toBe(404);
+  const trans404 = await fetch(
+    `${baseUrl}/api/admin/posts/${published.id!}/translate`,
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    },
+  );
+  expect(trans404.status).toBe(404);
+
+  const hash = contentHash(published.title, published.summary, published.body);
+  const syncedTrans = await admin.updatePostTranslations(published.id!, {
+    expectedContentHash: hash,
+    sourceLocale: "en",
+    summary: "Should not overwrite author summary",
+    summarySource: "ai",
+    translations: {
+      zh: {
+        title: "跨栈互通测试",
+        summary: "一致摘要",
+        summarySource: "ai",
+        body: "# 中文正文\n\n参见 [@hopper1952, p. 4]。",
+      },
+    },
+  });
+  expect(syncedTrans.summary).toBe("Conformance check across Studio, TS, and PHP");
+  expect(syncedTrans.translations?.en?.summarySource).toBe("author");
+  expect(syncedTrans.translations?.zh?.title).toBe("跨栈互通测试");
+
+  await expect(
+    admin.updatePostTranslations(published.id!, {
+      expectedContentHash: "0".repeat(64),
+      sourceLocale: "en",
+      translations: {
+        zh: { title: "Stale", summary: "Stale", body: "Stale" },
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+
   // 3. Public listing & single post rendering
   const listPage = await pub.listPosts({ page: 1, locale: "en" });
   expect(listPage.items).toHaveLength(1);
@@ -145,12 +193,13 @@ async function runConformanceSuite(baseUrl: string, token: string) {
   expect(publicPost.body).toContain("references-list");
   expect(publicPost.body).toContain("Hopper");
 
-  // 4. Image upload & download
+  // 4. Image upload & download (deterministic SHA-256 filename)
+  const expectedSha = createHash("sha256").update(PNG_1X1).digest("hex");
   const uploaded = await admin.uploadImage("pixel.png", {
     buffer: PNG_1X1,
     filename: "pixel.png",
   });
-  expect(uploaded.url.startsWith("/uploads/")).toBe(true);
+  expect(uploaded.url).toBe(`/uploads/${expectedSha}.png`);
   const imgRes = await fetch(`${baseUrl}${uploaded.url}`);
   expect(imgRes.status).toBe(200);
   expect(imgRes.headers.get("content-type")).toBe("image/png");
@@ -210,7 +259,7 @@ async function runConformanceSuite(baseUrl: string, token: string) {
   expect((await pub.listPosts({ page: 1 })).items).toHaveLength(0);
 }
 
-describe("Cross-stack Protocol v2 conformance", () => {
+describe("Cross-stack Protocol v3 conformance", () => {
   it("interoperates end-to-end with @mxr612/blog-sdk/server + MemoryBlogStore", async () => {
     const store = new MemoryBlogStore();
     const uploads = new MemoryUploadStore();
