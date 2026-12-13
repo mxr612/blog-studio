@@ -1,14 +1,12 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   buildProtocolHeaders,
   isObjectId,
   paginateBlogPosts,
-  type BlogPost,
   type CommentStatus,
   type SiteFeatureKey,
 } from "../protocol/index.js";
-import { isAiConfigured, generateBilingualSummary, runAutoEnrichment, translatePost } from "./ai.js";
 import {
   authenticateAdminRequest,
   buildSessionCookieHeader,
@@ -40,14 +38,12 @@ import {
 } from "./image.js";
 import {
   ApiHttpError,
-  applyBilingualSummaries,
+  applyPostTranslationsUpdate,
   draftMatchesPublished,
   isLivePostStatus,
   localizePost,
-  needsAutoEnrichment,
-  needsAutoTranslation,
+  mergeAuthorAndClientTranslations,
   parsePostDraftInput,
-  prepareAuthorTranslations,
   publicContentChanged,
   requestedPublishedAt,
   resolvePostSlug,
@@ -249,32 +245,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
     return normalized;
   }
 
-  function scheduleEnrichment(
-    post: BlogPost,
-    sourceHash: string,
-    regenerateSummary: boolean,
-  ): void {
-    const enrichment = needsAutoEnrichment({
-      status: post.status,
-      title: post.title,
-      body: post.body,
-      summary: post.summary,
-      sourceLocale: post.sourceLocale ?? "en",
-      sourceHash,
-      translations: post.translations,
-      regenerateSummary,
-    });
-    if (
-      (enrichment.needsSummary || enrichment.needsTranslation) &&
-      isAiConfigured(options.ai)
-    ) {
-      const task = runAutoEnrichment(store, options.ai, post.id, sourceHash, {
-        regenerateSummary: enrichment.needsSummary,
-      }).catch(() => {});
-      options.onBackgroundTask?.(task);
-    }
-  }
-
   async function handleUploads(
     method: string,
     encodedName: string,
@@ -404,7 +374,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
       if (!ext) {
         throw new ApiHttpError(415, "unsupported image type");
       }
-      const filename = `${randomUUID()}${ext}`;
+      const filename = `${createHash("sha256").update(bytes).digest("hex")}${ext}`;
       const result = await uploads.store(
         filename,
         bytes,
@@ -423,10 +393,25 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         const raw = await readJsonBody(request);
         const input = validatePostInput(raw);
         const now = new Date().toISOString();
+        const { sourceLocale, translations } = mergeAuthorAndClientTranslations({
+          incoming: raw.translations,
+          sourceLocale: raw.sourceLocale,
+          title: input.title,
+          summary: input.summary,
+          body: input.body,
+          now,
+          summarySource:
+            raw.summarySource === "author" || raw.summarySource === "ai"
+              ? raw.summarySource
+              : undefined,
+          omitSummarySource:
+            raw.summarySource !== "author" && raw.summarySource !== "ai",
+        });
         const slug = resolvePostSlug({
           requestedSlug: input.slug,
           status: input.status,
           title: input.title,
+          translations,
         });
         if (input.slug) {
           const existing = await store.listAdminPosts();
@@ -434,13 +419,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
             throw new ApiHttpError(409, "slug already exists");
           }
         }
-        const { sourceLocale, sourceHash, translations } =
-          prepareAuthorTranslations({
-            title: input.title,
-            summary: input.summary,
-            body: input.body,
-            now,
-          });
         const publishedAt = resolvePublishedAt({
           status: input.status,
           publishedAt: input.publishedAt,
@@ -460,7 +438,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           updatedAt: now,
           contentUpdatedAt: now,
         });
-        scheduleEnrichment(created, sourceHash, !created.summary.trim());
         return json(200, created, true);
       }
     }
@@ -521,126 +498,24 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
       }
     }
 
-    const postSummaryMatch = /^\/api\/admin\/posts\/([^/]+)\/summary$/.exec(
-      pathname,
-    );
-    if (postSummaryMatch && method === "POST") {
+    const postTranslationsMatch =
+      /^\/api\/admin\/posts\/([^/]+)\/translations$/.exec(pathname);
+    if (postTranslationsMatch && method === "PUT") {
       requireFeature("posts");
-      const id = requireId(postSummaryMatch[1]!, "post not found");
-      const post = await store.getPostById(id);
-      if (!post) throw new ApiHttpError(404, "post not found");
-      const detected = post.sourceLocale ?? "en";
-      let summaries: { zh: string; en: string };
-      try {
-        summaries = await generateBilingualSummary(
-          options.ai,
-          { title: post.title, body: post.body },
-          detected,
-        );
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : "";
-        if (msg === "ai_not_configured") {
-          throw new ApiHttpError(502, "AI provider is not configured");
-        }
-        if (msg === "ai_timeout") {
-          throw new ApiHttpError(502, "summary provider timed out; retry later");
-        }
-        throw new ApiHttpError(502, "summary provider failed; retry later");
-      }
+      const id = requireId(postTranslationsMatch[1]!, "post not found");
+      const current = await store.getPostById(id);
+      if (!current) throw new ApiHttpError(404, "post not found");
+      const rawBody = await readJsonBody(request);
       const now = new Date().toISOString();
-      const merged = applyBilingualSummaries({
-        existing: post.translations,
-        title: post.title,
-        prevSummary: post.summary,
-        body: post.body,
-        summaries,
+      const applied = applyPostTranslationsUpdate({
+        current,
+        rawBody,
         now,
       });
       const updated = await store.updatePostEnrichment(id, {
-        sourceLocale: merged.sourceLocale,
-        summary: merged.sourceSummary,
-        translations: merged.translations,
-        updatedAt: now,
-        contentUpdatedAt: post.contentUpdatedAt ?? post.updatedAt,
-      });
-      if (!updated) throw new ApiHttpError(404, "post not found");
-      if (
-        needsAutoTranslation({
-          status: updated.status,
-          title: updated.title,
-          body: updated.body,
-          sourceLocale: merged.sourceLocale,
-          sourceHash: merged.sourceHash,
-          translations: updated.translations,
-        }) &&
-        isAiConfigured(options.ai)
-      ) {
-        const task = runAutoEnrichment(
-          store,
-          options.ai,
-          id,
-          merged.sourceHash,
-          { regenerateSummary: false },
-        ).catch(() => {});
-        options.onBackgroundTask?.(task);
-      }
-      return json(200, updated, true);
-    }
-
-    const postTranslateMatch = /^\/api\/admin\/posts\/([^/]+)\/translate$/.exec(
-      pathname,
-    );
-    if (postTranslateMatch && method === "POST") {
-      requireFeature("posts");
-      const id = requireId(postTranslateMatch[1]!, "post not found");
-      const post = await store.getPostById(id);
-      if (!post) throw new ApiHttpError(404, "post not found");
-      const now = new Date().toISOString();
-      const author = prepareAuthorTranslations({
-        existing: post.translations,
-        title: post.title,
-        summary: post.summary,
-        body: post.body,
-        now,
-      });
-      let translated: { title: string; summary: string; body: string };
-      try {
-        translated = await translatePost(
-          options.ai,
-          { title: post.title, summary: post.summary, body: post.body },
-          author.sourceLocale,
-          author.target,
-        );
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : "";
-        if (msg === "ai_not_configured") {
-          throw new ApiHttpError(502, "AI provider is not configured");
-        }
-        if (msg === "ai_timeout") {
-          throw new ApiHttpError(
-            502,
-            "translation provider timed out; retry later",
-          );
-        }
-        throw new ApiHttpError(
-          502,
-          "translation provider failed; retry later",
-        );
-      }
-      const nextTranslations = {
-        ...author.translations,
-        [author.target]: {
-          ...translated,
-          ...(translated.summary.trim() ? { summarySource: "ai" as const } : {}),
-          source: "ai" as const,
-          status: "ready" as const,
-          contentHash: author.sourceHash,
-          updatedAt: now,
-        },
-      };
-      const updated = await store.updatePostEnrichment(id, {
-        sourceLocale: author.sourceLocale,
-        translations: nextTranslations,
+        sourceLocale: applied.sourceLocale,
+        summary: applied.summary,
+        translations: applied.translations,
         updatedAt: now,
         contentUpdatedAt: now,
       });
@@ -662,16 +537,13 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         if (!current) throw new ApiHttpError(404, "post not found");
         const rawBody = await readJsonBody(request);
         const input = validatePostInput(rawBody);
-        const contentChanged =
-          current.title !== input.title || current.body !== input.body;
-        const { effectiveSummary, summarySource, regenerateSummary } =
-          resolveUpdateSummary({
-            rawSummary: rawBody.summary,
-            currentSummary: current.summary,
-            contentChanged,
-            existingTranslations: current.translations,
-            sourceLocale: current.sourceLocale,
-          });
+        const { effectiveSummary, summarySource } = resolveUpdateSummary({
+          rawSummary: rawBody.summary,
+          rawSummarySource: rawBody.summarySource,
+          currentSummary: current.summary,
+          existingTranslations: current.translations,
+          sourceLocale: current.sourceLocale,
+        });
         const now = new Date().toISOString();
         const publishedAt = resolvePublishedAt({
           status: input.status,
@@ -693,15 +565,16 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           ? now
           : (current.contentUpdatedAt ?? current.updatedAt);
 
-        const { sourceLocale, sourceHash, translations } =
-          prepareAuthorTranslations({
-            existing: current.translations,
-            title: input.title,
-            summary: effectiveSummary,
-            body: input.body,
-            now,
-            summarySource,
-          });
+        const { sourceLocale, translations } = mergeAuthorAndClientTranslations({
+          existing: current.translations,
+          incoming: rawBody.translations,
+          sourceLocale: rawBody.sourceLocale,
+          title: input.title,
+          summary: effectiveSummary,
+          body: input.body,
+          now,
+          summarySource,
+        });
         const nextSlug = resolvePostSlug({
           currentSlug: current.slug,
           requestedSlug: input.slug,
@@ -730,7 +603,6 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           contentUpdatedAt,
         });
         if (!updated) throw new ApiHttpError(404, "post not found");
-        scheduleEnrichment(updated, sourceHash, regenerateSummary);
         return json(200, updated, true);
       }
       if (method === "DELETE") {

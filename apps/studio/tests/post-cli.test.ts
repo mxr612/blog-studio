@@ -246,7 +246,7 @@ function createMockAdminApi(
     }
 
     const postMatch =
-      /^\/api\/admin\/posts\/([^/]+)(?:\/(translate|summary|draft))?$/.exec(
+      /^\/api\/admin\/posts\/([^/]+)(?:\/(draft|translations))?$/.exec(
         url.pathname,
       );
     if (postMatch) {
@@ -364,52 +364,23 @@ function createMockAdminApi(
         return json(updated);
       }
 
-      if (action === "summary" && method === "POST") {
+      if (action === "translations" && method === "PUT") {
+        const inputBody = JSON.parse(String(init.body ?? "{}"));
         const updated: PostRecord = {
           ...current,
-          summary: `AI summary of ${current.title}`,
-          translations: {
-            ...(current.translations ?? {}),
-            en: {
-              title: current.title,
-              summary: `AI summary of ${current.title}`,
-              body: current.body,
-              source: "author",
-              status: "ready",
-              contentHash: "h1",
-              updatedAt: current.updatedAt ?? "",
-            },
-          },
-        };
-        posts[idx] = updated;
-        return json(updated);
-      }
-
-      if (action === "translate" && method === "POST") {
-        const updated: PostRecord = {
-          ...current,
-          sourceLocale: "en",
-          translations: {
-            ...(current.translations ?? {}),
-            en: {
-              title: current.title,
-              summary: current.summary ?? "",
-              body: current.body,
-              source: "author",
-              status: "ready",
-              contentHash: "h1",
-              updatedAt: current.updatedAt ?? "",
-            },
-            zh: {
-              title: `中文:${current.title}`,
-              summary: `摘要:${current.summary ?? ""}`,
-              body: `正文:${current.body}`,
-              source: "ai",
-              status: "ready",
-              contentHash: "h1",
-              updatedAt: "2026-12-05T14:05:00.000Z",
-            },
-          },
+          ...(typeof inputBody.sourceLocale === "string"
+            ? { sourceLocale: inputBody.sourceLocale }
+            : {}),
+          ...(typeof inputBody.summary === "string"
+            ? { summary: inputBody.summary }
+            : {}),
+          translations:
+            inputBody.translations && typeof inputBody.translations === "object"
+              ? {
+                  ...(current.translations ?? {}),
+                  ...inputBody.translations,
+                }
+              : current.translations,
         };
         posts[idx] = updated;
         return json(updated);
@@ -768,7 +739,7 @@ describe("CLI commands integration", () => {
     expect(JSON.parse(dryCreate.out).dryRun).toBe(true);
     expect(mock.posts).toHaveLength(1);
 
-    // Real create with --upload-images, --summarize, --translate
+    // Real create with --upload-images (CLI stays declarative with zero server AI flags)
     const created = await execCli(
       [
         "create",
@@ -779,8 +750,6 @@ describe("CLI commands integration", () => {
         "--tags",
         "ai,cli",
         "--upload-images",
-        "--summarize",
-        "--translate",
         "--json",
       ],
       { cwd: dir, env, fetchImpl: mock.fetchImpl },
@@ -788,8 +757,6 @@ describe("CLI commands integration", () => {
     expect(created.code).toBe(0);
     const createdJson = JSON.parse(created.out);
     expect(createdJson.post.body).toBe("![d](/uploads/img-1.png)");
-    expect(createdJson.post.summary).toBe("AI summary of Agent Post");
-    expect(createdJson.post.translations.zh.title).toBe("中文:Agent Post");
 
     // Partial update on published post preserves publishedAt
     const updated = await execCli(
@@ -809,25 +776,39 @@ describe("CLI commands integration", () => {
     expect(updatedJson.post.publishedAt).toBe(samplePost.publishedAt);
     expect(updatedJson.post.tags).toEqual(["systems", "updated"]);
 
-    // Standalone translate, summary, upload, archive
-    expect(
-      (
-        await execCli(["translate", samplePost.id, "--json"], {
-          cwd: dir,
-          env,
-          fetchImpl: mock.fetchImpl,
-        })
-      ).code,
-    ).toBe(0);
-    expect(
-      (
-        await execCli(["summary", samplePost.id, "--json"], {
-          cwd: dir,
-          env,
-          fetchImpl: mock.fetchImpl,
-        })
-      ).code,
-    ).toBe(0);
+    // Standalone translations get/set, upload, archive
+    const transGetRes = await execCli(["translations", "get", samplePost.id, "--json"], {
+      cwd: dir,
+      env,
+      fetchImpl: mock.fetchImpl,
+    });
+    expect(transGetRes.code).toBe(0);
+    expect(JSON.parse(transGetRes.out).id).toBe(samplePost.id);
+
+    const transSetRes = await execCli(
+      ["translations", "set", samplePost.id, "--stdin-json", "--json"],
+      {
+        cwd: dir,
+        env,
+        fetchImpl: mock.fetchImpl,
+        readStdin: async () =>
+          JSON.stringify({
+            sourceLocale: "en",
+            summary: "Agent excerpt",
+            summarySource: "ai",
+            translations: {
+              zh: {
+                title: "中文标题",
+                summary: "中文摘要",
+                summarySource: "ai",
+                body: "中文正文",
+              },
+            },
+          }),
+      },
+    );
+    expect(transSetRes.code).toBe(0);
+    expect(JSON.parse(transSetRes.out).post.translations.zh.title).toBe("中文标题");
     const uploaded = await execCli(["upload", imgPath, "--json"], {
       cwd: dir,
       env,
@@ -1244,23 +1225,26 @@ describe("CLI commands integration", () => {
     expect(
       (
         await execCli(
-          ["translate", samplePost.id, "--dry-run", "--config", cfg],
+          [
+            "translations",
+            "set",
+            samplePost.id,
+            "--stdin-json",
+            "--dry-run",
+            "--config",
+            cfg,
+          ],
           {
             cwd: dir,
             env: {},
             fetchImpl: mock.fetchImpl,
-          },
-        )
-      ).out,
-    ).toContain("[dry-run]");
-    expect(
-      (
-        await execCli(
-          ["summary", samplePost.id, "--dry-run", "--config", cfg],
-          {
-            cwd: dir,
-            env: {},
-            fetchImpl: mock.fetchImpl,
+            readStdin: async () =>
+              JSON.stringify({
+                sourceLocale: "en",
+                translations: {
+                  zh: { title: "Dry", summary: "Dry", body: "Dry" },
+                },
+              }),
           },
         )
       ).out,
@@ -1363,8 +1347,8 @@ describe("CLI commands integration", () => {
       ["get"],
       ["update"],
       ["archive"],
-      ["translate"],
-      ["summary"],
+      ["translations"],
+      ["translations", "get"],
       ["upload"],
       ["pull"],
       ["push"],
@@ -3446,8 +3430,8 @@ describe("CLI commands integration", () => {
           return new Response(
             JSON.stringify({
               version: CLI_VERSION_META.version,
-              protocolVersion: 2,
-              minCliVersion: "1.0.0",
+              protocolVersion: 3,
+              minCliVersion: "3.0.0",
               capabilities: ["cli.siteFeatures"],
               features: { posts: false, comments: false, links: true },
               bundleSha256: "a".repeat(64),
@@ -3484,8 +3468,8 @@ describe("CLI commands integration", () => {
           return new Response(
             JSON.stringify({
               version: CLI_VERSION_META.version,
-              protocolVersion: 2,
-              minCliVersion: "1.0.0",
+              protocolVersion: 3,
+              minCliVersion: "3.0.0",
               capabilities: ["posts.stagedDraft", "cli.siteFeatures"],
               features: { posts: true, comments: false, links: true },
               bundleSha256: "a".repeat(64),

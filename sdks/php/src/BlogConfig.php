@@ -15,16 +15,12 @@ final class BlogConfig
     /** @var list<string> */
     public readonly array $domains;
 
-    /** @var array{apiKey:string,baseUrl:string,model:string,timeoutMs:int} */
-    public readonly array $ai;
-
     /** @var array<string,mixed> */
     public readonly array $cliVersionMeta;
 
     /**
      * @param array{posts?:bool,comments?:bool,links?:bool} $features
      * @param list<string> $domains
-     * @param array{apiKey?:string,baseUrl?:string,model?:string,timeoutMs?:int} $ai
      * @param array<string,mixed> $cliVersionMeta
      */
     public function __construct(
@@ -42,7 +38,6 @@ final class BlogConfig
         public readonly string $adminPasswordHash = '',
         public readonly string $sessionSecret = '',
         array $domains = [],
-        array $ai = [],
         array $cliVersionMeta = [],
     ) {
         $this->features = [
@@ -51,15 +46,6 @@ final class BlogConfig
             'links' => (bool) ($features['links'] ?? true),
         ];
         $this->domains = array_values(array_filter(array_map('strval', $domains), static fn(string $d): bool => trim($d) !== ''));
-        $baseUrl = rtrim(trim((string) ($ai['baseUrl'] ?? '')), '/');
-        $model = trim((string) ($ai['model'] ?? ''));
-        $timeout = (int) ($ai['timeoutMs'] ?? BlogAi::DEFAULT_TIMEOUT_MS);
-        $this->ai = [
-            'apiKey' => trim((string) ($ai['apiKey'] ?? '')),
-            'baseUrl' => $baseUrl !== '' ? $baseUrl : BlogAi::DEFAULT_BASE_URL,
-            'model' => $model !== '' ? $model : BlogAi::DEFAULT_MODEL,
-            'timeoutMs' => $timeout > 0 ? $timeout : BlogAi::DEFAULT_TIMEOUT_MS,
-        ];
         $this->cliVersionMeta = $cliVersionMeta;
     }
 
@@ -85,7 +71,6 @@ final class BlogConfig
             adminPasswordHash: (string) ($options['adminPasswordHash'] ?? $options['admin_password_hash'] ?? ''),
             sessionSecret: (string) ($options['sessionSecret'] ?? $options['session_secret'] ?? ''),
             domains: is_array($options['domains'] ?? null) ? $options['domains'] : [],
-            ai: is_array($options['ai'] ?? null) ? $options['ai'] : [],
             cliVersionMeta: is_array($options['cliVersionMeta'] ?? null) ? $options['cliVersionMeta'] : [],
         );
     }

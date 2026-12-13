@@ -259,27 +259,27 @@ describe("@mxr612/blog-sdk/protocol", () => {
 
   it("builds and parses primary and legacy protocol headers", () => {
     const built = buildProtocolHeaders({
-      version: "2.0.0",
-      minCliVersion: "1.0.0",
-      protocolVersion: 2,
+      version: "3.0.0",
+      minCliVersion: "3.0.0",
+      protocolVersion: 3,
     });
-    expect(built["X-Blog-Studio-Cli-Version"]).toBe("2.0.0");
-    expect(built["X-Mxr612-Cli-Version"]).toBe("2.0.0");
+    expect(built["X-Blog-Studio-Cli-Version"]).toBe("3.0.0");
+    expect(built["X-Mxr612-Cli-Version"]).toBe("3.0.0");
     expect(readProtocolHeaders(new Headers(built))).toEqual({
-      cliVersion: "2.0.0",
-      minCliVersion: "1.0.0",
-      protocolVersion: 2,
+      cliVersion: "3.0.0",
+      minCliVersion: "3.0.0",
+      protocolVersion: 3,
     });
     expect(
       readProtocolHeaders({
-        "x-mxr612-cli-version": "2.0.0",
-        "x-mxr612-min-cli-version": "1.0.0",
-        "x-mxr612-protocol-version": "2",
+        "x-mxr612-cli-version": "3.0.0",
+        "x-mxr612-min-cli-version": "3.0.0",
+        "x-mxr612-protocol-version": "3",
       }),
     ).toEqual({
-      cliVersion: "2.0.0",
-      minCliVersion: "1.0.0",
-      protocolVersion: 2,
+      cliVersion: "3.0.0",
+      minCliVersion: "3.0.0",
+      protocolVersion: 3,
     });
   });
 

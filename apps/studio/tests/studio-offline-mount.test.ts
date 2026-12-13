@@ -205,8 +205,7 @@ function makeStudioMock(overrides: Partial<StudioApi> = {}): StudioApi {
     savePostDraft: vi.fn(),
     discardPostDraft: vi.fn(),
     archivePost: vi.fn(),
-    translatePost: vi.fn(),
-    summarizePost: vi.fn(),
+    onEnrichmentUpdated: vi.fn(() => () => {}),
     readLocalFile: vi.fn().mockResolvedValue({ filePath: "/tmp/local.md", body: "" }),
     saveLocalFile: vi.fn().mockResolvedValue({
       filePath: "/tmp/posts/local/untitled.md",

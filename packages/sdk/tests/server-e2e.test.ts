@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   embedCitationFrontmatter,
@@ -8,6 +9,7 @@ import {
 } from "../src/protocol/index.js";
 import {
   ApiHttpError,
+  contentHash,
   createBlogServer,
   normalizePostSlugInput,
   renderMarkdownWithCitations,
@@ -34,59 +36,11 @@ const SAMPLE_BIB = [
   "}",
 ].join("\n");
 
-describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
-  it("handles auth, citation frontmatter, staged drafts, AI preservation, uploads, comment hooks, spam cascade, and links", async () => {
+describe("Protocol v3 server E2E (MemoryBlogStore)", () => {
+  it("handles auth, citation frontmatter, staged drafts, client translations, SHA-256 uploads, comment hooks, spam cascade, and links", async () => {
     const store = new MemoryBlogStore();
     const uploads = new MemoryUploadStore();
     const rateHits = new Map<string, number>();
-
-    const aiFetch: typeof globalThis.fetch = async (input, init) => {
-      const url = String(input);
-      expect(url).toBe("https://ai.example.test/v1/chat/completions");
-      const reqBody = JSON.parse(String(init?.body)) as {
-        messages: Array<{ content: string }>;
-      };
-      const sys = reqBody.messages[0]?.content ?? "";
-      const userPayload = JSON.parse(reqBody.messages[1]?.content ?? "{}") as {
-        body?: string;
-      };
-      // Citation YAML frontmatter must be stripped before reaching the LLM
-      expect(userPayload.body ?? "").not.toContain("@article{smith2024");
-
-      if (sys.includes("summaries")) {
-        return new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: JSON.stringify({
-                    zh: "中文摘要",
-                    en: "English summary",
-                  }),
-                },
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  title: "Translated Title",
-                  summary: "Translated Summary",
-                  body: "Translated Body with [@smith2024].",
-                }),
-              },
-            },
-          ],
-        }),
-        { status: 200 },
-      );
-    };
 
     const server = createBlogServer({
       store,
@@ -95,12 +49,6 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
         username: "admin",
         password: "secret-password",
         apiToken: "bearer-secret-123",
-      },
-      ai: {
-        apiKey: "sk-test",
-        baseUrl: "https://ai.example.test/v1",
-        model: "test-model",
-        fetch: aiFetch,
       },
       renderPostBody: (body, { locale }) =>
         renderMarkdownWithCitations(body, {
@@ -155,11 +103,13 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
       res: Response,
     ): Promise<T> => (await res.json()) as T;
 
-    // 1. Unauthorized & v2.2.5 protocol headers
+    // 1. Unauthorized & v3.0.0 protocol headers
     const unauth = await req("GET", "/api/admin/posts");
     expect(unauth.status).toBe(401);
-    expect(unauth.headers.get("x-blog-studio-cli-version")).toBe("2.2.5");
-    expect(unauth.headers.get("x-mxr612-cli-version")).toBe("2.2.5");
+    expect(unauth.headers.get("x-blog-studio-cli-version")).toBe("3.0.0");
+    expect(unauth.headers.get("x-blog-studio-min-cli-version")).toBe("3.0.0");
+    expect(unauth.headers.get("x-blog-studio-protocol-version")).toBe("3");
+    expect(unauth.headers.get("x-mxr612-cli-version")).toBe("3.0.0");
 
     // /api/comments/challenge is not part of the slimmed SDK
     expect((await req("GET", "/api/comments/challenge?slug=demo")).status).toBe(
@@ -197,7 +147,12 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     });
     expect(manifestRes.status).toBe(200);
     const manifest = await readJson(manifestRes);
-    expect(manifest.version).toBe("2.2.5");
+    expect(manifest.version).toBe("3.0.0");
+    expect(manifest.protocolVersion).toBe(3);
+    expect(manifest.minCliVersion).toBe("3.0.0");
+    expect(manifest.capabilities).toContain("posts.clientTranslations");
+    expect(manifest.capabilities).not.toContain("posts.aiSummary");
+    expect(manifest.capabilities).not.toContain("posts.aiTranslate");
     expect(manifest.features).toEqual({
       posts: true,
       comments: true,
@@ -285,22 +240,46 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     expect(withDraft.draft.title).toBe("Agentic Blogs (2nd Ed)");
     expect(withDraft.title).toBe("Agentic Blogs");
 
-    // 5. AI summary & translate (preserves citation frontmatter on translated body)
-    const sumRes = await req(
+    // 5. Legacy server AI endpoints removed (404); client writes translations via PUT /translations while preserving staged draft & citations
+    const legacySumRes = await req(
       "POST",
       `/api/admin/posts/${published.id}/summary`,
       { headers: bearerHeader },
     );
-    expect(sumRes.status).toBe(200);
-    expect((await readJson(sumRes)).summary).toBe("English summary");
-
-    const transRes = await req(
+    expect(legacySumRes.status).toBe(404);
+    const legacyTransRes = await req(
       "POST",
       `/api/admin/posts/${published.id}/translate`,
       { headers: bearerHeader },
     );
+    expect(legacyTransRes.status).toBe(404);
+
+    const baseHash = contentHash(published.title, published.summary, published.body);
+    const transRes = await req(
+      "PUT",
+      `/api/admin/posts/${published.id}/translations`,
+      {
+        headers: bearerHeader,
+        body: {
+          expectedContentHash: baseHash,
+          sourceLocale: "en",
+          summary: "English summary",
+          summarySource: "ai",
+          translations: {
+            zh: {
+              title: "Translated Title",
+              summary: "Translated Summary",
+              summarySource: "ai",
+              body: "Translated Body with [@smith2024].",
+            },
+          },
+        },
+      },
+    );
     expect(transRes.status).toBe(200);
     const translated = await readJson(transRes);
+    expect(translated.summary).toBe("English summary");
+    expect(translated.draft?.title).toBe("Agentic Blogs (2nd Ed)");
     expect(translated.translations.zh.title).toBe("Translated Title");
     expect(
       extractCitationFrontmatter(translated.translations.zh.body).bibliography,
@@ -323,7 +302,8 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     expect(publicPost.body).toContain("Smith, 2024");
     expect(publicPost.body).toContain("references-hanging");
 
-    // 7. Image upload & download
+    // 7. Image upload & download (deterministic SHA-256 filename)
+    const expectedSha = createHash("sha256").update(PNG_1X1).digest("hex");
     const form = new FormData();
     form.append("file", new Blob([PNG_1X1], { type: "image/png" }), "dot.png");
     const uploadRes = await req("POST", "/api/admin/upload", {
@@ -332,7 +312,16 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     });
     expect(uploadRes.status).toBe(200);
     const { url: uploadUrl } = await readJson<{ url: string }>(uploadRes);
-    expect(uploadUrl.startsWith("/uploads/")).toBe(true);
+    expect(uploadUrl).toBe(`/uploads/${expectedSha}.png`);
+
+    const formDup = new FormData();
+    formDup.append("file", new Blob([PNG_1X1], { type: "image/png" }), "other.png");
+    const uploadDup = await req("POST", "/api/admin/upload", {
+      headers: bearerHeader,
+      formData: formDup,
+    });
+    expect(uploadDup.status).toBe(200);
+    expect((await readJson<{ url: string }>(uploadDup)).url).toBe(uploadUrl);
 
     const imgGet = await req("GET", uploadUrl);
     expect(imgGet.status).toBe(200);
@@ -662,28 +651,6 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     const server = createBlogServer({
       store,
       auth: { apiToken: "tok-en-slug" },
-      ai: {
-        apiKey: "sk-test",
-        baseUrl: "https://ai.example.test/v1",
-        model: "test-model",
-        fetch: async () =>
-          new Response(
-            JSON.stringify({
-              choices: [
-                {
-                  message: {
-                    content: JSON.stringify({
-                      title: "English Semantic Title",
-                      summary: "English summary",
-                      body: "Translated English body content.",
-                    }),
-                  },
-                },
-              ],
-            }),
-            { status: 200 },
-          ),
-      },
     });
 
     const headers = {
@@ -701,24 +668,22 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
           summary: "中文摘要",
           body: "这是一段足够长的中文正文，用来让语言检测准确识别为中文内容。",
           publishedAt: "2026-12-01T10:00:00.000Z",
+          sourceLocale: "zh",
+          translations: {
+            en: {
+              title: "English Semantic Title",
+              summary: "English summary",
+              body: "Translated English body content.",
+            },
+          },
         }),
       }),
     );
     expect(createRes.status).toBe(200);
     const created = (await createRes.json()) as { id: string; slug: string };
 
-    const transRes = await server.handle(
-      new Request(
-        `https://example.com/api/admin/posts/${created.id}/translate`,
-        {
-          method: "POST",
-          headers: { authorization: "Bearer tok-en-slug" },
-        },
-      ),
-    );
-    expect(transRes.status).toBe(200);
-
     const expectedPublicSlug = `${encodePostId(created.id)}-english-semantic-title`;
+    expect(created.slug.startsWith("english-semantic-title-")).toBe(true);
 
     const listZhRes = await server.handle(
       new Request("https://example.com/api/posts?page=1&locale=zh"),
@@ -850,250 +815,144 @@ describe("Protocol v2 server E2E (MemoryBlogStore)", () => {
     expect((await clearUpdateRes.json()).summary).toBe("");
   });
 
-  it("protects author-written summary from AI overwrite while refreshing AI-generated summary on updates", async () => {
+  it("protects author-written summary in PUT /translations, enforces 409 expectedContentHash, and supports idempotent AI retry", async () => {
     const store = new MemoryBlogStore();
-    const pendingTasks: Promise<void>[] = [];
-    let summaryCalls = 0;
-    let translateCalls = 0;
-
-    const aiFetch: typeof globalThis.fetch = async (_input, init) => {
-      const reqBody = JSON.parse(String(init?.body)) as {
-        messages: Array<{ content: string }>;
-      };
-      const sys = reqBody.messages[0]?.content ?? "";
-      const userJson = JSON.parse(reqBody.messages[1]?.content ?? "{}") as {
-        summary?: string;
-      };
-      if (sys.includes("summaries")) {
-        summaryCalls += 1;
-        const n = summaryCalls;
-        return new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: JSON.stringify({
-                    zh: `AI 中文摘要 #${n}`,
-                    en: `AI English summary #${n}`,
-                  }),
-                },
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      translateCalls += 1;
-      const t = translateCalls;
-      return new Response(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  title: `Translated Title #${t}`,
-                  summary: `Translated: ${userJson.summary ?? ""}`,
-                  body: `Translated body #${t}`,
-                }),
-              },
-            },
-          ],
-        }),
-        { status: 200 },
-      );
-    };
-
     const server = createBlogServer({
       store,
       auth: { apiToken: "tok-summary-source" },
-      ai: {
-        apiKey: "sk-test",
-        baseUrl: "https://ai.example.test/v1",
-        model: "test-model",
-        fetch: aiFetch,
-      },
-      onBackgroundTask: (task) => {
-        pendingTasks.push(task);
-      },
     });
-    const drainTasks = async () => {
-      while (pendingTasks.length > 0) {
-        await Promise.all(pendingTasks.splice(0));
-      }
-    };
     const headers = {
       authorization: "Bearer tok-summary-source",
       "content-type": "application/json",
     };
 
-    // 1. Create draft with author-written summary -> summarySource = "author"
+    // 1. Create published post with blank summary
+    const bodyV1 = "这是一段包含足够多汉字的中文初始正文，确保语种识别稳定。";
     const createRes = await server.handle(
       new Request("https://example.com/api/admin/posts", {
         method: "POST",
         headers,
         body: JSON.stringify({
-          status: "draft",
+          status: "published",
           title: "中文文章标题",
-          summary: "人工撰写的初始摘要",
-          body: "这是一段包含足够多汉字的中文初始正文，确保语种识别稳定。",
+          summary: "",
+          body: bodyV1,
           tags: ["notes"],
         }),
       }),
     );
     expect(createRes.status).toBe(200);
-    const created = (await createRes.json()) as {
-      id: string;
-      translations?: Record<string, { summarySource?: string }>;
-    };
-    expect(created.translations?.zh?.summarySource).toBe("author");
-    expect(summaryCalls).toBe(0);
+    const created = (await createRes.json()) as { id: string; body: string; title: string };
+    const blankHash = contentHash(created.title, "", created.body);
 
-    // 2. Publish with body edit while keeping author summary -> AI summary must NOT overwrite it
-    const pubRes = await server.handle(
+    // 2. Client writes AI summary + translations -> backfills summary and allows idempotent retry with blankHash
+    const aiPayload = {
+      expectedContentHash: blankHash,
+      sourceLocale: "zh",
+      summary: "AI 中文摘要 #1",
+      summarySource: "ai",
+      translations: {
+        en: {
+          title: "Translated Title #1",
+          summary: "AI English summary #1",
+          summarySource: "ai",
+          body: "Translated body #1",
+        },
+      },
+    };
+    const firstSync = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/translations`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(aiPayload),
+      }),
+    );
+    expect(firstSync.status).toBe(200);
+    const afterFirst = (await firstSync.json()) as {
+      summary: string;
+      translations: { zh: { summarySource?: string }; en: { title: string } };
+    };
+    expect(afterFirst.summary).toBe("AI 中文摘要 #1");
+    expect(afterFirst.translations.zh.summarySource).toBe("ai");
+    expect(afterFirst.translations.en.title).toBe("Translated Title #1");
+
+    // Crash-retry with original blankHash stays 200
+    const retrySync = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/translations`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(aiPayload),
+      }),
+    );
+    expect(retrySync.status).toBe(200);
+
+    // 3. Author edits summary manually -> promoted to author and protected from AI summary overwrite
+    const bodyV2 = "这是第二次更新后的中文正文，包含足够多汉字依然识别为中文。";
+    const authorEditRes = await server.handle(
       new Request(`https://example.com/api/admin/posts/${created.id}`, {
         method: "PUT",
         headers,
         body: JSON.stringify({
           status: "published",
           title: "中文文章标题",
-          summary: "人工撰写的初始摘要",
-          body: "这是一段修改后的中文正文，包含足够多汉字确保依然识别为中文。",
+          summary: "作者亲手撰写的摘要",
+          body: bodyV2,
           tags: ["notes"],
         }),
       }),
     );
-    expect(pubRes.status).toBe(200);
-    await drainTasks();
-    expect(summaryCalls).toBe(0);
-    expect(translateCalls).toBe(1);
+    expect(authorEditRes.status).toBe(200);
+    const authorPost = (await authorEditRes.json()) as {
+      summary: string;
+      body: string;
+      translations: { zh: { summarySource?: string } };
+    };
+    expect(authorPost.translations.zh.summarySource).toBe("author");
 
-    const afterPub = (await (
-      await server.handle(
-        new Request(`https://example.com/api/admin/posts/${created.id}`, {
-          headers,
+    // Stale hash from v1 returns 409 Conflict
+    const staleSync = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/translations`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(aiPayload),
+      }),
+    );
+    expect(staleSync.status).toBe(409);
+
+    // Matching hash with incoming summarySource: "ai" keeps author summary verbatim while saving translation
+    const authorHash = contentHash("中文文章标题", "作者亲手撰写的摘要", authorPost.body);
+    const protectRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/translations`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          expectedContentHash: authorHash,
+          sourceLocale: "zh",
+          summary: "不应该覆盖的 AI 摘要",
+          summarySource: "ai",
+          translations: {
+            en: {
+              title: "Translated Title #2",
+              summary: "Translated Author Summary",
+              summarySource: "ai",
+              body: "Translated body #2",
+            },
+          },
         }),
-      )
-    ).json()) as {
+      }),
+    );
+    expect(protectRes.status).toBe(200);
+    const protectedPost = (await protectRes.json()) as {
       summary: string;
       translations: {
-        zh: { summarySource?: string };
-        en: { summary: string; summarySource?: string; status: string };
+        zh: { summary: string; summarySource?: string };
+        en: { summary: string; title: string };
       };
     };
-    expect(afterPub.summary).toBe("人工撰写的初始摘要");
-    expect(afterPub.translations.zh.summarySource).toBe("author");
-    expect(afterPub.translations.en.status).toBe("ready");
-    expect(afterPub.translations.en.summary).toBe("Translated: 人工撰写的初始摘要");
-    expect(afterPub.translations.en.summarySource).toBe("ai");
-
-    // 3. Clearing summary triggers AI summary generation and marks summarySource = "ai"
-    const clearRes = await server.handle(
-      new Request(`https://example.com/api/admin/posts/${created.id}`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({
-          status: "published",
-          title: "中文文章标题",
-          summary: "",
-          body: "这是一段修改后的中文正文，包含足够多汉字确保依然识别为中文。",
-          tags: ["notes"],
-        }),
-      }),
-    );
-    expect(clearRes.status).toBe(200);
-    await drainTasks();
-    expect(summaryCalls).toBe(1);
-
-    const afterAiSum = (await (
-      await server.handle(
-        new Request(`https://example.com/api/admin/posts/${created.id}`, {
-          headers,
-        }),
-      )
-    ).json()) as {
-      summary: string;
-      translations: { zh: { summarySource?: string } };
-    };
-    expect(afterAiSum.summary).toBe("AI 中文摘要 #1");
-    expect(afterAiSum.translations.zh.summarySource).toBe("ai");
-
-    // 4. Updating body while keeping AI summary refreshes AI summary
-    const bodyUpdateRes = await server.handle(
-      new Request(`https://example.com/api/admin/posts/${created.id}`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({
-          status: "published",
-          title: "中文文章标题",
-          summary: "AI 中文摘要 #1",
-          body: "这是第三次更新后的中文正文，包含足够多汉字继续作为中文文章。",
-          tags: ["notes"],
-        }),
-      }),
-    );
-    expect(bodyUpdateRes.status).toBe(200);
-    await drainTasks();
-    expect(summaryCalls).toBe(2);
-
-    const afterAiRefresh = (await (
-      await server.handle(
-        new Request(`https://example.com/api/admin/posts/${created.id}`, {
-          headers,
-        }),
-      )
-    ).json()) as {
-      summary: string;
-      translations: { zh: { summarySource?: string } };
-    };
-    expect(afterAiRefresh.summary).toBe("AI 中文摘要 #2");
-    expect(afterAiRefresh.translations.zh.summarySource).toBe("ai");
-
-    // 5. Manually editing the AI summary promotes it to "author" and protects future body updates
-    const manualOverrideRes = await server.handle(
-      new Request(`https://example.com/api/admin/posts/${created.id}`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({
-          status: "published",
-          title: "中文文章标题",
-          summary: "作者接管后的摘要",
-          body: "这是第三次更新后的中文正文，包含足够多汉字继续作为中文文章。",
-          tags: ["notes"],
-        }),
-      }),
-    );
-    expect(manualOverrideRes.status).toBe(200);
-    await drainTasks();
-    expect(summaryCalls).toBe(2);
-
-    const protectedBodyEditRes = await server.handle(
-      new Request(`https://example.com/api/admin/posts/${created.id}`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({
-          status: "published",
-          title: "中文文章标题",
-          summary: "作者接管后的摘要",
-          body: "这是第四次更新后的中文正文，包含足够多汉字仍不应覆盖人工摘要。",
-          tags: ["notes"],
-        }),
-      }),
-    );
-    expect(protectedBodyEditRes.status).toBe(200);
-    await drainTasks();
-    expect(summaryCalls).toBe(2);
-
-    const finalPost = (await (
-      await server.handle(
-        new Request(`https://example.com/api/admin/posts/${created.id}`, {
-          headers,
-        }),
-      )
-    ).json()) as {
-      summary: string;
-      translations: { zh: { summarySource?: string } };
-    };
-    expect(finalPost.summary).toBe("作者接管后的摘要");
-    expect(finalPost.translations.zh.summarySource).toBe("author");
+    expect(protectedPost.summary).toBe("作者亲手撰写的摘要");
+    expect(protectedPost.translations.zh.summary).toBe("作者亲手撰写的摘要");
+    expect(protectedPost.translations.zh.summarySource).toBe("author");
+    expect(protectedPost.translations.en.title).toBe("Translated Title #2");
+    expect(protectedPost.translations.en.summary).toBe("Translated Author Summary");
   });
 });

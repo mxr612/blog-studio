@@ -7,14 +7,14 @@ import {
 } from "../protocol/index.js";
 
 export const DEFAULT_CLI_VERSION_META: CliVersionInfo = {
-  version: "2.2.5",
-  protocolVersion: 2,
-  minCliVersion: "1.0.0",
+  version: "3.0.0",
+  protocolVersion: 3,
+  minCliVersion: "3.0.0",
   capabilities: [
     "posts.stagedDraft",
     "posts.deferredSlug",
     "posts.scheduledPublish",
-    "posts.autoEnrich",
+    "posts.clientTranslations",
     "posts.hidden",
     "comments.multiStatus",
     "comments.spamRules",

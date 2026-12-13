@@ -189,21 +189,11 @@ export interface BlogAdminAuthConfig {
   sessionSecret?: string;
 }
 
-export interface BlogAiConfig {
-  provider?: string;
-  apiKey: string;
-  baseUrl?: string;
-  model?: string;
-  timeoutMs?: number;
-  fetch?: typeof globalThis.fetch;
-}
-
 export interface BlogServerOptions {
   store: BlogStorageAdapter;
   uploads?: BlogUploadAdapter;
   auth: BlogAdminAuthConfig;
   features?: Partial<Record<SiteFeatureKey, boolean>>;
-  ai?: BlogAiConfig;
   domains?: string[];
   renderPostBody?: (
     body: string,
@@ -227,7 +217,6 @@ export interface BlogServerOptions {
     files?: Array<{ path: string; content: Uint8Array }>;
   };
   siteKey?: string;
-  onBackgroundTask?: (promise: Promise<void>) => void;
 }
 
 export interface ResolvedSiteFeaturesResult {

@@ -6,7 +6,6 @@ namespace BlogStudio\Blog\Tests;
 
 use BlogStudio\Blog\Auth\AdminAuthenticatorInterface;
 use BlogStudio\Blog\BibtexCitations;
-use BlogStudio\Blog\BlogAi;
 use BlogStudio\Blog\BlogApiResponse;
 use BlogStudio\Blog\BlogApiRouter;
 use BlogStudio\Blog\BlogAuth;
@@ -28,9 +27,6 @@ final class BlogApiTest extends TestCase
     private BlogConfig $config;
     private BlogApiRouter $router;
 
-    /** @var callable(string, array<string,mixed>, string, int): array{status:int,body:string}|null */
-    private $aiTransport = null;
-
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/blog-studio-php-test-' . bin2hex(random_bytes(4));
@@ -46,26 +42,12 @@ final class BlogApiTest extends TestCase
             adminUsername: 'admin',
             adminPasswordHash: password_hash('correct-horse', PASSWORD_BCRYPT),
             sessionSecret: 'test-session-secret',
-            ai: ['apiKey' => 'sk-test-123', 'model' => 'gpt-4o-mini'],
-        );
-
-        $ai = new BlogAi(
-            $this->config,
-            $this->store,
-            function (string $url, array $payload, string $key, int $timeout): array {
-                if ($this->aiTransport !== null) {
-                    return ($this->aiTransport)($url, $payload, $key, $timeout);
-                }
-
-                return ['status' => 500, 'body' => 'no mock configured'];
-            }
         );
 
         $this->router = new BlogApiRouter(
             config: $this->config,
             store: $this->store,
             uploads: $this->uploads,
-            ai: $ai,
             renderPostBody: static fn(string $md, array $ctx): string => BibtexCitations::renderMarkdownWithCitations($md, [
                 'renderMarkdown' => [SimpleMarkdown::class, 'render'],
                 'locale' => (string) ($ctx['locale'] ?? 'en'),
@@ -114,7 +96,9 @@ final class BlogApiTest extends TestCase
     {
         $unauth = $this->router->handle(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/posts']);
         self::assertSame(401, $unauth->status);
-        self::assertSame('2.2.5', BlogHelper::CLI_VERSION);
+        self::assertSame('3.0.0', BlogHelper::CLI_VERSION);
+        self::assertSame('3.0.0', BlogHelper::MIN_CLI_VERSION);
+        self::assertSame(3, BlogHelper::PROTOCOL_VERSION);
         self::assertSame(BlogHelper::CLI_VERSION, $unauth->headers['X-Blog-Studio-Cli-Version'] ?? null);
         self::assertSame(BlogHelper::CLI_VERSION, $unauth->headers['X-Mxr612-Cli-Version'] ?? null);
         self::assertSame((string) BlogHelper::PROTOCOL_VERSION, $unauth->headers['X-Blog-Studio-Protocol-Version'] ?? null);
@@ -179,8 +163,13 @@ final class BlogApiTest extends TestCase
         );
         self::assertSame(200, $manifest->status);
         $manifestJson = json_decode($manifest->body, true);
-        self::assertSame('2.2.5', $manifestJson['version']);
+        self::assertSame('3.0.0', $manifestJson['version']);
+        self::assertSame(3, $manifestJson['protocolVersion']);
+        self::assertSame('3.0.0', $manifestJson['minCliVersion']);
         self::assertSame(['posts' => true, 'comments' => true, 'links' => true], $manifestJson['features']);
+        self::assertContains('posts.clientTranslations', $manifestJson['capabilities']);
+        self::assertNotContains('posts.aiSummary', $manifestJson['capabilities']);
+        self::assertNotContains('posts.aiTranslate', $manifestJson['capabilities']);
         self::assertContains('links.crud', $manifestJson['capabilities']);
 
         $bundle = $this->router->handle(
@@ -189,37 +178,9 @@ final class BlogApiTest extends TestCase
         self::assertSame(501, $bundle->status);
     }
 
-    public function testPostsCrudCitationFrontmatterAiPreservationAndUploads(): void
+    public function testPostsCrudCitationFrontmatterClientTranslationsAndUploads(): void
     {
         $bib = "@article{smith2024,\n  author = {Smith, Alice},\n  title = {Test Study},\n  journal = {J},\n  year = {2024}\n}";
-
-        $this->aiTransport = function (string $url, array $payload): array {
-            $sys = (string) ($payload['messages'][0]['content'] ?? '');
-            $userJson = json_decode((string) ($payload['messages'][1]['content'] ?? '{}'), true);
-            // Frontmatter citations must be stripped before hitting AI endpoints
-            self::assertStringNotContainsString('@article{smith2024', (string) ($userJson['body'] ?? ''));
-
-            if (str_contains($sys, 'Create concise summaries')) {
-                return [
-                    'status' => 200,
-                    'body' => json_encode([
-                        'choices' => [['message' => ['content' => json_encode(['zh' => 'AI 中文摘要', 'en' => 'AI English summary'])]]],
-                    ]) ?: '',
-                ];
-            }
-
-            return [
-                'status' => 200,
-                'body' => json_encode([
-                    'choices' => [['message' => ['content' => json_encode([
-                        'title' => 'Translated Title',
-                        'summary' => 'Translated Summary',
-                        'body' => "# Heading\n\nTranslated English markdown body referencing [@smith2024].",
-                    ])]]],
-                ]) ?: '',
-            ];
-        };
-
         $headers = ['HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456'];
 
         // Live post with ONLY citation frontmatter (empty markdown body) must be rejected
@@ -273,13 +234,35 @@ final class BlogApiTest extends TestCase
         self::assertStringNotContainsString('draft-', $pubPost['slug']);
         self::assertArrayNotHasKey('bibliography', $pubPost);
         self::assertSame($bib, CitationFrontmatter::extract($pubPost['body'])['bibliography']);
-        self::assertNotNull($pubRes->afterSend);
-        ($pubRes->afterSend)();
+        self::assertNull($pubRes->afterSend);
 
-        $afterAi = $this->router->handle(
-            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers
+        // Removed server AI endpoints return 404
+        self::assertSame(404, $this->router->handle(['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => "/api/admin/posts/{$id}/summary"] + $headers)->status);
+        self::assertSame(404, $this->router->handle(['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => "/api/admin/posts/{$id}/translate"] + $headers)->status);
+
+        // Client syncs translations + AI summary via PUT /api/admin/posts/{$id}/translations
+        $baseHash = BlogHelper::contentHash($pubPost['title'], $pubPost['summary'], $pubPost['body']);
+        $syncRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}/translations"] + $headers,
+            [],
+            [],
+            json_encode([
+                'expectedContentHash' => $baseHash,
+                'sourceLocale' => 'zh',
+                'summary' => 'AI 中文摘要',
+                'summarySource' => 'ai',
+                'translations' => [
+                    'en' => [
+                        'title' => 'Translated Title',
+                        'summary' => 'Translated Summary',
+                        'summarySource' => 'ai',
+                        'body' => "# Heading\n\nTranslated English markdown body referencing [@smith2024].",
+                    ],
+                ],
+            ]) ?: ''
         );
-        $enriched = json_decode($afterAi->body, true);
+        self::assertSame(200, $syncRes->status);
+        $enriched = json_decode($syncRes->body, true);
         self::assertSame('AI 中文摘要', $enriched['summary']);
         self::assertSame('Translated Title', $enriched['translations']['en']['title']);
         self::assertSame($bib, CitationFrontmatter::extract($enriched['translations']['en']['body'])['bibliography']);
@@ -291,6 +274,7 @@ final class BlogApiTest extends TestCase
             [],
             json_encode([
                 'title' => '测试文章',
+                'summary' => 'AI 中文摘要',
                 'body' => CitationFrontmatter::embed(
                     "# 标题\n\n这里是一段测试中文正文 [@smith2024]，包含足够多汉字用来触发语言检测。\r\n",
                     $bib,
@@ -356,6 +340,16 @@ final class BlogApiTest extends TestCase
         );
         self::assertSame(200, $upRes->status);
         $upUrl = json_decode($upRes->body, true)['url'];
+        $expectedShaUrl = '/uploads/' . hash('sha256', $pngBytes) . '.png';
+        self::assertSame($expectedShaUrl, $upUrl);
+        $upRes2 = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/upload'] + $headers,
+            [],
+            [],
+            null,
+            ['file' => ['name' => 'other-name.png', 'type' => 'image/png', 'tmp_name' => $tmpPng, 'error' => UPLOAD_ERR_OK]]
+        );
+        self::assertSame($expectedShaUrl, json_decode($upRes2->body, true)['url']);
         $serveRes = $this->router->handle(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $upUrl]);
         self::assertSame(200, $serveRes->status);
         self::assertSame($pngBytes, $serveRes->body);
@@ -718,44 +712,8 @@ final class BlogApiTest extends TestCase
         self::assertSame('', json_decode($clearRes->body, true)['summary']);
     }
 
-    public function testAuthorSummaryIsProtectedWhileAiSummaryRefreshesOnContentUpdate(): void
+    public function testClientTranslationsProtectAuthorSummaryAndEnforceExpectedHash(): void
     {
-        $summaryCalls = 0;
-        $translateCalls = 0;
-        $this->aiTransport = function (string $url, array $payload) use (&$summaryCalls, &$translateCalls): array {
-            $sys = (string) ($payload['messages'][0]['content'] ?? '');
-            $userJson = json_decode((string) ($payload['messages'][1]['content'] ?? '{}'), true);
-
-            if (str_contains($sys, 'Create concise summaries')) {
-                $summaryCalls += 1;
-                $n = $summaryCalls;
-
-                return [
-                    'status' => 200,
-                    'body' => json_encode([
-                        'choices' => [['message' => ['content' => json_encode([
-                            'zh' => "AI 中文摘要 #{$n}",
-                            'en' => "AI English summary #{$n}",
-                        ])]]],
-                    ]) ?: '',
-                ];
-            }
-
-            $translateCalls += 1;
-            $t = $translateCalls;
-
-            return [
-                'status' => 200,
-                'body' => json_encode([
-                    'choices' => [['message' => ['content' => json_encode([
-                        'title' => "Translated Title #{$t}",
-                        'summary' => 'Translated: ' . (string) ($userJson['summary'] ?? ''),
-                        'body' => "Translated body #{$t}",
-                    ])]]],
-                ]) ?: '',
-            ];
-        };
-
         $headers = ['HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456'];
 
         // 1. Draft with author summary -> summarySource = 'author'
@@ -775,9 +733,9 @@ final class BlogApiTest extends TestCase
         $created = json_decode($createRes->body, true);
         $id = (string) $created['id'];
         self::assertSame('author', $created['translations']['zh']['summarySource'] ?? null);
-        self::assertSame(0, $summaryCalls);
 
-        // 2. Publish with body update while keeping author summary -> AI summary must NOT overwrite it
+        // 2. Publish with body update while keeping author summary
+        $pubBody = '这是一段修改后的中文正文，包含足够多汉字确保依然识别为中文。';
         $pubRes = $this->router->handle(
             ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers,
             [],
@@ -785,27 +743,65 @@ final class BlogApiTest extends TestCase
             json_encode([
                 'title' => '中文测试文章',
                 'summary' => '人工撰写的初始摘要',
-                'body' => '这是一段修改后的中文正文，包含足够多汉字确保依然识别为中文。',
+                'body' => $pubBody,
                 'status' => 'published',
                 'tags' => ['php'],
             ]) ?: ''
         );
         self::assertSame(200, $pubRes->status);
-        if ($pubRes->afterSend !== null) {
-            ($pubRes->afterSend)();
-        }
-        self::assertSame(0, $summaryCalls);
-        self::assertSame(1, $translateCalls);
+        self::assertNull($pubRes->afterSend);
 
-        $afterPub = json_decode($this->router->handle(
-            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers
-        )->body, true);
-        self::assertSame('人工撰写的初始摘要', $afterPub['summary']);
-        self::assertSame('author', $afterPub['translations']['zh']['summarySource'] ?? null);
-        self::assertSame('Translated: 人工撰写的初始摘要', $afterPub['translations']['en']['summary'] ?? null);
-        self::assertSame('ai', $afterPub['translations']['en']['summarySource'] ?? null);
+        // Stale expectedContentHash returns 409 Conflict
+        $staleRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}/translations"] + $headers,
+            [],
+            [],
+            json_encode([
+                'expectedContentHash' => str_repeat('0', 64),
+                'sourceLocale' => 'zh',
+                'summary' => 'AI summary',
+                'summarySource' => 'ai',
+                'translations' => [
+                    'en' => [
+                        'title' => 'Stale',
+                        'summary' => 'Stale',
+                        'body' => 'Stale',
+                    ],
+                ],
+            ]) ?: ''
+        );
+        self::assertSame(409, $staleRes->status);
 
-        // 3. Clearing summary triggers AI summary generation and sets summarySource = 'ai'
+        // Sync translations with valid expectedContentHash & summarySource = 'ai' preserves author summary verbatim
+        $validHash = BlogHelper::contentHash('中文测试文章', '人工撰写的初始摘要', $pubBody);
+        $protectRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}/translations"] + $headers,
+            [],
+            [],
+            json_encode([
+                'expectedContentHash' => $validHash,
+                'sourceLocale' => 'zh',
+                'summary' => '不应覆盖人工摘要的 AI 内容',
+                'summarySource' => 'ai',
+                'translations' => [
+                    'en' => [
+                        'title' => 'English Translated Title',
+                        'summary' => 'Translated Author Summary',
+                        'summarySource' => 'ai',
+                        'body' => 'Translated body #1',
+                    ],
+                ],
+            ]) ?: ''
+        );
+        self::assertSame(200, $protectRes->status);
+        $afterProtect = json_decode($protectRes->body, true);
+        self::assertSame('人工撰写的初始摘要', $afterProtect['summary']);
+        self::assertSame('author', $afterProtect['translations']['zh']['summarySource'] ?? null);
+        self::assertSame('English Translated Title', $afterProtect['translations']['en']['title'] ?? null);
+        self::assertSame('Translated Author Summary', $afterProtect['translations']['en']['summary'] ?? null);
+
+        // 3. Clearing summary allows AI backfill & idempotent retry using original blank hash
+        $clearBody = '这是第三次更新后的中文正文，包含足够多汉字继续作为中文文章。';
         $clearRes = $this->router->handle(
             ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers,
             [],
@@ -813,89 +809,70 @@ final class BlogApiTest extends TestCase
             json_encode([
                 'title' => '中文测试文章',
                 'summary' => '',
-                'body' => '这是一段修改后的中文正文，包含足够多汉字确保依然识别为中文。',
+                'body' => $clearBody,
                 'status' => 'published',
                 'tags' => ['php'],
             ]) ?: ''
         );
         self::assertSame(200, $clearRes->status);
-        if ($clearRes->afterSend !== null) {
-            ($clearRes->afterSend)();
-        }
-        self::assertSame(1, $summaryCalls);
+        $blankHash = BlogHelper::contentHash('中文测试文章', '', $clearBody);
+        $aiSyncPayload = json_encode([
+            'expectedContentHash' => $blankHash,
+            'sourceLocale' => 'zh',
+            'summary' => 'AI 中文摘要 #1',
+            'summarySource' => 'ai',
+            'translations' => [
+                'en' => [
+                    'title' => 'English Title #2',
+                    'summary' => 'AI English summary #1',
+                    'summarySource' => 'ai',
+                    'body' => 'Translated body #2',
+                ],
+            ],
+        ]) ?: '';
 
-        $afterAiSum = json_decode($this->router->handle(
-            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers
-        )->body, true);
-        self::assertSame('AI 中文摘要 #1', $afterAiSum['summary']);
-        self::assertSame('ai', $afterAiSum['translations']['zh']['summarySource'] ?? null);
+        $firstAiSync = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}/translations"] + $headers,
+            [],
+            [],
+            $aiSyncPayload
+        );
+        self::assertSame(200, $firstAiSync->status);
+        $afterAiSync = json_decode($firstAiSync->body, true);
+        self::assertSame('AI 中文摘要 #1', $afterAiSync['summary']);
+        self::assertSame('ai', $afterAiSync['translations']['zh']['summarySource'] ?? null);
 
-        // 4. Updating body while keeping AI summary refreshes AI summary
-        $bodyUpdateRes = $this->router->handle(
-            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers,
+        // Idempotent retry with blankHash succeeds
+        $retryAiSync = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}/translations"] + $headers,
+            [],
+            [],
+            $aiSyncPayload
+        );
+        self::assertSame(200, $retryAiSync->status);
+
+        // Creating published post directly with translations works and sets English-first slug
+        $directRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,
             [],
             [],
             json_encode([
-                'title' => '中文测试文章',
-                'summary' => 'AI 中文摘要 #1',
-                'body' => '这是第三次更新后的中文正文，包含足够多汉字继续作为中文文章。',
+                'title' => '直发中文文章',
+                'summary' => '直发中文摘要',
+                'body' => '直发中文正文，包含足够多汉字确保识别为中文。',
                 'status' => 'published',
-                'tags' => ['php'],
+                'sourceLocale' => 'zh',
+                'translations' => [
+                    'en' => [
+                        'title' => 'Direct Client Translation',
+                        'summary' => 'Direct EN summary',
+                        'body' => 'Direct EN body',
+                    ],
+                ],
             ]) ?: ''
         );
-        self::assertSame(200, $bodyUpdateRes->status);
-        if ($bodyUpdateRes->afterSend !== null) {
-            ($bodyUpdateRes->afterSend)();
-        }
-        self::assertSame(2, $summaryCalls);
-
-        $afterAiRefresh = json_decode($this->router->handle(
-            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers
-        )->body, true);
-        self::assertSame('AI 中文摘要 #2', $afterAiRefresh['summary']);
-        self::assertSame('ai', $afterAiRefresh['translations']['zh']['summarySource'] ?? null);
-
-        // 5. Manual override promotes summarySource to 'author' and protects later body updates
-        $overrideRes = $this->router->handle(
-            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers,
-            [],
-            [],
-            json_encode([
-                'title' => '中文测试文章',
-                'summary' => '作者接管后的摘要',
-                'body' => '这是第三次更新后的中文正文，包含足够多汉字继续作为中文文章。',
-                'status' => 'published',
-                'tags' => ['php'],
-            ]) ?: ''
-        );
-        self::assertSame(200, $overrideRes->status);
-        if ($overrideRes->afterSend !== null) {
-            ($overrideRes->afterSend)();
-        }
-        self::assertSame(2, $summaryCalls);
-
-        $protectedRes = $this->router->handle(
-            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers,
-            [],
-            [],
-            json_encode([
-                'title' => '中文测试文章',
-                'summary' => '作者接管后的摘要',
-                'body' => '这是第四次更新后的中文正文，包含足够多汉字仍不应覆盖人工摘要。',
-                'status' => 'published',
-                'tags' => ['php'],
-            ]) ?: ''
-        );
-        self::assertSame(200, $protectedRes->status);
-        if ($protectedRes->afterSend !== null) {
-            ($protectedRes->afterSend)();
-        }
-        self::assertSame(2, $summaryCalls);
-
-        $finalPost = json_decode($this->router->handle(
-            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $headers
-        )->body, true);
-        self::assertSame('作者接管后的摘要', $finalPost['summary']);
-        self::assertSame('author', $finalPost['translations']['zh']['summarySource'] ?? null);
+        self::assertSame(200, $directRes->status);
+        $directPost = json_decode($directRes->body, true);
+        self::assertStringStartsWith('direct-client-translation-', $directPost['slug']);
     }
 }

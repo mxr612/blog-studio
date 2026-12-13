@@ -58,8 +58,15 @@ describe("validateImageBytes and stageOfflineImage", () => {
       const staged = await stageOfflineImage(workspace, item.bytes, "photo");
       expect(staged.mime).toBe(item.mime);
       expect(staged.url).toMatch(
-        new RegExp(`^\\./\\.assets/[0-9a-f-]+\\${item.ext}$`),
+        new RegExp(`^\\./\\.assets/[0-9a-f]{64}\\${item.ext}$`),
       );
+      const stagedAgain = await stageOfflineImage(
+        workspace,
+        item.bytes,
+        "another-name",
+      );
+      expect(stagedAgain.url).toBe(staged.url);
+      expect(stagedAgain.filePath).toBe(staged.filePath);
       const rel = staged.url.slice(2);
       expect(staged.filePath).toBe(path.join(workspace, rel));
       const info = await stat(staged.filePath);

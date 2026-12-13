@@ -6354,6 +6354,83 @@ onMounted(() => {
         void openPublishModal();
       }
     }),
+    typeof window.studio?.onEnrichmentUpdated === "function"
+      ? window.studio.onEnrichmentUpdated((event) => {
+          if (event.type !== "synced") return;
+          const matchesDoc = (item: {
+            docId?: string | null;
+            localFilePath?: string | null;
+          }) =>
+            Boolean(
+              (event.docId && item.docId === event.docId) ||
+                (event.localFilePath &&
+                  item.localFilePath === event.localFilePath),
+            );
+          const idx = posts.value.findIndex((p) => matchesDoc(p));
+          const current = idx >= 0 ? posts.value[idx] : undefined;
+          if (current) {
+            const nextBindings = (current.siteBindings ?? []).map((b) => {
+              const updatedBinding = event.bindings?.[b.siteUrl];
+              if (!updatedBinding) return b;
+              return {
+                ...b,
+                slug: updatedBinding.slug ?? b.slug,
+                publicPath: updatedBinding.publicPath ?? b.publicPath,
+                updatedAt: updatedBinding.updatedAt ?? b.updatedAt,
+              };
+            });
+            const primaryUpdated = nextBindings.find((b) => b.publicPath);
+            posts.value[idx] = {
+              ...current,
+              siteUrl: current.siteUrl ?? null,
+              ...(event.sourceLocale ? { sourceLocale: event.sourceLocale } : {}),
+              ...(event.translations ? { translations: event.translations } : {}),
+              translationStatus: "ready",
+              siteBindings: nextBindings,
+              ...(primaryUpdated?.publicPath
+                ? { publicPath: primaryUpdated.publicPath }
+                : {}),
+              ...(event.summarySource === "ai" &&
+              event.summary &&
+              !current.summary?.trim()
+                ? { summary: event.summary }
+                : {}),
+            };
+          }
+          if (hasActiveDoc.value && matchesDoc(draft)) {
+            if (event.sourceLocale) {
+              draft.sourceLocale = event.sourceLocale;
+            }
+            if (event.translations) {
+              draft.translations = event.translations;
+            }
+            draft.translationStatus = "ready";
+            if (event.bindings) {
+              draft.siteBindings = draft.siteBindings.map((b) => {
+                const updatedBinding = event.bindings?.[b.siteUrl];
+                if (!updatedBinding) return b;
+                return {
+                  ...b,
+                  slug: updatedBinding.slug ?? b.slug,
+                  publicPath: updatedBinding.publicPath ?? b.publicPath,
+                  updatedAt: updatedBinding.updatedAt ?? b.updatedAt,
+                };
+              });
+              const primaryUpdated = draft.siteBindings.find((b) => b.publicPath);
+              if (primaryUpdated?.publicPath) {
+                draft.publicPath = primaryUpdated.publicPath;
+              }
+            }
+            if (
+              event.summarySource === "ai" &&
+              event.summary &&
+              !draft.summary.trim()
+            ) {
+              draft.summary = event.summary;
+            }
+          }
+        })
+      : () => {},
   );
 });
 

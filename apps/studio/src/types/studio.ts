@@ -946,12 +946,6 @@ export interface StudioApi {
       | string
       | { siteUrl?: string | null; id: string; localFilePath?: string | null },
   ) => Promise<{ ok: boolean; id: string; status: string }>;
-  translatePost: (
-    payload: string | { siteUrl?: string | null; id: string },
-  ) => Promise<StudioPostItem>;
-  summarizePost: (
-    payload: string | { siteUrl?: string | null; id: string },
-  ) => Promise<StudioPostItem>;
   readLocalFile: (filePath: string) => Promise<{
     filePath: string;
     id?: string;
@@ -1282,6 +1276,7 @@ export interface StudioApi {
   onMenuCommand: (cb: (command: string) => void) => () => void;
   onAgentEvent: (cb: (event: AgentStreamEvent) => void) => () => void;
   onUpdateState: (cb: (state: UpdateState) => void) => () => void;
+  onEnrichmentUpdated?: (cb: (event: EnrichmentUpdateEvent) => void) => () => void;
   onAgentGetLiveDoc?: (
     cb: (payload: { docKey: string }) => unknown | Promise<unknown>,
   ) => () => void;
@@ -1312,6 +1307,27 @@ export interface StudioApi {
     cb: (patch: Record<string, unknown>) => unknown | Promise<unknown>,
   ) => () => void;
   onFlushBeforeClose: (cb: () => Promise<void> | void) => () => void;
+}
+
+export interface EnrichmentUpdateEvent {
+  type: "running" | "synced" | "failed" | "unconfigured";
+  docId: string;
+  localFilePath?: string | null;
+  summary?: string;
+  summarySource?: "author" | "ai";
+  sourceLocale?: Locale;
+  translations?: Partial<Record<Locale, PostTranslation>>;
+  bindings?: Record<
+    string,
+    {
+      postId: string;
+      slug?: string;
+      publicPath?: string;
+      updatedAt?: string;
+    }
+  >;
+  updatedSites?: string[];
+  error?: string;
 }
 
 declare global {

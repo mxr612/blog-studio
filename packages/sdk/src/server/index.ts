@@ -5,6 +5,5 @@ export * from "./comment-spam.js";
 export * from "./comment-filter.js";
 export * from "./post-utils.js";
 export * from "./image.js";
-export * from "./ai.js";
 export * from "./cli-bundle.js";
 export * from "./router.js";
