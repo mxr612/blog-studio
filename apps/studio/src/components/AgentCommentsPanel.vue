@@ -269,12 +269,12 @@
                             class="agent-process-toggle"
                             @click="toggleExpand(expandedProcessIds, msg.id)"
                           >
-                            <span class="agent-tool-status-icon">✓</span>
+                            <span class="agent-tool-status-icon"><Check :size="12" aria-hidden="true" /></span>
                             <span>{{
                               formatProcessSummary(parts.processBlocks)
                             }}</span>
                             <span class="agent-chevron">
-                              {{ expandedProcessIds[msg.id] ? "▾" : "▸" }}
+                              <ChevronDown v-if="expandedProcessIds[msg.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                             </span>
                           </button>
 
@@ -300,9 +300,7 @@
                                   <span class="agent-thinking-dot" />
                                   <span>深度思考</span>
                                   <span class="agent-chevron">
-                                    {{
-                                      expandedThinkingIds[pBlock.id] ? "▾" : "▸"
-                                    }}
+                                    <ChevronDown v-if="expandedThinkingIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                                   </span>
                                 </button>
                                 <div
@@ -331,7 +329,7 @@
                                     class="agent-tool-status-icon"
                                     aria-hidden="true"
                                   >
-                                    {{ pBlock.status === "error" ? "!" : "✓" }}
+                                    <CircleAlert v-if="pBlock.status === 'error'" :size="12" aria-hidden="true" /><Check v-else :size="12" aria-hidden="true" />
                                   </span>
                                   <span class="agent-tool-name">{{
                                     pBlock.label
@@ -353,7 +351,7 @@
                                       v-if="pBlock.resultPreview"
                                       class="agent-chevron"
                                     >
-                                      {{ expandedToolIds[pBlock.id] ? "▾" : "▸" }}
+                                      <ChevronDown v-if="expandedToolIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                                     </span>
                                   </span>
                                 </button>
@@ -429,7 +427,7 @@
                                   >
                                     {{ prop.rationale }}
                                   </span>
-                                  <span class="agent-chevron">▸</span>
+                                  <span class="agent-chevron"><ChevronRight :size="12" aria-hidden="true" /></span>
                                 </button>
                               </template>
                               <template v-else>
@@ -542,10 +540,10 @@
                           class="agent-process-toggle"
                           @click="toggleExpand(expandedProcessIds, msg.id)"
                         >
-                          <span class="agent-tool-status-icon">✓</span>
+                          <span class="agent-tool-status-icon"><Check :size="12" aria-hidden="true" /></span>
                           <span>调用了 {{ msg.tools.length }} 个工具</span>
                           <span class="agent-chevron">
-                            {{ expandedProcessIds[msg.id] ? "▾" : "▸" }}
+                            <ChevronDown v-if="expandedProcessIds[msg.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                           </span>
                         </button>
                         <div
@@ -558,7 +556,7 @@
                             class="agent-tool-row is-done"
                           >
                             <div class="agent-tool-row-head">
-                              <span class="agent-tool-status-icon">✓</span>
+                              <span class="agent-tool-status-icon"><Check :size="12" aria-hidden="true" /></span>
                               <span class="agent-tool-name">{{ tool.label }}</span>
                               <span
                                 v-if="tool.argSummary"
@@ -721,12 +719,12 @@
                           class="agent-process-toggle"
                           @click="toggleExpand(expandedProcessIds, item.id)"
                         >
-                          <span class="agent-tool-status-icon">✓</span>
+                          <span class="agent-tool-status-icon"><Check :size="12" aria-hidden="true" /></span>
                           <span>{{
                             formatProcessSummary(parts.processBlocks)
                           }}</span>
                           <span class="agent-chevron">
-                            {{ expandedProcessIds[item.id] ? "▾" : "▸" }}
+                            <ChevronDown v-if="expandedProcessIds[item.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                           </span>
                         </button>
                         <div
@@ -751,7 +749,7 @@
                                 <span class="agent-thinking-dot" />
                                 <span>深度思考</span>
                                 <span class="agent-chevron">
-                                  {{ expandedThinkingIds[pBlock.id] ? "▾" : "▸" }}
+                                  <ChevronDown v-if="expandedThinkingIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                                 </span>
                               </button>
                               <div
@@ -780,7 +778,7 @@
                                   class="agent-tool-status-icon"
                                   aria-hidden="true"
                                 >
-                                  {{ pBlock.status === "error" ? "!" : "✓" }}
+                                  <CircleAlert v-if="pBlock.status === 'error'" :size="12" aria-hidden="true" /><Check v-else :size="12" aria-hidden="true" />
                                 </span>
                                 <span class="agent-tool-name">{{
                                   pBlock.label
@@ -802,7 +800,7 @@
                                     v-if="pBlock.resultPreview"
                                     class="agent-chevron"
                                   >
-                                    {{ expandedToolIds[pBlock.id] ? "▾" : "▸" }}
+                                    <ChevronDown v-if="expandedToolIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                                   </span>
                                 </span>
                               </button>
@@ -880,7 +878,7 @@
                         liveHasTextStarted(thread.id) ? "深度思考" : "深度思考中…"
                       }}</span>
                       <span class="agent-chevron">
-                        {{ block.collapsed ? "▸" : "▾" }}
+                        <ChevronRight v-if="block.collapsed" :size="12" aria-hidden="true" /><ChevronDown v-else :size="12" aria-hidden="true" />
                       </span>
                     </button>
                     <div v-if="!block.collapsed" class="agent-thinking-body">
@@ -917,7 +915,7 @@
                         class="agent-tool-status-icon"
                         aria-hidden="true"
                       >
-                        {{ block.status === "error" ? "!" : "✓" }}
+                        <CircleAlert v-if="block.status === 'error'" :size="12" aria-hidden="true" /><Check v-else :size="12" aria-hidden="true" />
                       </span>
                       <span class="agent-tool-name">{{ block.label }}</span>
                       <span
@@ -936,7 +934,7 @@
                             · {{ formatDuration(block.durationMs) }}
                           </span>
                           <span v-if="block.resultPreview" class="agent-chevron">
-                            {{ expandedToolIds[block.id] ? "▾" : "▸" }}
+                            <ChevronDown v-if="expandedToolIds[block.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                           </span>
                         </template>
                       </span>
@@ -1104,7 +1102,7 @@
               class="agent-scroll-bottom-btn"
               @click="jumpToBottom(thread.id)"
             >
-              ↓ 最新回复
+              <ArrowDown :size="14" aria-hidden="true" /> 最新回复
             </button>
           </div>
 
@@ -1339,6 +1337,7 @@
 </template>
 
 <script setup lang="ts">
+import { ArrowDown, Check, ChevronDown, ChevronRight, CircleAlert } from "lucide-vue-next";
 import {
   computed,
   h,

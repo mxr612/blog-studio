@@ -398,7 +398,7 @@
                     title="在浏览器打开"
                     @click="openSitePostUrl(b.siteUrl, b.publicPath)"
                   >
-                    ↗
+                    <ArrowUpRight :size="15" aria-hidden="true" />
                   </button>
                   <button
                     class="doc-tag-remove"
@@ -745,7 +745,7 @@
             role="menuitem"
             @click="openSitePostUrl(section.siteUrl, section.publicPath)"
           >
-            打开文章 ↗
+            打开文章 <ArrowUpRight :size="14" aria-hidden="true" />
           </button>
           <button
             v-if="section.canView"
@@ -889,7 +889,7 @@
               aria-label="关闭"
               @click="historyOpen = false"
             >
-              ✕
+              <X :size="16" aria-hidden="true" />
             </button>
           </div>
           <div class="history-modal-body">
@@ -980,7 +980,7 @@
               aria-label="关闭"
               @click="historyPreviewEntry = null"
             >
-              ✕
+              <X :size="16" aria-hidden="true" />
             </button>
           </div>
           <div class="history-preview-body">
@@ -1064,6 +1064,7 @@
 </template>
 
 <script setup lang="ts">
+import { ArrowUpRight, X } from "lucide-vue-next";
 import {
   computed,
   nextTick,

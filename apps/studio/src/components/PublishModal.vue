@@ -29,7 +29,7 @@
           aria-label="关闭"
           @click="onClose"
         >
-          ✕
+          <X :size="16" aria-hidden="true" />
         </button>
       </div>
 
@@ -300,6 +300,7 @@
 </template>
 
 <script setup lang="ts">
+import { X } from "lucide-vue-next";
 import {
   computed,
   nextTick,

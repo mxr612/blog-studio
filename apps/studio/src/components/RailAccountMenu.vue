@@ -157,7 +157,7 @@
               type="button"
               @click="emit('set-theme', 'system')"
             >
-              跟随系统
+              <SunMoon :size="14" aria-hidden="true" /> 跟随系统
             </button>
             <button
               :class="{ active: theme === 'light' }"
@@ -165,7 +165,7 @@
               type="button"
               @click="emit('set-theme', 'light')"
             >
-              ☀ 浅色
+              <Sun :size="14" aria-hidden="true" /> 浅色
             </button>
             <button
               :class="{ active: theme === 'dark' }"
@@ -173,7 +173,7 @@
               type="button"
               @click="emit('set-theme', 'dark')"
             >
-              ☾ 深色
+              <Moon :size="14" aria-hidden="true" /> 深色
             </button>
           </div>
         </div>
@@ -239,6 +239,7 @@
 </template>
 
 <script setup lang="ts">
+import { Moon, Sun, SunMoon } from "lucide-vue-next";
 import {
   computed,
   onBeforeUnmount,

@@ -15,7 +15,7 @@
         type="button"
         @click="tab = item.id"
       >
-        <span class="rail-icon">{{ item.icon }}</span>
+        <component :is="item.icon" class="rail-icon" :size="18" :stroke-width="1.75" aria-hidden="true" />
         <span>{{ item.label }}</span>
       </button>
 
@@ -89,7 +89,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
+import { Link, MessageSquare, PenLine } from "lucide-vue-next";
 import { siteDisplayName } from "@mxr612/blog-cli/site-utils";
 import AddSiteModal from "./components/AddSiteModal.vue";
 import AgentSettingsModal from "./components/AgentSettingsModal.vue";
@@ -107,10 +108,10 @@ import type {
 
 type TabId = "posts" | "comments" | "links";
 
-const navItems: { id: TabId; icon: string; label: string }[] = [
-  { id: "posts", icon: "✎", label: "文章" },
-  { id: "comments", icon: "💬", label: "评论" },
-  { id: "links", icon: "🔗", label: "友链" },
+const navItems: { id: TabId; icon: Component; label: string }[] = [
+  { id: "posts", icon: PenLine, label: "文章" },
+  { id: "comments", icon: MessageSquare, label: "评论" },
+  { id: "links", icon: Link, label: "友链" },
 ];
 
 const tab = ref<TabId>("posts");
