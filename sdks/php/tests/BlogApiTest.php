@@ -96,7 +96,7 @@ final class BlogApiTest extends TestCase
     {
         $unauth = $this->router->handle(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/posts']);
         self::assertSame(401, $unauth->status);
-        self::assertSame('3.0.1', BlogHelper::CLI_VERSION);
+        self::assertSame('3.0.2', BlogHelper::CLI_VERSION);
         self::assertSame('3.0.0', BlogHelper::MIN_CLI_VERSION);
         self::assertSame(3, BlogHelper::PROTOCOL_VERSION);
         self::assertSame(BlogHelper::CLI_VERSION, $unauth->headers['X-Blog-Studio-Cli-Version'] ?? null);
@@ -163,7 +163,7 @@ final class BlogApiTest extends TestCase
         );
         self::assertSame(200, $manifest->status);
         $manifestJson = json_decode($manifest->body, true);
-        self::assertSame('3.0.1', $manifestJson['version']);
+        self::assertSame('3.0.2', $manifestJson['version']);
         self::assertSame(3, $manifestJson['protocolVersion']);
         self::assertSame('3.0.0', $manifestJson['minCliVersion']);
         self::assertSame(['posts' => true, 'comments' => true, 'links' => true], $manifestJson['features']);
