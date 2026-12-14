@@ -6357,6 +6357,14 @@ onMounted(() => {
     typeof window.studio?.onEnrichmentUpdated === "function"
       ? window.studio.onEnrichmentUpdated((event) => {
           if (event.type !== "synced") return;
+          const canReplaceSummaryWithAi = (
+            existing: string | undefined,
+          ): boolean => {
+            const trimmed = (existing ?? "").trim();
+            if (!trimmed) return true;
+            const prev = (event.previousSummary ?? "").trim();
+            return Boolean(prev) && trimmed === prev;
+          };
           const matchesDoc = (item: {
             docId?: string | null;
             localFilePath?: string | null;
@@ -6392,7 +6400,7 @@ onMounted(() => {
                 : {}),
               ...(event.summarySource === "ai" &&
               event.summary &&
-              !current.summary?.trim()
+              canReplaceSummaryWithAi(current.summary)
                 ? { summary: event.summary }
                 : {}),
             };
@@ -6424,7 +6432,7 @@ onMounted(() => {
             if (
               event.summarySource === "ai" &&
               event.summary &&
-              !draft.summary.trim()
+              canReplaceSummaryWithAi(draft.summary)
             ) {
               draft.summary = event.summary;
             }

@@ -427,6 +427,7 @@ export async function enrichPostLocally(runtime, input, options = {}) {
  *   writeLocalSummaryIfUnchanged?: (params: {
  *     localFilePath: string,
  *     summary: string,
+ *     previousSummary?: string,
  *     editGeneration: number,
  *   }) => Promise<boolean>,
  *   getEditGeneration?: (filePath: string | null | undefined) => number,
@@ -564,11 +565,33 @@ export function createLocalEnrichmentManager(deps) {
     );
 
     if (updatedRecord && syncedUpdates.length > 0) {
+      if (
+        enrichment.summarySource === "ai" &&
+        enrichment.summary &&
+        record.localFilePath &&
+        deps.writeLocalSummaryIfUnchanged &&
+        typeof enrichment.baseSummary === "string" &&
+        enrichment.summary.trim() !== enrichment.baseSummary.trim()
+      ) {
+        try {
+          await deps.writeLocalSummaryIfUnchanged({
+            localFilePath: record.localFilePath,
+            summary: enrichment.summary,
+            previousSummary: enrichment.baseSummary,
+            editGeneration: deps.getEditGeneration?.(record.localFilePath) ?? 0,
+          });
+        } catch {
+          // Local file may have been moved or deleted
+        }
+      }
       emit({
         type: "synced",
         docId: updatedRecord.docId,
         localFilePath: updatedRecord.localFilePath,
         summary: enrichment.summary,
+        ...(typeof enrichment.baseSummary === "string"
+          ? { previousSummary: enrichment.baseSummary }
+          : {}),
         summarySource: enrichment.summarySource,
         sourceLocale: enrichment.sourceLocale,
         translations: enrichment.translations,
@@ -612,6 +635,27 @@ export function createLocalEnrichmentManager(deps) {
       (currentRecord.enrichment.baseContentHash === baseContentHash ||
         currentRecord.enrichment.sourceHash === baseContentHash)
     ) {
+      if (
+        currentRecord.enrichment.summarySource === "ai" &&
+        currentRecord.enrichment.summary &&
+        currentRecord.localFilePath &&
+        deps.writeLocalSummaryIfUnchanged &&
+        currentRecord.enrichment.baseContentHash === baseContentHash &&
+        currentRecord.enrichment.sourceHash !== baseContentHash
+      ) {
+        try {
+          await deps.writeLocalSummaryIfUnchanged({
+            localFilePath: currentRecord.localFilePath,
+            summary: currentRecord.enrichment.summary,
+            previousSummary: currentRecord.enrichment.baseSummary ?? summary,
+            editGeneration:
+              params.editGeneration ??
+              (deps.getEditGeneration?.(currentRecord.localFilePath) ?? 0),
+          });
+        } catch {
+          // Local file may have been moved or deleted
+        }
+      }
       await syncEnrichmentToSites(params.docId);
       return;
     }
@@ -685,13 +729,18 @@ export function createLocalEnrichmentManager(deps) {
         localFilePath &&
         deps.writeLocalSummaryIfUnchanged
       ) {
-        await deps.writeLocalSummaryIfUnchanged({
-          localFilePath,
-          summary: enrichment.summary,
-          editGeneration:
-            params.editGeneration ??
-            (deps.getEditGeneration?.(localFilePath) ?? 0),
-        });
+        try {
+          await deps.writeLocalSummaryIfUnchanged({
+            localFilePath,
+            summary: enrichment.summary,
+            previousSummary: summary,
+            editGeneration:
+              params.editGeneration ??
+              (deps.getEditGeneration?.(localFilePath) ?? 0),
+          });
+        } catch {
+          // Local file may have been moved or deleted
+        }
       }
 
       await deps.mutatePostLinks((store, markDirty) => {
@@ -699,6 +748,7 @@ export function createLocalEnrichmentManager(deps) {
         if (!rec) return;
         rec.enrichment = {
           baseContentHash,
+          baseSummary: summary,
           sourceHash: enrichment.sourceHash,
           sourceLocale: enrichment.sourceLocale,
           summary: enrichment.summary,

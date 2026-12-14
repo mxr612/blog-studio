@@ -950,17 +950,22 @@ async function writeLocalPostFileIfUnchanged(
 /**
  * Write back only an AI-generated summary to the local markdown mirror when
  * the user has not edited the file since publish started and local summary
- * is still empty. Preserves sidecar `.bib` and body untouched.
+ * is empty or still matches the pre-enrichment summary. Preserves sidecar
+ * `.bib` and body untouched.
  */
 async function writeLocalSummaryIfUnchanged({
   localFilePath,
   summary,
+  previousSummary = "",
   editGeneration,
 }) {
   if (!localFilePath || !summary) return false;
   if (localEditGeneration(localFilePath) !== editGeneration) return false;
   const current = extractPostFromMarkdown(await readFile(localFilePath, "utf8"));
-  if ((current.summary ?? "").trim()) return false;
+  const currentSummary = (current.summary ?? "").trim();
+  const expectedPrev = String(previousSummary ?? "").trim();
+  if (currentSummary === summary.trim()) return true;
+  if (currentSummary && currentSummary !== expectedPrev) return false;
   const wrote = await writeLocalPostFileIfUnchanged(
     localFilePath,
     { ...current, summary },
@@ -971,10 +976,12 @@ async function writeLocalSummaryIfUnchanged({
     wrote &&
     activeDraft &&
     activeDraft.localFilePath &&
-    path.resolve(activeDraft.localFilePath) === path.resolve(localFilePath) &&
-    !(activeDraft.summary ?? "").trim()
+    path.resolve(activeDraft.localFilePath) === path.resolve(localFilePath)
   ) {
-    activeDraft = { ...activeDraft, summary };
+    const activeSummary = (activeDraft.summary ?? "").trim();
+    if (!activeSummary || activeSummary === expectedPrev) {
+      activeDraft = { ...activeDraft, summary };
+    }
   }
   return wrote;
 }
@@ -3441,6 +3448,17 @@ function registerIpcHandlers() {
           const working = effectiveWorkingPost(enriched);
           let syncState = "synced";
           if (localFile) {
+            const cachedAiSummary =
+              record.enrichment?.summarySource === "ai"
+                ? String(record.enrichment.summary ?? "").trim()
+                : "";
+            const mirroredAiSummary = Boolean(
+              cachedAiSummary &&
+                cachedAiSummary === String(working.summary ?? "").trim() &&
+                (record.enrichment?.baseSummary === undefined ||
+                  String(localFile.summary ?? "").trim() ===
+                    String(record.enrichment.baseSummary ?? "").trim()),
+            );
             const cmp = computeLocalSyncStateAgainstWorking(
               localFile,
               working,
@@ -3449,22 +3467,42 @@ function registerIpcHandlers() {
                 cachedBindingUpdatedAt: cachedBinding.updatedAt,
                 uploadedAssetMap: record.uploadedAssets?.[siteUrl],
                 ignoreStatus: true,
+                mirroredAiSummary,
               },
             );
             syncState = cmp.syncState;
-            if (
-              cmp.needsWriteWorking &&
-              Object.keys(record.bindings).length === 1
-            ) {
-              try {
-                const wrote = await writeLocalPostFileIfUnchanged(
-                  localFile.filePath,
-                  working,
-                  cmp.generation,
-                );
-                syncState = wrote ? "synced" : "modified";
-              } catch {
-                syncState = "modified";
+            if (cmp.needsWriteWorking) {
+              if (Object.keys(record.bindings).length === 1) {
+                try {
+                  const wrote = await writeLocalPostFileIfUnchanged(
+                    localFile.filePath,
+                    working,
+                    cmp.generation,
+                  );
+                  syncState = wrote ? "synced" : "modified";
+                  if (wrote) {
+                    localFile.summary = working.summary ?? "";
+                    localFile.updatedAt =
+                      working.updatedAt ?? localFile.updatedAt;
+                  }
+                } catch {
+                  syncState = "modified";
+                }
+              } else if (mirroredAiSummary) {
+                try {
+                  const wrote = await writeLocalSummaryIfUnchanged({
+                    localFilePath: localFile.filePath,
+                    summary: working.summary ?? "",
+                    previousSummary: localFile.summary ?? "",
+                    editGeneration: cmp.generation,
+                  });
+                  syncState = wrote ? "synced" : "modified";
+                  if (wrote) {
+                    localFile.summary = working.summary ?? "";
+                  }
+                } catch {
+                  syncState = "modified";
+                }
               }
             }
           } else {

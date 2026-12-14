@@ -373,4 +373,198 @@ describe("createLocalEnrichmentManager", () => {
     ).toBeUndefined();
     expect(events.some((e) => e.type === "unconfigured")).toBe(true);
   });
+
+  it("backfills regenerated AI summary when local matches previousSummary and protects concurrent author edits", async () => {
+    const dir = await makeTempDir();
+    const linksPath = path.join(dir, "post-links.json");
+    const localFilePath = path.join(dir, "scheduled-post.md");
+    const docId = "doc-regen";
+    const body =
+      "这是一篇定时发布的文章正文内容，包含足够多的汉字以确保语种检测和本地模型摘要正常运行。";
+
+    await writeFile(
+      localFilePath,
+      formatPostMarkdown({
+        title: "定时发布文章",
+        summary: "旧 AI 摘要",
+        body,
+        status: "published",
+        tags: ["stats"],
+        publishedAt: "2026-12-17T09:00:00.000Z",
+      }),
+      "utf8",
+    );
+
+    const store = await readPostLinks(linksPath);
+    upsertRecordBinding(store, {
+      docId,
+      localFilePath,
+      siteUrl: "https://site-a.example",
+      binding: {
+        postId: "p-sched-1",
+        slug: "scheduled-post-1122",
+        status: "published",
+        publishedAt: "2026-12-17T09:00:00.000Z",
+        publicPath: "/blog/scheduled-post-1122",
+      },
+      addToTargets: true,
+    });
+    await writePostLinks(linksPath, store);
+
+    let linkQueue: Promise<any> = Promise.resolve();
+    const lockMutate = (fn: any, p = linksPath) => {
+      const next = linkQueue.then(async () => {
+        const s = await readPostLinks(p);
+        let dirty = false;
+        const res = await fn(s, () => {
+          dirty = true;
+        });
+        if (dirty) await writePostLinks(p, s);
+        return res;
+      });
+      linkQueue = next.catch(() => {});
+      return next;
+    };
+
+    const writeCalls: Array<{
+      localFilePath: string;
+      summary: string;
+      previousSummary?: string;
+    }> = [];
+    const events: any[] = [];
+    let generatedSummary = "新 AI 摘要";
+    let authorEditDuringFlight = false;
+
+    const writeLocalSummaryMatchingMain = async ({
+      localFilePath: fp,
+      summary,
+      previousSummary = "",
+    }: any) => {
+      writeCalls.push({ localFilePath: fp, summary, previousSummary });
+      const cur = extractPostFromMarkdown(await readFile(fp, "utf8"));
+      const currentSummary = (cur.summary ?? "").trim();
+      const expectedPrev = String(previousSummary ?? "").trim();
+      if (currentSummary === summary.trim()) return true;
+      if (currentSummary && currentSummary !== expectedPrev) return false;
+      await writeFile(fp, formatPostMarkdown({ ...cur, summary }), "utf8");
+      return true;
+    };
+
+    const manager = createLocalEnrichmentManager({
+      linksPath,
+      mutatePostLinks: lockMutate,
+      readPostLinks,
+      resolveRuntime: async () => ({
+        configured: true,
+        model: { id: "demo-model", maxTokens: 8000 },
+        apiKey: "sk-local",
+      }),
+      completeFn: (async (_model: any, context: any) => {
+        const sys = String(context?.systemPrompt ?? "");
+        if (sys.includes("bilingual excerpt")) {
+          if (authorEditDuringFlight) {
+            const cur = extractPostFromMarkdown(
+              await readFile(localFilePath, "utf8"),
+            );
+            await writeFile(
+              localFilePath,
+              formatPostMarkdown({ ...cur, summary: "作者新写的摘要" }),
+              "utf8",
+            );
+          }
+          return {
+            stopReason: "stop",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  zh: generatedSummary,
+                  en: "Regenerated AI English summary",
+                }),
+              },
+            ],
+          };
+        }
+        return {
+          stopReason: "stop",
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                title: "Scheduled Post",
+                summary: "Regenerated AI English summary",
+                body: "English translated scheduled body",
+              }),
+            },
+          ],
+        };
+      }) as any,
+      getEditGeneration: () => 1,
+      writeLocalSummaryIfUnchanged: writeLocalSummaryMatchingMain,
+      getSiteClientContext: async (siteUrl: string) => ({
+        conn: { baseUrl: siteUrl, token: "tok" },
+        client: {
+          updatePostTranslations: async (postId: string) => ({
+            id: postId,
+            slug: "scheduled-post-1122",
+            status: "published",
+            updatedAt: "2026-12-17T09:00:00.000Z",
+            publicPath: "/blog/scheduled-post-1122",
+          }),
+        },
+      }),
+      isAuthConnection: () => true,
+      onStatus: (ev: any) => events.push(ev),
+    });
+
+    // 1. Regenerating AI summary on untouched local file replaces old AI summary
+    await manager.scheduleForDoc({
+      docId,
+      title: "定时发布文章",
+      summary: "旧 AI 摘要",
+      summarySource: "ai",
+      body,
+      status: "published",
+      regenerateSummary: true,
+      editGeneration: 1,
+    });
+
+    expect(writeCalls[0]).toEqual({
+      localFilePath,
+      summary: "新 AI 摘要",
+      previousSummary: "旧 AI 摘要",
+    });
+    const diskAfterRegen = extractPostFromMarkdown(
+      await readFile(localFilePath, "utf8"),
+    );
+    expect(diskAfterRegen.summary).toBe("新 AI 摘要");
+
+    const storeAfterRegen = await readPostLinks(linksPath);
+    expect(storeAfterRegen.records[docId]?.enrichment?.baseSummary).toBe(
+      "旧 AI 摘要",
+    );
+    const syncedEvent = events.find((e) => e.type === "synced");
+    expect(syncedEvent).toBeTruthy();
+    expect(syncedEvent.summary).toBe("新 AI 摘要");
+    expect(syncedEvent.previousSummary).toBe("旧 AI 摘要");
+
+    // 2. If author edits local summary before enrichment completes, author edit is preserved
+    generatedSummary = "第二次 AI 摘要";
+    authorEditDuringFlight = true;
+    await manager.scheduleForDoc({
+      docId,
+      title: "定时发布文章",
+      summary: "新 AI 摘要",
+      summarySource: "ai",
+      body: `${body}\n\n补充段落。`,
+      status: "published",
+      regenerateSummary: true,
+      editGeneration: 1,
+    });
+
+    const diskAfterAuthorEdit = extractPostFromMarkdown(
+      await readFile(localFilePath, "utf8"),
+    );
+    expect(diskAfterAuthorEdit.summary).toBe("作者新写的摘要");
+  });
 });

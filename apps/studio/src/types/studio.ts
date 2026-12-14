@@ -1314,6 +1314,7 @@ export interface EnrichmentUpdateEvent {
   docId: string;
   localFilePath?: string | null;
   summary?: string;
+  previousSummary?: string;
   summarySource?: "author" | "ai";
   sourceLocale?: Locale;
   translations?: Partial<Record<Locale, PostTranslation>>;

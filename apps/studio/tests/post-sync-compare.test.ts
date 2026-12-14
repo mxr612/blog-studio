@@ -173,4 +173,61 @@ describe("computeLocalSyncStateAgainstWorking", () => {
     expect(cmp.syncState).toBe("modified");
     expect(cmp.needsWriteWorking).toBe(false);
   });
+
+  test("mirrors regenerated AI summary even when cachedBindingUpdatedAt matches working.updatedAt", () => {
+    const localFile = makeBaseDoc({
+      status: "published",
+      summary: "旧 AI 摘要",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+      mtimeMs: Date.parse("2026-12-09T10:00:00.000Z"),
+    });
+    const remoteWorking = makeBaseDoc({
+      status: "published",
+      summary: "新生成的 AI 摘要",
+      updatedAt: "2026-12-09T10:05:00.000Z",
+    });
+
+    const cmp = computeLocalSyncStateAgainstWorking(
+      localFile,
+      remoteWorking,
+      6,
+      {
+        cachedBindingUpdatedAt: "2026-12-09T10:05:00.000Z",
+        ignoreStatus: true,
+        mirroredAiSummary: true,
+      },
+    );
+
+    expect(cmp.syncState).toBe("synced");
+    expect(cmp.needsWriteWorking).toBe(true);
+    expect(cmp.generation).toBe(6);
+  });
+
+  test("returns modified when local file mtimeMs is newer than working.updatedAt even with mirroredAiSummary", () => {
+    const localFile = makeBaseDoc({
+      status: "published",
+      summary: "旧 AI 摘要",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+      mtimeMs: Date.parse("2026-12-09T10:10:00.000Z"),
+    });
+    const remoteWorking = makeBaseDoc({
+      status: "published",
+      summary: "新生成的 AI 摘要",
+      updatedAt: "2026-12-09T10:05:00.000Z",
+    });
+
+    const cmp = computeLocalSyncStateAgainstWorking(
+      localFile,
+      remoteWorking,
+      7,
+      {
+        cachedBindingUpdatedAt: "2026-12-09T10:05:00.000Z",
+        ignoreStatus: true,
+        mirroredAiSummary: true,
+      },
+    );
+
+    expect(cmp.syncState).toBe("modified");
+    expect(cmp.needsWriteWorking).toBe(false);
+  });
 });
