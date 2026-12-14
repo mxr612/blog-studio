@@ -1,27 +1,29 @@
 :root {
   color-scheme: light;
-  --surface: #f7f7f5;
+  --surface: #f3efe6;
   --panel: #ffffff;
-  --panel-alt: #f0f0ec;
-  --text: #181818;
-  --muted: #6e6e6a;
-  --border: #e1e1dc;
-  --accent: #315c4b;
-  --accent-hover: #244737;
-  --accent-soft: rgba(49, 92, 75, 0.1);
+  --panel-alt: #ebe6dc;
+  --text: #1a1a18;
+  --muted: #6b6862;
+  --border: #dcd6ca;
+  --accent: #1a1a18;
+  --accent-hover: #000000;
+  --accent-soft: rgba(26, 26, 24, 0.08);
   --on-accent: #ffffff;
-  --code-bg: #ecece8;
+  --code-bg: #ebe6dc;
+  --success: #2f6a48;
+  --success-soft: rgba(47, 106, 72, 0.1);
   --danger: #a13d32;
   --warning: #8f5c14;
   --warning-bg: #fdf5e6;
   --hidden: #6b469c;
   --hidden-bg: rgba(107, 70, 156, 0.11);
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.1);
+  --shadow-sm: 0 1px 3px rgba(26, 26, 24, 0.07);
+  --shadow-md: 0 8px 24px rgba(26, 26, 24, 0.12);
   --agent-msg-assistant-bg: #ffffff;
-  --agent-msg-user-bg: #dce8e2;
-  --agent-msg-streaming-bg: #f1f6f3;
-  --agent-reply-bg: #f7f7f5;
+  --agent-msg-user-bg: #e6e1d6;
+  --agent-msg-streaming-bg: #f8f6f1;
+  --agent-reply-bg: #f3efe6;
   --font-sans:
     Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif,
     system-ui, sans-serif;
@@ -31,17 +33,19 @@
 
 :root.dark {
   color-scheme: dark;
-  --surface: #141614;
-  --panel: #1b1e1b;
-  --panel-alt: #222622;
-  --text: #ecece8;
-  --muted: #9b9e99;
-  --border: #2c302c;
-  --accent: #8fc0a4;
-  --accent-hover: #a8d4b9;
-  --accent-soft: rgba(143, 192, 164, 0.14);
-  --on-accent: #0f231a;
-  --code-bg: #232723;
+  --surface: #1a1a18;
+  --panel: #222220;
+  --panel-alt: #2b2b28;
+  --text: #f3efe6;
+  --muted: #a19d94;
+  --border: #363531;
+  --accent: #f3efe6;
+  --accent-hover: #ffffff;
+  --accent-soft: rgba(243, 239, 230, 0.12);
+  --on-accent: #1a1a18;
+  --code-bg: #2b2b28;
+  --success: #8fc0a4;
+  --success-soft: rgba(143, 192, 164, 0.14);
   --danger: #e08a80;
   --warning: #e2b56c;
   --warning-bg: #2d2515;
@@ -49,10 +53,10 @@
   --hidden-bg: rgba(192, 163, 232, 0.14);
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
-  --agent-msg-assistant-bg: #141614;
-  --agent-msg-user-bg: #26372e;
-  --agent-msg-streaming-bg: #1a221e;
-  --agent-reply-bg: #1b1e1b;
+  --agent-msg-assistant-bg: #1a1a18;
+  --agent-msg-user-bg: #33322e;
+  --agent-msg-streaming-bg: #252522;
+  --agent-reply-bg: #222220;
 }
 
 * {
@@ -626,9 +630,9 @@ textarea {
 }
 
 .badge-published {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent), transparent 65%);
-  background: var(--accent-soft);
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success), transparent 65%);
+  background: var(--success-soft);
 }
 
 .badge-scheduled {
@@ -698,9 +702,9 @@ textarea {
 
 .badge-site.site-tone-published,
 .doc-site-chip.site-tone-published {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent), transparent 45%);
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--success), transparent 45%);
 }
 
 .badge-site.site-tone-hidden,
@@ -3438,9 +3442,9 @@ textarea {
 }
 
 .agent-settings-note.ok {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent), transparent 55%);
-  color: var(--accent);
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--success), transparent 55%);
+  color: var(--success);
 }
 
 .agent-settings-note.error {
@@ -4861,8 +4865,8 @@ textarea {
 }
 
 .agent-diff-block.is-add {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--success-soft);
+  color: var(--success);
 }
 
 .agent-diff-block.is-cmd {
