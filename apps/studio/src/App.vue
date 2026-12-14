@@ -48,20 +48,22 @@
         @update-agent-permission="onUpdateAgentPermission"
         @toast="showToast"
       />
-      <KeepAlive>
-        <CommentsView
-          v-if="commentSites.length > 0 && tab === 'comments'"
-          :sites="commentSites"
-          @toast="showToast"
-        />
-      </KeepAlive>
-      <KeepAlive>
-        <LinksView
-          v-if="linkSites.length > 0 && tab === 'links'"
-          :sites="linkSites"
-          @toast="showToast"
-        />
-      </KeepAlive>
+      <!-- Mounted eagerly (hidden until selected) so their data is prefetched
+           at startup instead of loading on first click. -->
+      <CommentsView
+        v-if="commentSites.length > 0"
+        v-show="tab === 'comments'"
+        :sites="commentSites"
+        :active="tab === 'comments'"
+        @toast="showToast"
+      />
+      <LinksView
+        v-if="linkSites.length > 0"
+        v-show="tab === 'links'"
+        :sites="linkSites"
+        :active="tab === 'links'"
+        @toast="showToast"
+      />
     </main>
 
     <AddSiteModal
