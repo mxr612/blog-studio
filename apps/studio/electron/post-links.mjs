@@ -27,6 +27,7 @@ const DRAFT_SLUG_PATTERN =
 /**
  * @typedef {Object} PostLinkEnrichmentCache
  * @property {string} baseContentHash
+ * @property {string} [baseSummary]
  * @property {string} sourceHash
  * @property {"zh" | "en"} sourceLocale
  * @property {string} summary
@@ -324,6 +325,9 @@ function normalizeEnrichmentCache(rawEnrichment) {
       : undefined;
   return {
     baseContentHash,
+    ...(typeof obj.baseSummary === "string"
+      ? { baseSummary: obj.baseSummary }
+      : {}),
     sourceHash,
     sourceLocale,
     summary: typeof obj.summary === "string" ? obj.summary : "",

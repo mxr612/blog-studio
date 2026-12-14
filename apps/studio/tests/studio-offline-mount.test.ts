@@ -2038,4 +2038,138 @@ describe("App offline and multi-site mount flows", () => {
       }),
     );
   });
+
+  it("updates active draft and list item summary when enrichment regenerates a previous AI summary without overwriting author edits", async () => {
+    const siteA = makeSite("https://mxr612.io", { isDefault: true });
+    let enrichmentCallback: ((ev: any) => void) | null = null;
+
+    const scheduledPost: StudioPostItem = {
+      id: "post-sched-1",
+      docId: "doc_sched_1",
+      siteUrl: siteA.url,
+      targetSites: [siteA.url],
+      siteBindings: [
+        {
+          siteUrl: siteA.url,
+          siteAlias: "mxr612.io",
+          siteName: "mxr612.io",
+          postId: "post-sched-1",
+          slug: "scheduled-post",
+          status: "published",
+          publishedAt: "2026-12-17T09:00:00.000Z",
+          updatedAt: "2026-12-14T17:50:00.000Z",
+          publicPath: "/blog/scheduled-post",
+          hasDraft: false,
+          draftUpdatedAt: null,
+          syncState: "synced",
+        },
+      ],
+      slug: "scheduled-post",
+      title: "两独立样本检验怎么选",
+      summary: "旧 AI 摘要",
+      body: "正文内容",
+      status: "published",
+      tags: [],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: "2026-12-17T09:00:00.000Z",
+      updatedAt: "2026-12-14T17:50:00.000Z",
+      translationStatus: "missing",
+      hasDraft: false,
+      draftUpdatedAt: null,
+      publicPath: "/blog/scheduled-post",
+      key: "doc:doc_sched_1",
+      localFilePath: "/tmp/posts/local/scheduled-post.md",
+      localFilename: "scheduled-post.md",
+      syncState: "synced",
+    };
+
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([siteA])),
+      listPosts: vi.fn().mockResolvedValue({
+        items: [scheduledPost],
+        localOnly: false,
+        remoteOk: true,
+        authenticated: true,
+        remoteError: null,
+        siteStatuses: [
+          {
+            url: siteA.url,
+            alias: "mxr612.io",
+            name: "mxr612.io",
+            authenticated: true,
+            remoteOk: true,
+            remoteError: null,
+            postsEnabled: true,
+          },
+        ],
+        workspaceDir: "/tmp/posts/local",
+        baseUrl: siteA.url,
+      }),
+      onEnrichmentUpdated: vi.fn((cb) => {
+        enrichmentCallback = cb;
+        return () => {
+          enrichmentCallback = null;
+        };
+      }),
+    });
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+    expect(enrichmentCallback).toBeTypeOf("function");
+
+    const publishedPill = activeWrapper
+      .findAll(".filter-pills .pill-btn")
+      .find((b) => b.text().trim() === "已发布");
+    await publishedPill!.trigger("click");
+    await flushPromises();
+    await activeWrapper.find(".post-item").trigger("click");
+    await flushPromises();
+
+    const summaryInput =
+      activeWrapper.find<HTMLTextAreaElement>(".doc-summary-input");
+    expect(summaryInput.element.value).toBe("旧 AI 摘要");
+
+    // Emitting regenerated AI summary updates both editor draft and list item
+    enrichmentCallback!({
+      type: "synced",
+      docId: "doc_sched_1",
+      localFilePath: "/tmp/posts/local/scheduled-post.md",
+      summary: "新 AI 摘要",
+      previousSummary: "旧 AI 摘要",
+      summarySource: "ai",
+      sourceLocale: "zh",
+    });
+    await flushPromises();
+
+    expect(summaryInput.element.value).toBe("新 AI 摘要");
+
+    const searchInput =
+      activeWrapper.find<HTMLInputElement>(".search-input");
+    await searchInput.setValue("新 AI 摘要");
+    await flushPromises();
+    expect(activeWrapper.findAll(".post-item")).toHaveLength(1);
+    await searchInput.setValue("");
+    await flushPromises();
+
+    // Manually editing summary prevents subsequent AI enrichment from overwriting it
+    await summaryInput.setValue("作者手写摘要");
+    await flushPromises();
+    enrichmentCallback!({
+      type: "synced",
+      docId: "doc_sched_1",
+      localFilePath: "/tmp/posts/local/scheduled-post.md",
+      summary: "另一条 AI 摘要",
+      previousSummary: "新 AI 摘要",
+      summarySource: "ai",
+      sourceLocale: "zh",
+    });
+    await flushPromises();
+
+    expect(summaryInput.element.value).toBe("作者手写摘要");
+  });
 });

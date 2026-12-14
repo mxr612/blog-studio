@@ -92,10 +92,14 @@ export function computeLocalSyncStateAgainstWorking(
   }
   if (nonSummaryMatches && !summaryMatches) {
     const workingMs = working.updatedAt ? Date.parse(working.updatedAt) : 0;
+    const localTimestampDiffers =
+      Boolean(localFile.updatedAt && working.updatedAt) &&
+      localFile.updatedAt !== working.updatedAt;
     const serverStrictlyNewer =
-      !sameTimestamp &&
       !Number.isNaN(workingMs) &&
-      workingMs > (localFile.mtimeMs || 0);
+      workingMs > (localFile.mtimeMs || 0) &&
+      (!sameTimestamp ||
+        (Boolean(options.mirroredAiSummary) && localTimestampDiffers));
     if (serverStrictlyNewer) {
       return {
         syncState: "synced",
