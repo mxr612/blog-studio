@@ -148,7 +148,7 @@
                     aria-label="拖拽排序"
                     @pointerdown.prevent="startRowDrag($event, row.key)"
                   >
-                    ⋮⋮
+                    <GripVertical :size="15" aria-hidden="true" />
                   </button>
                 </td>
 
@@ -204,7 +204,7 @@
                       aria-label="在浏览器中打开"
                       @click="openExternalUrl(row.url)"
                     >
-                      ↗
+                      <ArrowUpRight :size="15" aria-hidden="true" />
                     </button>
                   </div>
                 </td>
@@ -320,6 +320,7 @@
 </template>
 
 <script setup lang="ts">
+import { ArrowUpRight, GripVertical } from "lucide-vue-next";
 import {
   computed,
   nextTick,

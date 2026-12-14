@@ -27,7 +27,7 @@
           title="模型与授权设置"
           @click="emit('open-settings')"
         >
-          ⚙
+          <Settings :size="15" aria-hidden="true" />
         </button>
         <button
           class="btn btn-quiet btn-sm modal-close"
@@ -35,7 +35,7 @@
           aria-label="关闭历史会话"
           @click="emit('close')"
         >
-          ✕
+          <X :size="16" aria-hidden="true" />
         </button>
       </div>
     </div>
@@ -61,7 +61,7 @@
           type="button"
           @click="selectedDetail = null"
         >
-          ← 返回
+          <ArrowLeft :size="14" aria-hidden="true" /> 返回
         </button>
         <div class="agent-detail-actions">
           <button
@@ -199,10 +199,10 @@
                     class="agent-process-toggle"
                     @click="toggleExpand(expandedProcessIds, msg.id)"
                   >
-                    <span class="agent-tool-status-icon">✓</span>
+                    <span class="agent-tool-status-icon"><Check :size="12" aria-hidden="true" /></span>
                     <span>{{ formatProcessSummary(parts.processBlocks) }}</span>
                     <span class="agent-chevron">
-                      {{ expandedProcessIds[msg.id] ? "▾" : "▸" }}
+                      <ChevronDown v-if="expandedProcessIds[msg.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                     </span>
                   </button>
                   <div
@@ -225,7 +225,7 @@
                           <span class="agent-thinking-dot" />
                           <span>深度思考</span>
                           <span class="agent-chevron">
-                            {{ expandedThinkingIds[pBlock.id] ? "▾" : "▸" }}
+                            <ChevronDown v-if="expandedThinkingIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                           </span>
                         </button>
                         <div
@@ -251,7 +251,7 @@
                           "
                         >
                           <span class="agent-tool-status-icon" aria-hidden="true">
-                            {{ pBlock.status === "error" ? "!" : "✓" }}
+                            <CircleAlert v-if="pBlock.status === 'error'" :size="12" aria-hidden="true" /><Check v-else :size="12" aria-hidden="true" />
                           </span>
                           <span class="agent-tool-name">{{ pBlock.label }}</span>
                           <span
@@ -271,7 +271,7 @@
                               v-if="pBlock.resultPreview"
                               class="agent-chevron"
                             >
-                              {{ expandedToolIds[pBlock.id] ? "▾" : "▸" }}
+                              <ChevronDown v-if="expandedToolIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                             </span>
                           </span>
                         </button>
@@ -330,7 +330,7 @@
                           {{ prop.rationale }}
                         </span>
                         <span class="agent-chevron">
-                          {{ expandedProposalIds[prop.id] ? "▾" : "▸" }}
+                          <ChevronDown v-if="expandedProposalIds[prop.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                         </span>
                       </button>
                       <template v-if="expandedProposalIds[prop.id]">
@@ -433,6 +433,7 @@
 </template>
 
 <script setup lang="ts">
+import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Settings, X } from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import type {
   AgentCommentThreadDetail,

@@ -23,7 +23,7 @@
         aria-label="关闭"
         @click="emit('close')"
       >
-        ✕
+        <X :size="16" aria-hidden="true" />
       </button>
     </div>
 
@@ -332,6 +332,7 @@
 </template>
 
 <script setup lang="ts">
+import { X } from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import {
   CITATION_STYLES,

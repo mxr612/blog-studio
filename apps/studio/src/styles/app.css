@@ -154,8 +154,14 @@ textarea {
 }
 
 .rail-icon {
-  font-size: 16px;
-  line-height: 1.1;
+  flex-shrink: 0;
+}
+
+/* Lucide line icons: follow text colour, sit on the text baseline */
+.lucide {
+  flex-shrink: 0;
+  vertical-align: -0.15em;
+  stroke-width: 1.75;
 }
 
 .rail-spacer {

@@ -21,7 +21,7 @@
             aria-label="关闭"
             @click="emit('close')"
           >
-            ✕
+            <X :size="16" aria-hidden="true" />
           </button>
         </div>
 
@@ -44,6 +44,7 @@
 </template>
 
 <script setup lang="ts">
+import { X } from "lucide-vue-next";
 import { onBeforeUnmount, watch } from "vue";
 import type { StudioConfigView } from "../types/studio";
 import SiteAuthForm from "./SiteAuthForm.vue";

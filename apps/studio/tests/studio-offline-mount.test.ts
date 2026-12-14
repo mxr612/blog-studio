@@ -1455,7 +1455,7 @@ describe("App offline and multi-site mount flows", () => {
 
       const mxrLabels = sectionLabels(headerIndices[0]!, headerIndices[1]!);
       expect(mxrLabels).toEqual([
-        "打开文章 ↗",
+        "打开文章",
         "复制链接",
         "更新…",
         "转为草稿",
