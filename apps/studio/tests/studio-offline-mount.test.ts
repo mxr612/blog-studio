@@ -351,6 +351,43 @@ describe("App offline and multi-site mount flows", () => {
     expect(saveLocalFile.mock.calls[0]?.[0]?.post?.title).toBe("离线零站点草稿");
   });
 
+  it("prefetches comments and links at startup and refreshes them when their tab is shown", async () => {
+    const site = makeSite("https://blog.example.com", { isDefault: true });
+    const listComments = vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      totalPages: 1,
+      pendingCount: 0,
+    });
+    const listLinks = vi.fn().mockResolvedValue({ ok: true, items: [] });
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([site])),
+      listComments,
+      listLinks,
+    });
+
+    activeWrapper = mount(App, { global: { stubs: { Teleport: true } } });
+    await flushPromises();
+
+    // Both views load before the user ever opens their tabs.
+    expect(listComments).toHaveBeenCalledTimes(1);
+    expect(listLinks).toHaveBeenCalledTimes(1);
+    expect(listLinks).toHaveBeenCalledWith("https://blog.example.com");
+
+    const railBtn = (label: string) =>
+      activeWrapper!.findAll(".rail-btn").find((b) => b.text() === label)!;
+
+    await railBtn("评论").trigger("click");
+    await flushPromises();
+    expect(listComments).toHaveBeenCalledTimes(2);
+    expect(activeWrapper.find(".empty-state").exists()).toBe(true);
+
+    await railBtn("友链").trigger("click");
+    await flushPromises();
+    expect(listLinks).toHaveBeenCalledTimes(2);
+  });
+
   it("loads local and cached drafts when all saved sites are unreachable and edits offline", async () => {
     const offlineSite = makeSite("http://127.0.0.1:3000", { isDefault: true });
     const cachedDraft: StudioPostItem = {

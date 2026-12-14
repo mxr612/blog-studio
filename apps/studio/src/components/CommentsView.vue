@@ -170,12 +170,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { CommentItem, StudioSiteEntry } from "../types/studio";
 import WorkspaceShell from "./WorkspaceShell.vue";
 
 const props = defineProps<{
   sites: StudioSiteEntry[];
+  /** Whether the tab is currently shown; the view stays mounted while hidden. */
+  active?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -386,11 +388,14 @@ function onWindowFocus() {
   void load(true);
 }
 
-// Kept alive across tab switches: refresh in place (no spinner once rows
-// exist) each time the tab is shown instead of remounting.
-onActivated(() => {
-  void load();
-});
+// Mounted at startup to prefetch; refresh in place (no spinner once rows
+// exist) each time the tab is shown.
+watch(
+  () => props.active,
+  (active) => {
+    if (active) void load();
+  },
+);
 
 watch(sitesSignature, () => {
   comments.value = [];
@@ -406,6 +411,7 @@ watch(sitesSignature, () => {
 });
 
 onMounted(() => {
+  void load();
   window.addEventListener("focus", onWindowFocus);
   unsubscribers.push(
     () => window.removeEventListener("focus", onWindowFocus),

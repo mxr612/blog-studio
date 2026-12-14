@@ -324,7 +324,6 @@ import { ArrowUpRight, GripVertical } from "lucide-vue-next";
 import {
   computed,
   nextTick,
-  onActivated,
   onBeforeUnmount,
   onMounted,
   ref,
@@ -362,6 +361,8 @@ interface EditableLinkRow {
 
 const props = defineProps<{
   sites: StudioSiteEntry[];
+  /** Whether the tab is currently shown; the view stays mounted while hidden. */
+  active?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -950,12 +951,15 @@ function onWindowFocus() {
   void load(true);
 }
 
-// Kept alive across tab switches: refresh in place (no spinner once rows
-// exist) each time the tab is shown instead of remounting.
-onActivated(() => {
-  // Silent once loaded so unsaved row edits survive switching tabs.
-  void load(rows.value.length > 0);
-});
+// Mounted at startup to prefetch; refresh in place (no spinner once rows
+// exist) each time the tab is shown.
+watch(
+  () => props.active,
+  (active) => {
+    // Silent once loaded so unsaved row edits survive switching tabs.
+    if (active) void load(rows.value.length > 0);
+  },
+);
 
 watch([selectedSiteUrl, sitesSignature], () => {
   cleanupDrag();
@@ -969,6 +973,7 @@ watch([selectedSiteUrl, sitesSignature], () => {
 });
 
 onMounted(() => {
+  void load();
   window.addEventListener("focus", onWindowFocus);
   unsubscribers.push(
     () => window.removeEventListener("focus", onWindowFocus),
