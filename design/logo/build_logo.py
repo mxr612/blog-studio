@@ -36,7 +36,8 @@ GAP = 16                # knock-out between sort and paper
 LW = 14                 # line weight
 BO_SIZE, WEN_SIZE = 0.78, 0.74   # glyph em size as a fraction of W
 GLYPH_STROKE = 5                 # same-colour outline to thicken hairlines (0 = font as drawn)
-ICON_RECT = (100, 824, 185)      # x/y, size, corner radius of the app-icon plate
+ICON_RECT = (100, 824, 185)      # x/y, size, corner radius of the app-icon plate (macOS grid)
+FULL_RECT = (44, 936, 210)       # fuller plate for Windows / Linux icons
 
 THEMES = {
     #           plate      paper      bo-glyph   sort face  line/wen
@@ -101,7 +102,7 @@ class Glyphs:
         return pen.getCommands()
 
 
-def build(glyphs: Glyphs, theme: str, plate: bool = True) -> str:
+def build(glyphs: Glyphs, theme: str, plate: bool = True, full: bool = False) -> str:
     bg, paper_c, bo_c, face_c, line_c = THEMES[theme]
 
     # raw placement, then shift so the whole mark is optically centred
@@ -135,8 +136,11 @@ def build(glyphs: Glyphs, theme: str, plate: bool = True) -> str:
     knock = GAP * 2 + LW
     gs = lambda c: f' stroke="{c}" stroke-width="{GLYPH_STROKE}" stroke-linejoin="round"' if GLYPH_STROKE else ""
 
-    plate_el = (f'<rect x="{ICON_RECT[0]}" y="{ICON_RECT[0]}" width="{ICON_RECT[1]}" height="{ICON_RECT[1]}" '
-                f'rx="{ICON_RECT[2]}" fill="{bg}"/>\n  ') if plate else ""
+    rect = FULL_RECT if full else ICON_RECT
+    plate_el = (f'<rect x="{rect[0]}" y="{rect[0]}" width="{rect[1]}" height="{rect[1]}" '
+                f'rx="{rect[2]}" fill="{bg}"/>\n  ') if plate else ""
+    k = FULL_RECT[1] / ICON_RECT[1] if full else 1
+    group = f'<g transform="translate({S/2} {S/2}) scale({k:.4f}) translate({-S/2} {-S/2})">' if full else "<g>"
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {S} {S}" width="{S}" height="{S}">
   <title>Blog Studio</title>
   <defs>
@@ -145,7 +149,8 @@ def build(glyphs: Glyphs, theme: str, plate: bool = True) -> str:
       <polygon points="{poly(outline)}" fill="#000" stroke="#000" stroke-width="{knock}" stroke-linejoin="round"/>
     </mask>
   </defs>
-  {plate_el}<g id="paper" mask="url(#knockout)">
+  {plate_el}{group}
+  <g id="paper" mask="url(#knockout)">
     <polygon points="{poly(paper)}" fill="{paper_c}"/>
     <path d="{bo}" fill="{bo_c}"{gs(bo_c)}/>
   </g>
@@ -155,6 +160,7 @@ def build(glyphs: Glyphs, theme: str, plate: bool = True) -> str:
     <polygon points="{poly(top)}"/>
   </g>
   <path id="wen" d="{wen}" fill="{line_c}"{gs(line_c)}/>
+  </g>
 </svg>
 '''
 
@@ -167,6 +173,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     for theme in THEMES:
         (out / f"logo-{theme}.svg").write_text(build(glyphs, theme), encoding="utf-8")
+    (out / "logo-light-full.svg").write_text(build(glyphs, "light", full=True), encoding="utf-8")
     (out / "mark.svg").write_text(build(glyphs, "light", plate=False), encoding="utf-8")
     (out / "mark-dark.svg").write_text(build(glyphs, "dark", plate=False), encoding="utf-8")
     print("wrote", ", ".join(p.name for p in sorted(out.glob("*.svg"))))
