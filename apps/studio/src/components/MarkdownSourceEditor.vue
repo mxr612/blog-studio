@@ -28,6 +28,10 @@ import {
   normalizeCitationStyle,
 } from "../utils/citations";
 import {
+  findTextMatchesInString,
+  type EditorFindResult,
+} from "../utils/editor-find";
+import {
   applySourceTabIndent,
   buildSelectionAnchorFromMarkdownOffset,
   extractMarkdownCitationClusters,
@@ -353,6 +357,45 @@ function focus() {
   textareaRef.value?.focus();
 }
 
+function setFindState(params: {
+  query: string;
+  caseSensitive: boolean;
+  activeIndex: number;
+  scrollToActive?: boolean;
+}): EditorFindResult {
+  const el = textareaRef.value;
+  const source = el ? el.value : props.modelValue;
+  const matches = findTextMatchesInString(source, params.query, {
+    caseSensitive: params.caseSensitive,
+  });
+  const activeIndex =
+    matches.length === 0
+      ? -1
+      : (((params.activeIndex % matches.length) + matches.length) %
+          matches.length);
+  if (params.scrollToActive && el && activeIndex >= 0) {
+    const match = matches[activeIndex];
+    if (match) {
+      el.setSelectionRange(match.start, match.end);
+      scrollOffsetIntoView(el, match.start);
+    }
+  }
+  return { total: matches.length, activeIndex };
+}
+
+function clearFindState() {
+  // No persistent ProseMirror decorations to clean up in source textarea.
+}
+
+function getSelectedText(): string {
+  const el = textareaRef.value;
+  if (!el) return "";
+  const start = el.selectionStart ?? 0;
+  const end = el.selectionEnd ?? start;
+  if (end <= start) return "";
+  return el.value.slice(start, end);
+}
+
 watch(
   () => props.docKey,
   () => {
@@ -402,5 +445,8 @@ defineExpose({
   scrollToComment,
   insertCitation,
   focus,
+  setFindState,
+  clearFindState,
+  getSelectedText,
 });
 </script>
