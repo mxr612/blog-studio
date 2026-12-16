@@ -3,7 +3,9 @@
  * shared by the `scripts/posts` CLI and reusable by local desktop editors.
  */
 
+import { createHash } from "node:crypto";
 import { extractCitationFrontmatter } from "./bibtex.mjs";
+import { normalizeBodyForCompare } from "./draft-compare.mjs";
 
 export const POST_STATUSES = /** @type {const} */ ([
   "draft",
@@ -97,6 +99,7 @@ const NAIVE_DATE_TIME_RE =
  * @property {string | null} [publishedAt]
  * @property {string} [createdAt]
  * @property {string} [updatedAt]
+ * @property {string} [syncedHash]
  * @property {Locale | string | null} [sourceLocale]
  * @property {string} [translationStatus]
  * @property {Partial<Record<Locale, PostTranslation>> | null} [translations]
@@ -674,6 +677,52 @@ export function formatYamlScalar(value) {
 }
 
 /**
+ * Compute a stable SHA-256 hash of a post's editable content fields
+ * (title, summary, status, tags, publishedAt, citationStyle, bibliography, body)
+ * for 3-way local/remote fast-forward vs conflict detection.
+ *
+ * @param {Partial<PostRecord> & { body?: string, bibliography?: string | null, citationStyle?: string | null }} post
+ * @returns {string}
+ */
+export function computePostSyncHash(post) {
+  const extracted = extractCitationFrontmatter(
+    typeof post?.body === "string" ? post.body : "",
+  );
+  const bibSource =
+    typeof post?.bibliography === "string"
+      ? post.bibliography
+      : (extracted.bibliography ?? "");
+  const rawStyle = post?.citationStyle ?? extracted.citationStyle;
+  const tags = Array.isArray(post?.tags)
+    ? post.tags.map((t) => String(t).trim()).filter(Boolean)
+    : [];
+  const publishedValue = post?.publishedAt
+    ? parseDateTimeInput(String(post.publishedAt))
+    : null;
+  const publishedAt =
+    publishedValue && !Number.isNaN(publishedValue.getTime())
+      ? publishedValue.toISOString()
+      : post?.publishedAt
+        ? String(post.publishedAt).trim() || null
+        : null;
+
+  const payload = {
+    title: String(post?.title ?? "").trim(),
+    summary: String(post?.summary ?? "").trim(),
+    status: String(post?.status ?? "draft").trim() || "draft",
+    tags,
+    publishedAt,
+    citationStyle: normalizeCitationStyle(rawStyle),
+    bibliography: normalizeBodyForCompare(bibSource),
+    body: normalizeBodyForCompare(extracted.body),
+  };
+
+  return createHash("sha256")
+    .update(JSON.stringify(payload), "utf8")
+    .digest("hex");
+}
+
+/**
  * Serialize a post object into a Markdown document with YAML frontmatter.
  * Sidecar `.bib` files are used on disk by default; pass
  * `{ inlineBibliography: true }` when a self-contained single-file dump
@@ -739,7 +788,12 @@ export function formatPostMarkdown(post, options = {}) {
       ? translationStatusOf(post)
       : undefined);
 
-  if (post.sourceLocale || translationStatus || post.updatedAt) {
+  const syncedHash =
+    typeof post.syncedHash === "string" && post.syncedHash.trim()
+      ? post.syncedHash.trim()
+      : undefined;
+
+  if (post.sourceLocale || translationStatus || post.updatedAt || syncedHash) {
     lines.push("# Read-only metadata (refreshed on pull/push)");
     if (post.sourceLocale) {
       lines.push(`sourceLocale: ${formatYamlScalar(post.sourceLocale)}`);
@@ -749,6 +803,9 @@ export function formatPostMarkdown(post, options = {}) {
     }
     if (post.updatedAt) {
       lines.push(`updatedAt: ${formatYamlScalar(post.updatedAt)}`);
+    }
+    if (syncedHash) {
+      lines.push(`syncedHash: ${formatYamlScalar(syncedHash)}`);
     }
   }
 
@@ -767,6 +824,7 @@ export function formatPostMarkdown(post, options = {}) {
  *   id: string | undefined,
  *   slug: string | undefined,
  *   updatedAt: string | undefined,
+ *   syncedHash: string | undefined,
  *   title: string | undefined,
  *   summary: string | undefined,
  *   status: PostStatus | undefined,
@@ -786,6 +844,7 @@ export function extractPostFromMarkdown(markdown) {
       id: undefined,
       slug: undefined,
       updatedAt: undefined,
+      syncedHash: undefined,
       title: undefined,
       summary: undefined,
       status: undefined,
@@ -918,6 +977,7 @@ export function extractPostFromMarkdown(markdown) {
     id: strOrUndef("id"),
     slug: strOrUndef("slug"),
     updatedAt: strOrUndef("updatedAt"),
+    syncedHash: strOrUndef("syncedHash"),
     title,
     summary,
     status,

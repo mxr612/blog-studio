@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { computeLocalSyncStateAgainstWorking } from "../electron/post-sync-compare.mjs";
+import { computePostSyncHash } from "@mxr612/blog-cli/frontmatter";
+import {
+  computeLocalSyncStateAgainstWorking,
+  isLocalFileUntouchedSinceSync,
+} from "../electron/post-sync-compare.mjs";
 
 function makeBaseDoc(overrides: Record<string, unknown> = {}) {
   return {
@@ -225,6 +229,108 @@ describe("computeLocalSyncStateAgainstWorking", () => {
         ignoreStatus: true,
         mirroredAiSummary: true,
       },
+    );
+
+    expect(cmp.syncState).toBe("modified");
+    expect(cmp.needsWriteWorking).toBe(false);
+  });
+
+  test("fast-forwards untouched local mirror matching syncedHash even when remote body and title changed", () => {
+    const base = makeBaseDoc({ status: "published" });
+    const syncedHash = computePostSyncHash(base);
+    const localFile = {
+      ...base,
+      syncedHash,
+      // Simulate clock skew / touch on disk making mtimeMs newer than remote updatedAt
+      mtimeMs: Date.parse("2026-12-09T10:30:00.000Z"),
+    };
+    const remoteWorking = makeBaseDoc({
+      status: "published",
+      title: "为什么AI时代最重要的是“品味”（修订版）",
+      body: "# 正文\n\n已迁移图片：![cover](/uploads/cover.webp)\n",
+      tags: ["ai", "taste", "updated"],
+      updatedAt: "2026-12-09T10:15:00.000Z",
+    });
+
+    expect(isLocalFileUntouchedSinceSync(localFile)).toBe(true);
+    const cmp = computeLocalSyncStateAgainstWorking(
+      localFile,
+      remoteWorking,
+      8,
+    );
+
+    expect(cmp.syncState).toBe("synced");
+    expect(cmp.needsWriteWorking).toBe(true);
+    expect(cmp.generation).toBe(8);
+  });
+
+  test("protects local mirror when content changed away from syncedHash and remote also updated", () => {
+    const base = makeBaseDoc({ status: "published" });
+    const syncedHash = computePostSyncHash(base);
+    const localFile = {
+      ...base,
+      body: "# 正文\n\n本地离线写了新段落。\n",
+      syncedHash,
+      mtimeMs: Date.parse("2026-12-09T10:20:00.000Z"),
+    };
+    const remoteWorking = makeBaseDoc({
+      status: "published",
+      body: "# 正文\n\nCLI 更新的远程内容。\n",
+      updatedAt: "2026-12-09T10:25:00.000Z",
+    });
+
+    expect(isLocalFileUntouchedSinceSync(localFile)).toBe(false);
+    const cmp = computeLocalSyncStateAgainstWorking(
+      localFile,
+      remoteWorking,
+      9,
+    );
+
+    expect(cmp.syncState).toBe("modified");
+    expect(cmp.needsWriteWorking).toBe(false);
+  });
+
+  test("fast-forwards legacy single-site mirror without syncedHash when server updatedAt is strictly newer than mtimeMs", () => {
+    const localFile = makeBaseDoc({
+      status: "published",
+      body: "# 正文\n\n旧外链 ![img](https://old.example.com/a.png)\n",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+      mtimeMs: Date.parse("2026-12-09T10:00:00.000Z"),
+    });
+    const remoteWorking = makeBaseDoc({
+      status: "published",
+      body: "# 正文\n\n新本地图 ![img](/uploads/a.png)\n",
+      updatedAt: "2026-12-09T10:12:00.000Z",
+    });
+
+    const cmp = computeLocalSyncStateAgainstWorking(
+      localFile,
+      remoteWorking,
+      10,
+    );
+
+    expect(cmp.syncState).toBe("synced");
+    expect(cmp.needsWriteWorking).toBe(true);
+    expect(cmp.generation).toBe(10);
+  });
+
+  test("keeps legacy mirror modified when local mtimeMs is newer than remote updatedAt", () => {
+    const localFile = makeBaseDoc({
+      status: "published",
+      body: "# 正文\n\n本地改动尚未同步。\n",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+      mtimeMs: Date.parse("2026-12-09T10:20:00.000Z"),
+    });
+    const remoteWorking = makeBaseDoc({
+      status: "published",
+      body: "# 正文\n\n远程也有改动。\n",
+      updatedAt: "2026-12-09T10:12:00.000Z",
+    });
+
+    const cmp = computeLocalSyncStateAgainstWorking(
+      localFile,
+      remoteWorking,
+      11,
     );
 
     expect(cmp.syncState).toBe("modified");
