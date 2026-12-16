@@ -32,6 +32,8 @@ import {
 import { resolveAccountWorkspaceDir } from "@mxr612/blog-cli/config";
 import { extractCitationFrontmatter } from "@mxr612/blog-cli/bibtex";
 import {
+  computePostSyncHash,
+  extractPostFromMarkdown,
   formatPostMarkdown,
   type PostRecord,
 } from "@mxr612/blog-cli/frontmatter";
@@ -891,7 +893,13 @@ describe("CLI commands integration", () => {
     expect(freshAfterWriteback).toContain("id: ");
     expect(freshAfterWriteback).toContain("![p](/uploads/img-1.png)");
 
-    // Simulate remote update causing conflict on pulledFile
+    // Simulate local unsynced edit followed by remote update causing conflict on pulledFile
+    const pulledRaw = await readFile(pulledFile, "utf8");
+    await writeFile(
+      pulledFile,
+      pulledRaw.replace("Initial body.", "Local conflicting body."),
+      "utf8",
+    );
     await execCli(
       ["update", samplePost.id, "--title", "Remote Changed Title"],
       { cwd: dir, env, fetchImpl: mock.fetchImpl },
@@ -4018,5 +4026,456 @@ describe("CLI commands integration", () => {
       links: false,
     });
     expect(saved.sites[siteUrl].updatedAt).not.toBe(oldUpdatedAt);
+  });
+
+  it("mirrors remote post mutations to clean local workspace files, stamps syncedHash, and notifies Studio /refresh", async () => {
+    const dir = await makeTempDir();
+    const cfgDir = path.join(dir, "cfg");
+    const cfgPath = path.join(cfgDir, "config.json");
+    const bridgePath = path.join(cfgDir, "studio-bridge.json");
+    const siteUrl = "https://www.mxr612.io";
+    const apiToken = "secret-api-token";
+
+    const mock = createMockAdminApi({
+      apiToken,
+      initialPosts: [{ ...samplePost }],
+    });
+    let refreshCount = 0;
+    const fetchImpl: typeof globalThis.fetch = async (input, init = {}) => {
+      const u = new URL(String(input));
+      if (u.hostname === "127.0.0.1" && u.port === "47777") {
+        if (u.pathname === "/refresh") {
+          refreshCount += 1;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, baseUrl: siteUrl }), {
+          status: 200,
+        });
+      }
+      return mock.fetchImpl(input, init);
+    };
+
+    await mkdir(cfgDir, { recursive: true });
+    await writeFile(
+      cfgPath,
+      JSON.stringify(
+        {
+          defaultUrl: siteUrl,
+          sites: {
+            [siteUrl]: {
+              token: apiToken,
+              alias: "mxr",
+              updatedAt: "2026-12-01T10:00:00.000Z",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await writeFile(
+      bridgePath,
+      JSON.stringify({ port: 47777, token: "bridge-tok" }),
+      "utf8",
+    );
+
+    // 1. `pull` stamps syncedHash on disk
+    const pulled = await execCli(
+      ["pull", samplePost.id, "--config", cfgPath, "--json"],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(pulled.code).toBe(0);
+    const localFile = JSON.parse(pulled.out).written[0].file as string;
+    const pulledDoc = extractPostFromMarkdown(await readFile(localFile, "utf8"));
+    expect(pulledDoc.syncedHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(refreshCount).toBe(1);
+
+    // 2. `update` updates clean mirror and refreshes syncedHash + triggers /refresh
+    const upd = await execCli(
+      [
+        "update",
+        samplePost.id,
+        "--config",
+        cfgPath,
+        "--body",
+        "Updated remote body ![img](/uploads/new.webp)\n",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(upd.code).toBe(0);
+    expect(refreshCount).toBe(2);
+    const afterUpdateDoc = extractPostFromMarkdown(
+      await readFile(localFile, "utf8"),
+    );
+    expect(afterUpdateDoc.body).toContain("![img](/uploads/new.webp)");
+    expect(afterUpdateDoc.syncedHash).toBe(computePostSyncHash(afterUpdateDoc));
+    expect(afterUpdateDoc.syncedHash).not.toBe(pulledDoc.syncedHash);
+
+    // 3. `draft save` on live post mirrors staged working content, then `draft discard` restores live content
+    const draftSave = await execCli(
+      [
+        "draft",
+        "save",
+        samplePost.id,
+        "--config",
+        cfgPath,
+        "--title",
+        "Staged CLI Title",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(draftSave.code).toBe(0);
+    expect(refreshCount).toBe(3);
+    const afterStaged = extractPostFromMarkdown(
+      await readFile(localFile, "utf8"),
+    );
+    expect(afterStaged.title).toBe("Staged CLI Title");
+    expect(afterStaged.syncedHash).toBe(computePostSyncHash(afterStaged));
+
+    const draftDiscard = await execCli(
+      ["draft", "discard", samplePost.id, "--config", cfgPath, "--json"],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(draftDiscard.code).toBe(0);
+    expect(refreshCount).toBe(4);
+    const afterDiscard = extractPostFromMarkdown(
+      await readFile(localFile, "utf8"),
+    );
+    expect(afterDiscard.title).toBe("First Post");
+
+    // 4. `hide` / `publish` mirror updated status
+    const hiddenRes = await execCli(
+      ["hide", samplePost.id, "--config", cfgPath, "--json"],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(hiddenRes.code).toBe(0);
+    expect(extractPostFromMarkdown(await readFile(localFile, "utf8")).status).toBe(
+      "hidden",
+    );
+
+    // 5. Dirty local mirror protection: edits away from syncedHash are NOT overwritten
+    const dirtyContent = formatPostMarkdown({
+      ...samplePost,
+      status: "hidden",
+      title: "Locally Edited Offline Title",
+      body: "Local unsynced work.\n",
+      syncedHash: extractPostFromMarkdown(await readFile(localFile, "utf8"))
+        .syncedHash,
+    });
+    await writeFile(localFile, dirtyContent, "utf8");
+
+    const updWhileDirty = await execCli(
+      [
+        "update",
+        samplePost.id,
+        "--config",
+        cfgPath,
+        "--title",
+        "CLI Overwrite Attempt",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(updWhileDirty.code).toBe(0);
+    const stillDirty = extractPostFromMarkdown(
+      await readFile(localFile, "utf8"),
+    );
+    expect(stillDirty.title).toBe("Locally Edited Offline Title");
+    expect(stillDirty.body).toContain("Local unsynced work.");
+    expect(refreshCount).toBe(6);
+
+    // 6. `push --force` stamps syncedHash back on pushed file
+    const pushRes = await execCli(
+      ["push", localFile, "--config", cfgPath, "--force", "--json"],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(pushRes.code).toBe(0);
+    const afterPushDoc = extractPostFromMarkdown(
+      await readFile(localFile, "utf8"),
+    );
+    expect(afterPushDoc.title).toBe("Locally Edited Offline Title");
+    expect(afterPushDoc.syncedHash).toBe(computePostSyncHash(afterPushDoc));
+  });
+
+  it("updates post-links.json bindings cleanly and protects shared multi-site local files", async () => {
+    const dir = await makeTempDir();
+    const cfgDir = path.join(dir, "cfg");
+    const cfgPath = path.join(cfgDir, "config.json");
+    const linksPath = path.join(cfgDir, "post-links.json");
+    const localSinglePath = path.join(dir, "posts", "local", "single.md");
+    const localMultiPath = path.join(dir, "posts", "local", "multi.md");
+    const siteA = "https://site-a.example.com";
+    const siteB = "https://site-b.example.com";
+
+    const singlePost: PostRecord = {
+      ...samplePost,
+      id: "68c2e1f4a0b1c2d3e4f50111",
+      slug: "single-linked",
+      title: "Single Linked",
+      body: "Old single body.\n",
+      status: "published",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    };
+    const multiPost: PostRecord = {
+      ...samplePost,
+      id: "68c2e1f4a0b1c2d3e4f50222",
+      slug: "multi-linked",
+      title: "Multi Linked",
+      body: "Shared body.\n",
+      status: "published",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    };
+    const mockA = createMockAdminApi({
+      apiToken: "tok-a",
+      initialPosts: [singlePost, multiPost],
+    });
+
+    await mkdir(path.dirname(localSinglePath), { recursive: true });
+    await writeFile(
+      localSinglePath,
+      formatPostMarkdown({
+        ...singlePost,
+        syncedHash: computePostSyncHash(singlePost),
+      }),
+      "utf8",
+    );
+    await writeFile(
+      localMultiPath,
+      formatPostMarkdown({
+        ...multiPost,
+        syncedHash: computePostSyncHash(multiPost),
+      }),
+      "utf8",
+    );
+    await mkdir(cfgDir, { recursive: true });
+    await writeFile(
+      cfgPath,
+      JSON.stringify(
+        {
+          defaultUrl: siteA,
+          sites: {
+            [siteA]: { token: "tok-a", alias: "a" },
+            [siteB]: { token: "tok-b", alias: "b" },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await writeFile(
+      linksPath,
+      JSON.stringify(
+        {
+          version: 1,
+          records: {
+            doc_single: {
+              docId: "doc_single",
+              localFilePath: localSinglePath,
+              slug: "single-linked",
+              targetSites: [siteA],
+              bindings: {
+                [siteA]: {
+                  postId: singlePost.id,
+                  slug: singlePost.slug,
+                  status: "published",
+                  updatedAt: singlePost.updatedAt,
+                },
+              },
+            },
+            doc_multi: {
+              docId: "doc_multi",
+              localFilePath: localMultiPath,
+              slug: "multi-linked",
+              targetSites: [siteA, siteB],
+              bindings: {
+                [siteA]: {
+                  postId: multiPost.id,
+                  slug: multiPost.slug,
+                  status: "published",
+                  updatedAt: multiPost.updatedAt,
+                },
+                [siteB]: {
+                  postId: "68c2e1f4a0b1c2d3e4f50333",
+                  slug: multiPost.slug,
+                  status: "draft",
+                  updatedAt: multiPost.updatedAt,
+                },
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    // Single-site linked post: CLI update mirrors to local/ and refreshes post-links binding
+    const updSingle = await execCli(
+      [
+        "update",
+        singlePost.id!,
+        "--site",
+        "a",
+        "--config",
+        cfgPath,
+        "--body",
+        "Updated single via CLI.\n",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: mockA.fetchImpl },
+    );
+    expect(updSingle.code).toBe(0);
+    const updatedSingleLocal = extractPostFromMarkdown(
+      await readFile(localSinglePath, "utf8"),
+    );
+    expect(updatedSingleLocal.body).toContain("Updated single via CLI.");
+    const linksAfterSingle = JSON.parse(await readFile(linksPath, "utf8"));
+    expect(linksAfterSingle.records.doc_single.bindings[siteA].updatedAt).not.toBe(
+      "2026-12-01T10:00:00.000Z",
+    );
+
+    // Multi-site linked post: CLI update updates binding metadata without overwriting shared local/ file
+    const updMulti = await execCli(
+      [
+        "hide",
+        multiPost.id!,
+        "--site",
+        "a",
+        "--config",
+        cfgPath,
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: mockA.fetchImpl },
+    );
+    expect(updMulti.code).toBe(0);
+    const multiLocalAfter = extractPostFromMarkdown(
+      await readFile(localMultiPath, "utf8"),
+    );
+    expect(multiLocalAfter.status).toBe("published");
+    const linksAfterMulti = JSON.parse(await readFile(linksPath, "utf8"));
+    expect(linksAfterMulti.records.doc_multi.bindings[siteA].status).toBe(
+      "hidden",
+    );
+  });
+
+  it("allows unified-workspace studio refresh --site and site-aware studio patch --site", async () => {
+    const dir = await makeTempDir();
+    const cfgPath = path.join(dir, "config.json");
+    const bridgeFile = path.join(dir, "studio-bridge.json");
+    const siteAUrl = "https://primary.example.com";
+    const siteBUrl = "https://secondary.example.com";
+    let activeDraftSite = siteBUrl;
+    let refreshed = 0;
+
+    await writeFile(
+      cfgPath,
+      JSON.stringify(
+        {
+          defaultUrl: siteAUrl,
+          sites: {
+            [siteAUrl]: { token: "tok-a", alias: "primary" },
+            [siteBUrl]: { token: "tok-b", alias: "secondary" },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await writeFile(
+      bridgeFile,
+      JSON.stringify({ port: 48888, token: "tok" }),
+      "utf8",
+    );
+
+    const fetchImpl: typeof globalThis.fetch = async (input, init = {}) => {
+      const u = new URL(String(input));
+      if (u.pathname === "/state") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            baseUrl: siteAUrl,
+            sites: [{ url: siteAUrl }, { url: siteBUrl }],
+            activeDraft: {
+              title: "Unified Doc",
+              status: "draft",
+              siteUrl: activeDraftSite,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname === "/refresh") {
+        refreshed += 1;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (u.pathname === "/draft/patch") {
+        const body = JSON.parse(String(init.body ?? "{}"));
+        return new Response(JSON.stringify({ ok: true, activeDraft: body }), {
+          status: 200,
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const refreshSecondary = await execCli(
+      [
+        "studio",
+        "refresh",
+        "--site",
+        "secondary",
+        "--config",
+        cfgPath,
+        "--bridge-file",
+        bridgeFile,
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(refreshSecondary.code).toBe(0);
+    expect(refreshed).toBe(1);
+
+    const patchSecondaryOk = await execCli(
+      [
+        "studio",
+        "patch",
+        "--site",
+        "secondary",
+        "--title",
+        "Patched Secondary",
+        "--config",
+        cfgPath,
+        "--bridge-file",
+        bridgeFile,
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(patchSecondaryOk.code).toBe(0);
+
+    activeDraftSite = siteAUrl;
+    const patchSecondaryConflict = await execCli(
+      [
+        "studio",
+        "patch",
+        "--site",
+        "secondary",
+        "--title",
+        "Wrong Draft Site",
+        "--config",
+        cfgPath,
+        "--bridge-file",
+        bridgeFile,
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl },
+    );
+    expect(patchSecondaryConflict.code).toBe(2);
+    expect(JSON.parse(patchSecondaryConflict.err).error.code).toBe("CONFLICT");
   });
 });
