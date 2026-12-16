@@ -4578,35 +4578,76 @@ async function refreshList(
             syncState: match.syncState,
             siteBindings: match.siteBindings,
           });
+          const staged = isLiveStatus(match.status) ? match.draft : null;
+          const effectivePublishedAt = staged
+            ? staged.publishedAt
+            : (match.publishedAt ?? null);
           if (!draft.hasUnpublishedDraft) {
-            draft.publishedAt = match.publishedAt ?? null;
+            draft.publishedAt = effectivePublishedAt;
           }
-          const effectiveMatchSummary =
-            isLiveStatus(match.status) &&
-            match.draft &&
-            typeof match.draft.summary === "string"
-              ? match.draft.summary
-              : (match.summary ?? "");
-          if (
-            listIsCurrent &&
-            match.syncState === "synced" &&
-            effectiveMatchSummary !== draft.summary
-          ) {
-            draft.summary = effectiveMatchSummary;
-          }
-          const effectiveMatchBody =
-            isLiveStatus(match.status) && match.draft
-              ? match.draft.body
-              : match.body;
-          if (
-            listIsCurrent &&
+          const incoming: HistoryContent = {
+            title: staged ? staged.title : (match.title ?? ""),
+            summary:
+              staged && typeof staged.summary === "string"
+                ? staged.summary
+                : (match.summary ?? ""),
+            body: staged ? staged.body : match.body,
+            tags: [...(staged ? staged.tags : (match.tags ?? []))],
+            bibliography:
+              staged && typeof staged.bibliography === "string"
+                ? staged.bibliography
+                : (match.bibliography ?? ""),
+            citationStyle: normalizeCitationStyle(
+              staged?.citationStyle !== undefined
+                ? staged.citationStyle
+                : match.citationStyle,
+            ),
+          };
+          const uploadedStagedImages =
             draft.siteBindings.length > 0 &&
             hasLocalImagesInMarkdown(draft.body) &&
-            !hasLocalImagesInMarkdown(effectiveMatchBody) &&
-            effectiveMatchBody !== draft.body
+            !hasLocalImagesInMarkdown(incoming.body) &&
+            incoming.body !== draft.body;
+          if (
+            listIsCurrent &&
+            savePromise === null &&
+            match.syncState === "synced"
           ) {
+            const contentChanged = !sameContent(incoming, currentContent());
+            const bodyChanged = incoming.body !== draft.body;
+            const statusChanged = match.status !== draft.status;
+            const publishedAtChanged =
+              effectivePublishedAt !== draft.publishedAt;
+            if (contentChanged || statusChanged || publishedAtChanged) {
+              if (contentChanged) {
+                recordHistory(activeHistoryKey, "before-remote", currentContent());
+              }
+              clearTimers();
+              draft.title = incoming.title;
+              draft.summary = incoming.summary ?? "";
+              draft.body = incoming.body;
+              draft.tags = [...incoming.tags];
+              draft.bibliography = incoming.bibliography;
+              draft.citationStyle = normalizeCitationStyle(
+                incoming.citationStyle,
+              );
+              draft.status = match.status;
+              draft.publishedAt = effectivePublishedAt;
+              externalNotice.value = null;
+              if (bodyChanged) {
+                docVersion.value += 1;
+              }
+              if (contentChanged) {
+                recordHistory(activeHistoryKey, "edit", incoming);
+              }
+              if (uploadedStagedImages) {
+                emit("toast", "已自动将本地暂存图片上传至图床");
+              }
+            }
+          } else if (listIsCurrent && uploadedStagedImages) {
             recordHistory(activeHistoryKey, "before-remote", currentContent());
-            draft.body = effectiveMatchBody;
+            draft.body = incoming.body;
+            docVersion.value += 1;
             emit("toast", "已自动将本地暂存图片上传至图床");
           }
           draft.draftUpdatedAt =
