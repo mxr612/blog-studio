@@ -230,7 +230,6 @@ export function applySiteCookieUpdate(
   return {
     changed: true,
     config: {
-      ...(storedConfig ?? {}),
       sites: nextSites,
     },
   };

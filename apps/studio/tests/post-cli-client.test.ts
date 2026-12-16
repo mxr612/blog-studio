@@ -43,7 +43,6 @@ import {
   resolveWorkspaceDir,
   siteDisplayName,
   siteHostLabel,
-  switchDefaultSite,
   THEME_PREFERENCES,
   updateSiteFeatures,
   upsertSiteConfig,
@@ -113,7 +112,6 @@ describe("config & credential resolution", () => {
     expect(await readConfig(cfgPath)).toEqual({ sites: {} });
 
     await writeConfig(cfgPath, {
-      defaultUrl: "https://www.mxr612.io",
       sites: {
         "https://www.mxr612.io": { cookie: "abc", username: "admin" },
       },
@@ -122,7 +120,23 @@ describe("config & credential resolution", () => {
     const info = await stat(cfgPath);
     expect(info.mode & 0o777).toBe(0o600);
     expect(await readConfig(cfgPath)).toEqual({
-      defaultUrl: "https://www.mxr612.io",
+      sites: {
+        "https://www.mxr612.io": { cookie: "abc", username: "admin" },
+      },
+    });
+
+    // Legacy config.json containing defaultUrl ignores it on read
+    await writeFile(
+      cfgPath,
+      JSON.stringify({
+        defaultUrl: "https://legacy.example.com",
+        sites: {
+          "https://www.mxr612.io": { cookie: "abc", username: "admin" },
+        },
+      }),
+      "utf8",
+    );
+    expect(await readConfig(cfgPath)).toEqual({
       sites: {
         "https://www.mxr612.io": { cookie: "abc", username: "admin" },
       },
@@ -146,13 +160,10 @@ describe("config & credential resolution", () => {
       "utf8",
     );
     await writeConfig(cfgPath, {
-      defaultUrl: "http://127.0.0.1:3123",
-      sites: {
-        "https://www.mxr612.io": { cookie: "saved-cookie", username: "mxr" },
-      },
+      sites: {},
     });
 
-    // Loopback uses .env token and APP_PORT when no flag/env/config is present
+    // Loopback uses .env token and APP_PORT when no flag/env/config is present and 0 sites are saved
     const localConn = await resolveConnection({
       options: { config: cfgPath },
       env: {},
@@ -161,6 +172,12 @@ describe("config & credential resolution", () => {
     expect(localConn.baseUrl).toBe("http://127.0.0.1:3123");
     expect(localConn.token).toBe("localtoken");
     expect(localConn.authSource).toBe("dotenv");
+
+    await writeConfig(cfgPath, {
+      sites: {
+        "https://www.mxr612.io": { cookie: "saved-cookie", username: "mxr" },
+      },
+    });
 
     // Remote URL never reads .env secrets
     const remoteNoConfig = await resolveConnection({
@@ -758,12 +775,11 @@ describe("HTTP client", () => {
     const cfgPath = path.join(dir, "config.json");
 
     await writeConfig(cfgPath, {
-      defaultUrl: "https://www.mxr612.io",
       sites: {},
     });
 
     const loaded = await readConfig(cfgPath);
-    expect(loaded.defaultUrl).toBe("https://www.mxr612.io");
+    expect(loaded).toEqual({ sites: {} });
 
     expect(defaultWorkspaceDir({ POST_CLI_CONFIG: cfgPath })).toBe(
       path.join(dir, "posts"),
@@ -1198,9 +1214,22 @@ describe("HTTP client", () => {
     config = addProd.config;
     expect(addProd.url).toBe("https://www.mxr612.io");
     expect(addProd.alias).toBe("prod");
-    expect(addProd.isDefault).toBe(true);
+    expect(Object.keys(config.sites)).toEqual(["https://www.mxr612.io"]);
 
-    // Adding a second site with setDefault: false preserves defaultUrl
+    // Single saved site auto-resolves without --site or POST_CLI_SITE
+    const singleDir = await makeTempDir();
+    const singleCfgPath = path.join(singleDir, "single.json");
+    await writeConfig(singleCfgPath, config);
+    const autoSingle = await resolveConnection({
+      options: { config: singleCfgPath },
+      env: {},
+      cwd: singleDir,
+    });
+    expect(autoSingle.baseUrl).toBe("https://www.mxr612.io");
+    expect(autoSingle.siteAlias).toBe("prod");
+    expect(autoSingle.token).toBe("tok-prod");
+
+    // Adding a second site leaves only explicit target sites in config (no defaultUrl)
     const addLocal = upsertSiteConfig(
       config,
       "http://127.0.0.1:3000",
@@ -1209,17 +1238,16 @@ describe("HTTP client", () => {
         username: "admin",
         updatedAt: "2026-12-06T01:00:00Z",
       },
-      { alias: "local", setDefault: false },
+      { alias: "local" },
     );
     config = addLocal.config;
-    expect(config.defaultUrl).toBe("https://www.mxr612.io");
+    expect("defaultUrl" in config).toBe(false);
 
     // Re-login without alias preserves existing alias and clears stale cookie on token save
     const reloginLocal = upsertSiteConfig(
       config,
       "http://127.0.0.1:3000",
       { token: "tok-local", updatedAt: "2026-12-06T02:00:00Z" },
-      { setDefault: false },
     );
     config = reloginLocal.config;
     expect(config.sites["http://127.0.0.1:3000"]).toEqual({
@@ -1264,14 +1292,14 @@ describe("HTTP client", () => {
       config,
       "http://127.0.0.1:4000",
       { token: "tok-4000" },
-      { alias: "local4000", setDefault: false },
+      { alias: "local4000" },
     );
     config = addSecondLocal.config;
     expect(() => resolveSiteRef("127.0.0.1", config)).toThrow(/Ambiguous site/);
 
     expect(listSavedSites(config)).toHaveLength(3);
 
-    // Rename & clear alias (including Chinese/Unicode), switch default, and remove site
+    // Rename & clear alias (including Chinese/Unicode) and remove site
     const renamedCn = renameSiteAlias(config, "local4000", "心尺 测试站");
     expect(renamedCn.alias).toBe("心尺 测试站");
     expect(findSiteByAlias(renamedCn.config.sites, "心尺 测试站")?.url).toBe(
@@ -1290,25 +1318,27 @@ describe("HTTP client", () => {
     expect(renamed.previousAlias).toBe("心尺 测试站");
     config = renamed.config;
 
-    const switched = switchDefaultSite(config, "dev");
-    expect(switched.url).toBe("http://127.0.0.1:4000");
-    config = switched.config;
+    const removedDev = removeSiteConfig(config, "dev");
+    expect(removedDev.removedUrl).toBe("http://127.0.0.1:4000");
+    expect(removedDev.removedAlias).toBe("dev");
+    config = removedDev.config;
 
-    // Removing the default site advances defaultUrl to an authenticated remaining site
-    const unauthedConfig = {
-      ...config,
-      sites: {
-        "https://expired.example.com": { alias: "expired" },
-        ...config.sites,
-      },
-    };
-    const removedDefault = removeSiteConfig(unauthedConfig, "dev");
-    expect(removedDefault.nextDefaultUrl).toBe("https://www.mxr612.io");
-
-    // Connection resolution via options.site & POST_CLI_SITE
+    // Multi-site config requires explicit --site/--url/POST_CLI_SITE when omitted
     const dir = await makeTempDir();
     const cfgPath = path.join(dir, "config.json");
     await writeConfig(cfgPath, config);
+
+    await expect(
+      resolveConnection({
+        options: { config: cfgPath },
+        env: {},
+        cwd: dir,
+      }),
+    ).rejects.toMatchObject({
+      code: "USAGE_ERROR",
+      status: 400,
+      message: expect.stringContaining("Multiple sites are configured"),
+    });
 
     const byFlag = await resolveConnection({
       options: { site: "local", config: cfgPath },
@@ -1540,7 +1570,6 @@ describe("HTTP client", () => {
     // 3. applySiteCookieUpdate guards on reason === "refresh"
     const siteUrl = "https://example.com";
     const baseCfg = {
-      defaultUrl: siteUrl,
       sites: {
         [siteUrl]: {
           alias: "prod",

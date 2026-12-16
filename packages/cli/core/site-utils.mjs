@@ -404,7 +404,6 @@ export function extractManifestFeatures(manifest) {
  *   authType: "bearer" | "cookie" | "none",
  *   username: string | null,
  *   updatedAt: string | null,
- *   isDefault: boolean,
  *   features: { posts: boolean, comments: boolean, links: boolean },
  *   featureOverrides: Partial<Record<"posts" | "comments" | "links", boolean>> | null,
  *   detectedFeatures: Partial<Record<"posts" | "comments" | "links", boolean>> | null,
@@ -412,7 +411,6 @@ export function extractManifestFeatures(manifest) {
  */
 export function listSavedSites(stored) {
   const sites = stored?.sites ?? {};
-  const defaultUrl = stored?.defaultUrl ?? "";
   return Object.entries(sites).map(([url, creds]) => {
     const alias =
       typeof creds?.alias === "string" && creds.alias.trim()
@@ -433,7 +431,6 @@ export function listSavedSites(stored) {
       authType,
       username: creds?.username ?? null,
       updatedAt: creds?.updatedAt ?? null,
-      isDefault: defaultUrl === url,
       features: resolveEffectiveSiteFeatures(
         detectedFeatures,
         featureOverrides,
@@ -484,14 +481,14 @@ function cleanCredsEntry(entry) {
  * @param {StoredCliConfig | null | undefined} stored
  * @param {string} rawUrl
  * @param {SiteCredentials} credsPatch
- * @param {{ alias?: string | null, setDefault?: boolean }} [options]
- * @returns {{ config: StoredCliConfig, url: string, alias: string | null, isDefault: boolean }}
+ * @param {{ alias?: string | null }} [options]
+ * @returns {{ config: StoredCliConfig, url: string, alias: string | null }}
  */
 export function upsertSiteConfig(
   stored,
   rawUrl,
   credsPatch,
-  { alias, setDefault = true } = {},
+  { alias } = {},
 ) {
   const baseUrl = normalizeBaseUrl(rawUrl);
   const prevSites = { ...(stored?.sites ?? {}) };
@@ -558,12 +555,8 @@ export function upsertSiteConfig(
 
   prevSites[baseUrl] = cleanCredsEntry(mergedCreds);
 
-  const shouldSetDefault = setDefault !== false || !stored?.defaultUrl;
-  const nextDefaultUrl = shouldSetDefault ? baseUrl : stored.defaultUrl;
-
   /** @type {StoredCliConfig} */
   const config = {
-    ...(nextDefaultUrl ? { defaultUrl: nextDefaultUrl } : {}),
     sites: prevSites,
   };
 
@@ -571,7 +564,6 @@ export function upsertSiteConfig(
     config,
     url: baseUrl,
     alias: nextAlias ?? null,
-    isDefault: config.defaultUrl === baseUrl,
   };
 }
 
@@ -632,7 +624,6 @@ export function updateSiteFeatures(
 
   /** @type {StoredCliConfig} */
   const config = {
-    ...(stored?.defaultUrl ? { defaultUrl: stored.defaultUrl } : {}),
     sites: nextSites,
   };
 
@@ -681,7 +672,6 @@ export function renameSiteAlias(stored, ref, nextAlias) {
 
   /** @type {StoredCliConfig} */
   const config = {
-    ...(stored?.defaultUrl ? { defaultUrl: stored.defaultUrl } : {}),
     sites: nextSites,
   };
 
@@ -694,38 +684,10 @@ export function renameSiteAlias(stored, ref, nextAlias) {
 }
 
 /**
- * Switch the default site in config immutably.
+ * Remove a saved site from config immutably.
  * @param {StoredCliConfig | null | undefined} stored
  * @param {string} ref
- * @returns {{ config: StoredCliConfig, url: string, alias: string | null, previousDefaultUrl: string | null }}
- */
-export function switchDefaultSite(stored, ref) {
-  const { url, creds } = resolveSiteRef(ref, stored, { requireSaved: true });
-  const alias =
-    typeof creds?.alias === "string" && creds.alias.trim()
-      ? creds.alias.trim()
-      : null;
-  const previousDefaultUrl = stored?.defaultUrl ?? null;
-
-  /** @type {StoredCliConfig} */
-  const config = {
-    defaultUrl: url,
-    sites: { ...(stored?.sites ?? {}) },
-  };
-
-  return {
-    config,
-    url,
-    alias,
-    previousDefaultUrl,
-  };
-}
-
-/**
- * Remove a saved site from config and select the next defaultUrl if needed.
- * @param {StoredCliConfig | null | undefined} stored
- * @param {string} ref
- * @returns {{ config: StoredCliConfig, removedUrl: string, removedAlias: string | null, nextDefaultUrl: string | null }}
+ * @returns {{ config: StoredCliConfig, removedUrl: string, removedAlias: string | null }}
  */
 export function removeSiteConfig(stored, ref) {
   const { url, creds } = resolveSiteRef(ref, stored, { requireSaved: true });
@@ -737,18 +699,8 @@ export function removeSiteConfig(stored, ref) {
   const nextSites = { ...(stored?.sites ?? {}) };
   delete nextSites[url];
 
-  let nextDefaultUrl = stored?.defaultUrl;
-  if (nextDefaultUrl === url || !nextDefaultUrl) {
-    const remaining = Object.entries(nextSites);
-    const authed = remaining.find(([, c]) =>
-      Boolean(c?.token?.trim() || c?.cookie?.trim()),
-    );
-    nextDefaultUrl = authed?.[0] ?? remaining[0]?.[0];
-  }
-
   /** @type {StoredCliConfig} */
   const config = {
-    ...(nextDefaultUrl ? { defaultUrl: nextDefaultUrl } : {}),
     sites: nextSites,
   };
 
@@ -756,6 +708,5 @@ export function removeSiteConfig(stored, ref) {
     config,
     removedUrl: url,
     removedAlias,
-    nextDefaultUrl: nextDefaultUrl ?? null,
   };
 }

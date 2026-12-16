@@ -23,7 +23,6 @@ export interface SiteCredentials {
 }
 
 export interface StoredCliConfig {
-  defaultUrl?: string;
   sites: Record<string, SiteCredentials>;
 }
 
@@ -33,7 +32,6 @@ export interface SavedSiteView {
   authType: "bearer" | "cookie" | "none";
   username: string | null;
   updatedAt: string | null;
-  isDefault: boolean;
   features: SiteFeatures;
   featureOverrides: PartialSiteFeatures | null;
   detectedFeatures: PartialSiteFeatures | null;
@@ -81,12 +79,11 @@ export function upsertSiteConfig(
   stored: StoredCliConfig | null | undefined,
   rawUrl: string,
   credsPatch: SiteCredentials,
-  options?: { alias?: string | null; setDefault?: boolean },
+  options?: { alias?: string | null },
 ): {
   config: StoredCliConfig;
   url: string;
   alias: string | null;
-  isDefault: boolean;
 };
 
 export function renameSiteAlias(
@@ -100,16 +97,6 @@ export function renameSiteAlias(
   previousAlias: string | null;
 };
 
-export function switchDefaultSite(
-  stored: StoredCliConfig | null | undefined,
-  ref: string,
-): {
-  config: StoredCliConfig;
-  url: string;
-  alias: string | null;
-  previousDefaultUrl: string | null;
-};
-
 export function removeSiteConfig(
   stored: StoredCliConfig | null | undefined,
   ref: string,
@@ -117,7 +104,6 @@ export function removeSiteConfig(
   config: StoredCliConfig;
   removedUrl: string;
   removedAlias: string | null;
-  nextDefaultUrl: string | null;
 };
 
 export function normalizePartialSiteFeatures(
