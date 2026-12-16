@@ -69,18 +69,21 @@ import {
   sha256Hex,
 } from "./version.mjs";
 import {
+  computePostSyncHash,
   detectImageMime,
   extractPostFromMarkdown,
   findLocalImages,
   formatPostMarkdown,
   isLivePostStatus,
   MAX_IMAGE_BYTES,
+  normalizeCitationStyle,
   POST_STATUSES,
   postTitleSlug,
   publicPostPath,
   rewriteMarkdownImages,
   translationStatusOf,
 } from "./frontmatter.mjs";
+import { normalizeBodyForCompare } from "./draft-compare.mjs";
 import {
   embedCitationFrontmatter,
   extractCitationFrontmatter,
@@ -1560,6 +1563,171 @@ async function loadLinkedPostPathsForSite({
 }
 
 /**
+ * Compare normalized editable fields of a local post document against a remote working post.
+ * @param {Record<string, any>} local
+ * @param {Record<string, any>} post
+ * @returns {boolean}
+ */
+function localContentMatchesPost(local, post) {
+  if (!local || !post) return false;
+  const localTags = Array.isArray(local.tags)
+    ? local.tags.map((t) => String(t).trim()).filter(Boolean)
+    : [];
+  const postTags = Array.isArray(post.tags)
+    ? post.tags.map((t) => String(t).trim()).filter(Boolean)
+    : [];
+  return (
+    String(local.title ?? "").trim() === String(post.title ?? "").trim() &&
+    String(local.summary ?? "").trim() === String(post.summary ?? "").trim() &&
+    (local.status ?? "draft") === (post.status ?? "draft") &&
+    normalizeBodyForCompare(local.body ?? "") ===
+      normalizeBodyForCompare(post.body ?? "") &&
+    normalizeBodyForCompare(local.bibliography ?? "") ===
+      normalizeBodyForCompare(post.bibliography ?? "") &&
+    normalizeCitationStyle(local.citationStyle) ===
+      normalizeCitationStyle(post.citationStyle) &&
+    JSON.stringify(localTags) === JSON.stringify(postTags)
+  );
+}
+
+/**
+ * Read a Markdown post file and its optional sidecar `.bib` file.
+ * @param {string} mdPath
+ * @returns {Promise<ReturnType<typeof extractPostFromMarkdown> & { bibliography: string }>}
+ */
+async function readSidecarPostFile(mdPath) {
+  const raw = await readFile(mdPath, "utf8");
+  const extracted = extractPostFromMarkdown(raw);
+  const bibPath = sidecarBibPathForMarkdown(mdPath);
+  let bibliography = extracted.bibliography ?? "";
+  try {
+    bibliography = (await readFile(bibPath, "utf8")).replace(/\r\n?/g, "\n");
+  } catch {
+    // Sidecar .bib optional; legacy inline bibliography remains supported.
+  }
+  return {
+    ...extracted,
+    bibliography,
+  };
+}
+
+/**
+ * Write a Markdown post file (with optional `syncedHash`) and manage its sidecar `.bib` file.
+ * @param {string} mdPath
+ * @param {PostRecord} post
+ * @param {{ markSynced?: boolean }} [options]
+ * @returns {Promise<string | undefined>}
+ */
+async function writeSidecarPostFile(mdPath, post, options = {}) {
+  const unpacked = unpackCitations(post);
+  const toWrite =
+    options.markSynced !== false
+      ? { ...unpacked, syncedHash: computePostSyncHash(unpacked) }
+      : unpacked;
+  await mkdir(path.dirname(mdPath), { recursive: true });
+  await writeFile(mdPath, formatPostMarkdown(toWrite), "utf8");
+  const bibPath = sidecarBibPathForMarkdown(mdPath);
+  const bibText =
+    typeof unpacked?.bibliography === "string"
+      ? unpacked.bibliography.replace(/\r\n?/g, "\n").trim()
+      : "";
+  if (bibText) {
+    await writeFile(bibPath, `${bibText}\n`, "utf8");
+    return bibPath;
+  }
+  await unlink(bibPath).catch(() => {});
+  return undefined;
+}
+
+/**
+ * Update cached binding metadata in Studio's `post-links.json` when present.
+ * @param {{
+ *   postLinksPath: string,
+ *   siteBaseUrl: string,
+ *   postId: string,
+ *   working: PostRecord,
+ *   savedPost: PostRecord,
+ * }} params
+ * @returns {Promise<{ matched: boolean, bindingCount: number, localFilePath: string | null }>}
+ */
+async function updateLinkedBindingForSite({
+  postLinksPath,
+  siteBaseUrl,
+  postId,
+  working,
+  savedPost,
+}) {
+  if (!postLinksPath || !postId) {
+    return { matched: false, bindingCount: 0, localFilePath: null };
+  }
+  let raw;
+  try {
+    raw = await readFile(postLinksPath, "utf8");
+  } catch {
+    return { matched: false, bindingCount: 0, localFilePath: null };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { matched: false, bindingCount: 0, localFilePath: null };
+  }
+  if (!parsed || typeof parsed !== "object" || !parsed.records || typeof parsed.records !== "object") {
+    return { matched: false, bindingCount: 0, localFilePath: null };
+  }
+  const targetSite = normalizeBaseUrl(siteBaseUrl);
+  for (const rec of Object.values(parsed.records)) {
+    if (!rec || typeof rec !== "object" || !rec.bindings || typeof rec.bindings !== "object") {
+      continue;
+    }
+    for (const [rawSite, binding] of Object.entries(rec.bindings)) {
+      let normalizedSite;
+      try {
+        normalizedSite = normalizeBaseUrl(rawSite);
+      } catch {
+        continue;
+      }
+      if (normalizedSite !== targetSite) continue;
+      if (String(binding?.postId ?? "").trim() !== postId) continue;
+
+      const nowIso = new Date().toISOString();
+      const nextPublicPath =
+        savedPost.publicPath ??
+        (isLivePostStatus(savedPost.status) ? publicPostPath(savedPost) : "");
+      rec.bindings[rawSite] = {
+        ...binding,
+        postId,
+        slug: savedPost.slug ?? binding.slug ?? "",
+        status: savedPost.status ?? binding.status ?? "draft",
+        publishedAt:
+          savedPost.publishedAt !== undefined
+            ? savedPost.publishedAt
+            : (binding.publishedAt ?? null),
+        publicPath: nextPublicPath,
+        updatedAt: working.updatedAt || savedPost.updatedAt || binding.updatedAt,
+        lastSyncedAt: nowIso,
+      };
+      rec.updatedAt = nowIso;
+      await writeFile(
+        postLinksPath,
+        `${JSON.stringify(parsed, null, 2)}\n`,
+        "utf8",
+      );
+      const localFilePath =
+        typeof rec.localFilePath === "string" && rec.localFilePath.trim()
+          ? path.resolve(rec.localFilePath.trim())
+          : null;
+      return {
+        matched: true,
+        bindingCount: Object.keys(rec.bindings).length,
+        localFilePath,
+      };
+    }
+  }
+  return { matched: false, bindingCount: 0, localFilePath: null };
+}
+
+/**
  * Index existing `.md` files in a pull directory by frontmatter `id` and filename.
  * @param {string} dir
  * @returns {Promise<{ existingById: Map<string, Array<{ filePath: string, filename: string, mtimeMs: number }>>, existingFileIdByName: Map<string, string | null> }>}
@@ -2876,7 +3044,7 @@ export async function runCli(argv, io = {}) {
         );
       }
 
-      const assertBridgeMatchesExplicitSite = async () => {
+      const assertBridgeMatchesExplicitSite = async (mode = "default") => {
         if (typeof flags.site !== "string" && typeof flags.url !== "string") {
           return;
         }
@@ -2885,27 +3053,90 @@ export async function runCli(argv, io = {}) {
           bridgeFilePath,
           fetchImpl,
         });
-        const bridgeUrl =
-          state &&
-          typeof state === "object" &&
-          "baseUrl" in state &&
-          typeof state.baseUrl === "string"
-            ? state.baseUrl.trim()
-            : "";
-        if (bridgeUrl) {
-          let normalizedBridgeUrl = bridgeUrl;
+        const normalizeSafe = (/** @type {unknown} */ rawUrl) => {
+          if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
           try {
-            normalizedBridgeUrl = normalizeBaseUrl(bridgeUrl);
+            return normalizeBaseUrl(rawUrl.trim());
           } catch {
-            // Keep raw string if unparsable
+            return rawUrl.trim();
           }
-          if (normalizedBridgeUrl !== targetConn.baseUrl) {
+        };
+        const normalizedBridgeUrl = normalizeSafe(
+          state && typeof state === "object" && "baseUrl" in state
+            ? state.baseUrl
+            : "",
+        );
+        if (mode === "refresh") {
+          const siteUrls = new Set();
+          if (normalizedBridgeUrl) siteUrls.add(normalizedBridgeUrl);
+          if (
+            state &&
+            typeof state === "object" &&
+            "sites" in state &&
+            Array.isArray(state.sites)
+          ) {
+            for (const entry of state.sites) {
+              const u = normalizeSafe(
+                entry && typeof entry === "object" && "url" in entry
+                  ? entry.url
+                  : "",
+              );
+              if (u) siteUrls.add(u);
+            }
+          }
+          if (siteUrls.size > 0 && !siteUrls.has(targetConn.baseUrl)) {
             throw new ApiError(
               "CONFLICT",
               `Desktop Studio is currently open on ${normalizedBridgeUrl}, not ${targetConn.baseUrl}. Run "${CLI_NAME} studio switch ${targetConn.siteAlias ?? targetConn.baseUrl}" first.`,
               409,
             );
           }
+          return;
+        }
+        if (mode === "patch") {
+          const activeDraft =
+            state &&
+            typeof state === "object" &&
+            "activeDraft" in state &&
+            state.activeDraft &&
+            typeof state.activeDraft === "object"
+              ? /** @type {Record<string, unknown>} */ (state.activeDraft)
+              : null;
+          if (activeDraft) {
+            const draftSiteUrls = new Set();
+            const addUrl = (/** @type {unknown} */ v) => {
+              const u = normalizeSafe(v);
+              if (u) draftSiteUrls.add(u);
+            };
+            addUrl(activeDraft.siteUrl);
+            if (Array.isArray(activeDraft.targetSites)) {
+              for (const s of activeDraft.targetSites) addUrl(s);
+            }
+            if (Array.isArray(activeDraft.siteBindings)) {
+              for (const b of activeDraft.siteBindings) {
+                if (b && typeof b === "object" && "siteUrl" in b) {
+                  addUrl(b.siteUrl);
+                }
+              }
+            }
+            if (draftSiteUrls.size > 0) {
+              if (!draftSiteUrls.has(targetConn.baseUrl)) {
+                throw new ApiError(
+                  "CONFLICT",
+                  `Desktop Studio active draft belongs to ${[...draftSiteUrls].join(", ")}, not ${targetConn.baseUrl}.`,
+                  409,
+                );
+              }
+              return;
+            }
+          }
+        }
+        if (normalizedBridgeUrl && normalizedBridgeUrl !== targetConn.baseUrl) {
+          throw new ApiError(
+            "CONFLICT",
+            `Desktop Studio is currently open on ${normalizedBridgeUrl}, not ${targetConn.baseUrl}. Run "${CLI_NAME} studio switch ${targetConn.siteAlias ?? targetConn.baseUrl}" first.`,
+            409,
+          );
         }
       };
 
@@ -3103,7 +3334,7 @@ export async function runCli(argv, io = {}) {
           else stdout("[dry-run] Would refresh Desktop Studio workspace.\n");
           return 0;
         }
-        await assertBridgeMatchesExplicitSite();
+        await assertBridgeMatchesExplicitSite("refresh");
         const res = await callStudioBridge("/refresh", {
           method: "POST",
           bridgeFilePath,
@@ -3179,7 +3410,7 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      await assertBridgeMatchesExplicitSite();
+      await assertBridgeMatchesExplicitSite("patch");
       const res = await callStudioBridge("/draft/patch", {
         method: "POST",
         body: patch,
@@ -3749,6 +3980,174 @@ export async function runCli(argv, io = {}) {
     }
     const client = makeClient(conn);
 
+    const hasExplicitConfigPath = Boolean(
+      (typeof flags.config === "string" && flags.config.trim()) ||
+        env.POST_CLI_CONFIG?.trim(),
+    );
+    const resolvePostLinksPath = () => {
+      if (env.POST_CLI_POST_LINKS?.trim()) {
+        return path.resolve(cwd, env.POST_CLI_POST_LINKS.trim());
+      }
+      if (conn.authSource === "config" || hasExplicitConfigPath) {
+        return path.join(
+          path.dirname(conn.configPath || resolveCliConfigPath()),
+          "post-links.json",
+        );
+      }
+      return path.join(homeDir, ".config", CONFIG_DIR_NAME, "post-links.json");
+    };
+    const resolveAutoBridgeFilePath = () => {
+      if (
+        typeof flags["bridge-file"] === "string" &&
+        flags["bridge-file"].trim()
+      ) {
+        return path.resolve(cwd, flags["bridge-file"].trim());
+      }
+      if (env.POST_CLI_BRIDGE_FILE?.trim()) {
+        return path.resolve(cwd, env.POST_CLI_BRIDGE_FILE.trim());
+      }
+      if (conn.authSource === "config" || hasExplicitConfigPath) {
+        return path.join(
+          path.dirname(conn.configPath || resolveCliConfigPath()),
+          "studio-bridge.json",
+        );
+      }
+      return path.join(
+        homeDir,
+        ".config",
+        CONFIG_DIR_NAME,
+        "studio-bridge.json",
+      );
+    };
+    const canAutoSyncLocal = () =>
+      conn.authSource === "config" ||
+      hasExplicitConfigPath ||
+      Boolean(
+        (typeof flags.dir === "string" && flags.dir.trim()) ||
+          env.POST_CLI_WORKSPACE?.trim() ||
+          env.POST_CLI_POST_LINKS?.trim(),
+      );
+    const canAutoNotifyBridge = () =>
+      conn.authSource === "config" ||
+      hasExplicitConfigPath ||
+      Boolean(
+        (typeof flags["bridge-file"] === "string" &&
+          flags["bridge-file"].trim()) ||
+          env.POST_CLI_BRIDGE_FILE?.trim(),
+      );
+
+    const notifyStudioRefreshBestEffort = async () => {
+      if (!canAutoNotifyBridge()) return;
+      const autoBridgePath = resolveAutoBridgeFilePath();
+      try {
+        const info = await readBridgeInfo(autoBridgePath);
+        if (!info) return;
+        await callStudioBridge("/refresh", {
+          method: "POST",
+          bridgeFilePath: autoBridgePath,
+          fetchImpl,
+        });
+      } catch {
+        // Best-effort notification when Desktop Studio is open
+      }
+    };
+
+    const syncLocalMirrorAfterRemoteMutation = async ({
+      savedPost,
+      previousRemotePost = null,
+      createMirrorIfMissing = false,
+      skipPath = null,
+      skipNotify = false,
+    }) => {
+      try {
+        if (canAutoSyncLocal() && savedPost?.id) {
+          const postId = String(savedPost.id).trim();
+          const working =
+            isLivePostStatus(savedPost.status) && savedPost.draft
+              ? overlayDraft(savedPost)
+              : unpackCitations(savedPost);
+          const prevWorking = previousRemotePost
+            ? isLivePostStatus(previousRemotePost.status) &&
+              previousRemotePost.draft
+              ? overlayDraft(previousRemotePost)
+              : unpackCitations(previousRemotePost)
+            : null;
+          const resolvedSkip = skipPath ? path.resolve(skipPath) : null;
+          const postLinksPath = resolvePostLinksPath();
+          const linkInfo = await updateLinkedBindingForSite({
+            postLinksPath,
+            siteBaseUrl: conn.baseUrl,
+            postId,
+            working,
+            savedPost,
+          });
+
+          /** @type {string | null} */
+          let targetPath = null;
+          let isNewCreateFile = false;
+
+          if (linkInfo.matched) {
+            if (linkInfo.bindingCount <= 1 && linkInfo.localFilePath) {
+              targetPath = linkInfo.localFilePath;
+            }
+          } else {
+            const siteDir = await resolveCliPostDir(conn);
+            if (await pathExists(siteDir)) {
+              const { existingById, existingFileIdByName } =
+                await scanExistingPullDir(siteDir);
+              const candidates = existingById.get(postId);
+              if (candidates && candidates.length > 0) {
+                const expectedSlugFilename = `${sanitizePullSlugBase(working)}.md`;
+                targetPath = pickExistingMatchById(
+                  candidates,
+                  expectedSlugFilename,
+                ).filePath;
+              } else if (createMirrorIfMissing) {
+                const usedNames = new Set(existingFileIdByName.keys());
+                targetPath = path.join(
+                  siteDir,
+                  pickPullFilename(working, usedNames),
+                );
+                isNewCreateFile = true;
+              }
+            }
+          }
+
+          if (
+            targetPath &&
+            (!resolvedSkip || path.resolve(targetPath) !== resolvedSkip)
+          ) {
+            if (isNewCreateFile) {
+              await writeSidecarPostFile(targetPath, working, {
+                markSynced: true,
+              });
+            } else if (await pathExists(targetPath)) {
+              const localDoc = await readSidecarPostFile(targetPath);
+              const hasRecordedHash =
+                typeof localDoc.syncedHash === "string" &&
+                localDoc.syncedHash.trim().length > 0;
+              const isClean = hasRecordedHash
+                ? computePostSyncHash(localDoc) ===
+                  localDoc.syncedHash.trim()
+                : (prevWorking !== null &&
+                    localContentMatchesPost(localDoc, prevWorking)) ||
+                  localContentMatchesPost(localDoc, working);
+              if (isClean) {
+                await writeSidecarPostFile(targetPath, working, {
+                  markSynced: true,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Best-effort local mirror sync; never fail a succeeded remote API write
+      }
+      if (!skipNotify) {
+        await notifyStudioRefreshBestEffort();
+      }
+    };
+
     // ------------------------------------------------------------------
     // list / ls
     // ------------------------------------------------------------------
@@ -4061,6 +4460,10 @@ export async function runCli(argv, io = {}) {
       const saved = await client.updatePost(existing.id ?? "", payload);
 
       const enriched = enrichPost(saved);
+      await syncLocalMirrorAfterRemoteMutation({
+        savedPost: enriched,
+        previousRemotePost: existing,
+      });
       if (jsonMode) {
         emitJson({
           ok: true,
@@ -4117,6 +4520,10 @@ export async function runCli(argv, io = {}) {
           draftPayload,
         );
         const enriched = enrichPost(saved);
+        await syncLocalMirrorAfterRemoteMutation({
+          savedPost: enriched,
+          previousRemotePost: existing,
+        });
         if (jsonMode) {
           emitJson({
             ok: true,
@@ -4159,6 +4566,10 @@ export async function runCli(argv, io = {}) {
       }
       const saved = await client.updatePost(existing.id ?? "", payload);
       const enriched = enrichPost(saved);
+      await syncLocalMirrorAfterRemoteMutation({
+        savedPost: enriched,
+        previousRemotePost: existing,
+      });
       if (jsonMode) {
         emitJson({
           ok: true,
@@ -4200,6 +4611,10 @@ export async function runCli(argv, io = {}) {
       const saved = await client.createPost(payload);
 
       const enriched = enrichPost(saved);
+      await syncLocalMirrorAfterRemoteMutation({
+        savedPost: enriched,
+        createMirrorIfMissing: true,
+      });
       if (jsonMode) {
         emitJson({ ok: true, post: enriched, uploads });
       } else {
@@ -4260,6 +4675,10 @@ export async function runCli(argv, io = {}) {
       const saved = await client.updatePost(existing.id ?? "", payload);
 
       const enriched = enrichPost(saved);
+      await syncLocalMirrorAfterRemoteMutation({
+        savedPost: enriched,
+        previousRemotePost: existing,
+      });
       if (jsonMode) {
         emitJson({ ok: true, post: enriched, uploads });
       } else {
@@ -4324,6 +4743,10 @@ export async function runCli(argv, io = {}) {
       }
       const saved = await client.updatePost(existing.id ?? "", payload);
       const enriched = enrichPost(saved);
+      await syncLocalMirrorAfterRemoteMutation({
+        savedPost: enriched,
+        previousRemotePost: existing,
+      });
       if (jsonMode) {
         emitJson({
           ok: true,
@@ -4415,6 +4838,10 @@ export async function runCli(argv, io = {}) {
       }
       const saved = await client.discardPostDraft(existing.id ?? "");
       const enriched = enrichPost(saved);
+      await syncLocalMirrorAfterRemoteMutation({
+        savedPost: enriched,
+        previousRemotePost: existing,
+      });
       if (jsonMode) emitJson({ ok: true, post: enriched });
       else {
         stdout(
@@ -4450,6 +4877,7 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
       const result = await client.archivePost(existing.id ?? "");
+      await notifyStudioRefreshBestEffort();
       if (jsonMode) emitJson(result);
       else stdout(`Archived post ${result.id} (${existing.slug}).\n`);
       return 0;
@@ -4523,6 +4951,10 @@ export async function runCli(argv, io = {}) {
         patch,
       );
       const enriched = enrichPost(saved);
+      await syncLocalMirrorAfterRemoteMutation({
+        savedPost: enriched,
+        previousRemotePost: existing,
+      });
       if (jsonMode) emitJson({ ok: true, post: enriched });
       else {
         stdout(
@@ -4608,9 +5040,7 @@ export async function runCli(argv, io = {}) {
         typeof flags.dir === "string" && flags.dir.trim(),
       );
       const hasWorkspaceOverride = Boolean(env.POST_CLI_WORKSPACE?.trim());
-      const postLinksPath = env.POST_CLI_POST_LINKS?.trim()
-        ? path.resolve(cwd, env.POST_CLI_POST_LINKS.trim())
-        : path.join(path.dirname(resolveCliConfigPath()), "post-links.json");
+      const postLinksPath = resolvePostLinksPath();
       const statusSet = parsePostStatusFilter(
         typeof flags.status === "string" ? flags.status : undefined,
       );
@@ -4641,24 +5071,13 @@ export async function runCli(argv, io = {}) {
       /** @type {{ id?: string, slug?: string, file: string, reason: string }[]} */
       const skipped = [];
 
-      const writePostWithSidecarBib = async (
+      const writePostWithSidecarBib = (
         /** @type {string} */ mdPath,
         /** @type {PostRecord} */ post,
-      ) => {
-        const unpacked = unpackCitations(post);
-        await writeFile(mdPath, formatPostMarkdown(unpacked), "utf8");
-        const bibPath = sidecarBibPathForMarkdown(mdPath);
-        const bibText =
-          typeof unpacked?.bibliography === "string"
-            ? unpacked.bibliography.replace(/\r\n?/g, "\n").trim()
-            : "";
-        if (bibText) {
-          await writeFile(bibPath, `${bibText}\n`, "utf8");
-          return bibPath;
-        }
-        await unlink(bibPath).catch(() => {});
-        return undefined;
-      };
+      ) => writeSidecarPostFile(mdPath, post, { markSynced: true });
+
+      /** @type {PostRecord[]} */
+      const pulledPosts = [];
 
       for (const post of targets) {
         const effective = flags.draft ? overlayDraft(post) : unpackCitations(post);
@@ -4711,6 +5130,7 @@ export async function runCli(argv, io = {}) {
         if (!dryRun) {
           await mkdir(path.dirname(filePath), { recursive: true });
           bibFile = await writePostWithSidecarBib(filePath, effective);
+          pulledPosts.push(effective);
         } else if (
           typeof effective.bibliography === "string" &&
           effective.bibliography.trim()
@@ -4723,6 +5143,22 @@ export async function runCli(argv, io = {}) {
           file: filePath,
           ...(bibFile ? { bibFile } : {}),
         });
+      }
+
+      if (!dryRun && written.length > 0) {
+        if (canAutoSyncLocal()) {
+          for (const pulledPost of pulledPosts) {
+            if (!pulledPost.id) continue;
+            await updateLinkedBindingForSite({
+              postLinksPath,
+              siteBaseUrl: conn.baseUrl,
+              postId: String(pulledPost.id).trim(),
+              working: pulledPost,
+              savedPost: pulledPost,
+            }).catch(() => {});
+          }
+        }
+        await notifyStudioRefreshBestEffort();
       }
 
       if (jsonMode) {
@@ -4751,18 +5187,7 @@ export async function runCli(argv, io = {}) {
       /** @type {string} */ mdPath,
       /** @type {PostRecord} */ post,
     ) => {
-      const unpacked = unpackCitations(post);
-      await writeFile(mdPath, formatPostMarkdown(unpacked), "utf8");
-      const bibPath = sidecarBibPathForMarkdown(mdPath);
-      const bibText =
-        typeof unpacked?.bibliography === "string"
-          ? unpacked.bibliography.replace(/\r\n?/g, "\n").trim()
-          : "";
-      if (bibText) {
-        await writeFile(bibPath, `${bibText}\n`, "utf8");
-      } else {
-        await unlink(bibPath).catch(() => {});
-      }
+      await writeSidecarPostFile(mdPath, post, { markSynced: true });
     };
 
     const readPostWithSidecarBib = async (/** @type {string} */ absPath) => {
@@ -4967,6 +5392,18 @@ export async function runCli(argv, io = {}) {
       for (const relFile of positionals) {
         results.push(await pushSingleFile(path.resolve(cwd, relFile)));
       }
+      if (!dryRun) {
+        for (const item of results) {
+          if (item.post) {
+            await syncLocalMirrorAfterRemoteMutation({
+              savedPost: item.post,
+              skipPath: item.file,
+              skipNotify: true,
+            });
+          }
+        }
+        await notifyStudioRefreshBestEffort();
+      }
       if (jsonMode) {
         emitJson({ ok: true, ...(dryRun ? { dryRun: true } : {}), results });
       } else {
@@ -5149,6 +5586,10 @@ export async function runCli(argv, io = {}) {
       await unlink(tmpPath).catch(() => {});
 
       const enriched = enrichPost(saved);
+      await syncLocalMirrorAfterRemoteMutation({
+        savedPost: enriched,
+        previousRemotePost: existing,
+      });
       if (jsonMode) {
         emitJson({ ok: true, changed: true, post: enriched, uploads });
       } else {
@@ -5240,6 +5681,12 @@ export async function runCli(argv, io = {}) {
       if (flags.push) {
         const pushed = await pushSingleFile(targetPath);
         pushedPost = pushed.post;
+        if (pushedPost) {
+          await syncLocalMirrorAfterRemoteMutation({
+            savedPost: pushedPost,
+            skipPath: targetPath,
+          });
+        }
       }
 
       if (jsonMode) {
