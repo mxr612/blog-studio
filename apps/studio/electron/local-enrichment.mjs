@@ -9,6 +9,7 @@ import {
   isLivePostStatus,
   publicPostPath,
 } from "@mxr612/blog-cli/frontmatter";
+import { isWechatSiteUrl } from "@mxr612/blog-cli/site-utils";
 import {
   defaultAgentSettingsPath,
   readAgentSettings,
@@ -476,8 +477,10 @@ export function createLocalEnrichmentManager(deps) {
     if (!record || !enrichment) return;
 
     const liveBindings = Object.entries(record.bindings ?? {}).filter(
-      ([, binding]) =>
-        binding?.postId && isLivePostStatus(binding.status ?? "draft"),
+      ([siteUrl, binding]) =>
+        !isWechatSiteUrl(siteUrl) &&
+        binding?.postId &&
+        isLivePostStatus(binding.status ?? "draft"),
     );
     if (liveBindings.length === 0) return;
 

@@ -14,6 +14,18 @@ const DRAFT_SLUG_PATTERN =
   /^draft-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
+ * @typedef {Object} PostWechatMeta
+ * @property {string} [author]
+ * @property {string} [digest]
+ * @property {string} [coverImage]
+ * @property {"classic" | "lapis" | "warm" | "minimal" | "academic"} [theme]
+ * @property {string} [contentSourceUrl]
+ * @property {boolean} [needOpenComment]
+ * @property {boolean} [onlyFansCanComment]
+ * @property {boolean} [footnoteLinks]
+ */
+
+/**
  * @typedef {Object} PostLinkBindingEntry
  * @property {string} postId
  * @property {string} [slug]
@@ -22,6 +34,12 @@ const DRAFT_SLUG_PATTERN =
  * @property {string} [publicPath]
  * @property {string} [updatedAt]
  * @property {string} [lastSyncedAt]
+ * @property {string} [syncedLocalHash]
+ * @property {string} [thumbMediaId]
+ * @property {string} [thumbUrl]
+ * @property {string} [coverHash]
+ * @property {"draft" | "published"} [remoteKind]
+ * @property {string} [remoteUrl]
  */
 
 /**
@@ -58,6 +76,7 @@ const DRAFT_SLUG_PATTERN =
  * @property {Record<string, Record<string, string>>} [uploadedAssets]
  * @property {PostLinkEnrichmentCache} [enrichment]
  * @property {PostLinkPendingEnrichment | null} [pendingEnrichment]
+ * @property {PostWechatMeta} [wechatMeta]
  * @property {string} updatedAt
  */
 
@@ -229,7 +248,71 @@ function normalizeBindingEntry(rawBinding) {
   if (typeof obj.lastSyncedAt === "string" && obj.lastSyncedAt.trim()) {
     entry.lastSyncedAt = obj.lastSyncedAt.trim();
   }
+  if (typeof obj.syncedLocalHash === "string" && obj.syncedLocalHash.trim()) {
+    entry.syncedLocalHash = obj.syncedLocalHash.trim();
+  }
+  if (typeof obj.thumbMediaId === "string" && obj.thumbMediaId.trim()) {
+    entry.thumbMediaId = obj.thumbMediaId.trim();
+  }
+  if (typeof obj.thumbUrl === "string" && obj.thumbUrl.trim()) {
+    entry.thumbUrl = obj.thumbUrl.trim();
+  }
+  if (typeof obj.coverHash === "string" && obj.coverHash.trim()) {
+    entry.coverHash = obj.coverHash.trim();
+  }
+  if (obj.remoteKind === "draft" || obj.remoteKind === "published") {
+    entry.remoteKind = obj.remoteKind;
+  }
+  if (typeof obj.remoteUrl === "string" && obj.remoteUrl.trim()) {
+    entry.remoteUrl = obj.remoteUrl.trim();
+  }
   return entry;
+}
+
+/**
+ * Normalize per-post WeChat metadata stored on a PostLinkRecord.
+ * @param {unknown} raw
+ * @returns {PostWechatMeta | undefined}
+ */
+export function normalizePostWechatMeta(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  /** @type {PostWechatMeta} */
+  const out = {};
+  if (typeof obj.author === "string" && obj.author.trim()) {
+    out.author = obj.author.trim();
+  }
+  if (typeof obj.digest === "string" && obj.digest.trim()) {
+    out.digest = obj.digest.trim();
+  }
+  if (typeof obj.coverImage === "string" && obj.coverImage.trim()) {
+    out.coverImage = obj.coverImage.trim();
+  }
+  if (
+    typeof obj.theme === "string" &&
+    ["classic", "lapis", "warm", "minimal", "academic"].includes(
+      obj.theme.trim().toLowerCase(),
+    )
+  ) {
+    out.theme = /** @type {PostWechatMeta["theme"]} */ (
+      obj.theme.trim().toLowerCase()
+    );
+  }
+  if (typeof obj.contentSourceUrl === "string" && obj.contentSourceUrl.trim()) {
+    out.contentSourceUrl = obj.contentSourceUrl.trim();
+  }
+  if (typeof obj.needOpenComment === "boolean") {
+    out.needOpenComment = obj.needOpenComment;
+  }
+  if (typeof obj.onlyFansCanComment === "boolean") {
+    out.onlyFansCanComment = obj.onlyFansCanComment;
+  }
+  if (typeof obj.footnoteLinks === "boolean") {
+    out.footnoteLinks = obj.footnoteLinks;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
@@ -407,6 +490,7 @@ function normalizeRecord(docId, rawRecord) {
   const uploadedAssets = normalizeUploadedAssets(obj.uploadedAssets);
   const enrichment = normalizeEnrichmentCache(obj.enrichment);
   const pendingEnrichment = normalizePendingEnrichment(obj.pendingEnrichment);
+  const wechatMeta = normalizePostWechatMeta(obj.wechatMeta);
   const slug =
     normalizeSharedSlug(obj.slug) || pickCanonicalSlug({ bindings });
   const updatedAt =
@@ -423,6 +507,7 @@ function normalizeRecord(docId, rawRecord) {
     ...(uploadedAssets ? { uploadedAssets } : {}),
     ...(enrichment ? { enrichment } : {}),
     ...(pendingEnrichment ? { pendingEnrichment } : {}),
+    ...(wechatMeta ? { wechatMeta } : {}),
     updatedAt,
   };
 }
@@ -812,6 +897,31 @@ export function recordUploadedAsset(store, params) {
   record.uploadedAssets[siteUrl][rawKey] = remoteUrl;
   record.updatedAt = new Date().toISOString();
   return true;
+}
+
+/**
+ * Update per-post WeChat publishing metadata on a record.
+ * @param {PostLinksStore} store
+ * @param {{
+ *   docId?: string | null,
+ *   localFilePath?: string | null,
+ *   wechatMeta: PostWechatMeta | null | undefined,
+ * }} params
+ * @returns {PostLinkRecord | null}
+ */
+export function setRecordWechatMeta(store, params) {
+  const record =
+    findRecordByDocId(store, params.docId) ??
+    findRecordByLocalPath(store, params.localFilePath);
+  if (!record) return null;
+  const normalized = normalizePostWechatMeta(params.wechatMeta);
+  if (normalized) {
+    record.wechatMeta = normalized;
+  } else {
+    delete record.wechatMeta;
+  }
+  record.updatedAt = new Date().toISOString();
+  return record;
 }
 
 /**
