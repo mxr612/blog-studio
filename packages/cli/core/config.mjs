@@ -21,7 +21,6 @@ import {
   SITE_FEATURE_KEYS,
   siteDisplayName,
   siteHostLabel,
-  switchDefaultSite,
   updateSiteFeatures,
   upsertSiteConfig,
 } from "./site-utils.mjs";
@@ -44,7 +43,6 @@ export {
   SITE_FEATURE_KEYS,
   siteDisplayName,
   siteHostLabel,
-  switchDefaultSite,
   updateSiteFeatures,
   upsertSiteConfig,
 };
@@ -66,7 +64,6 @@ export {
 
 /**
  * @typedef {Object} StoredCliConfig
- * @property {string} [defaultUrl]
  * @property {Record<string, SiteCredentials>} sites
  */
 
@@ -274,17 +271,7 @@ export async function readConfig(configPath) {
     sites[key] = normalizeStoredSiteEntry(rawCreds);
   }
 
-  let defaultUrl;
-  if (typeof record.defaultUrl === "string" && record.defaultUrl.trim()) {
-    try {
-      defaultUrl = normalizeBaseUrl(record.defaultUrl);
-    } catch {
-      defaultUrl = record.defaultUrl.trim();
-    }
-  }
-
   return {
-    ...(defaultUrl ? { defaultUrl } : {}),
     sites,
   };
 }
@@ -306,7 +293,6 @@ export async function writeConfig(configPath, data) {
   }
   const payload = `${JSON.stringify(
     {
-      ...(data.defaultUrl ? { defaultUrl: data.defaultUrl } : {}),
       sites: normalizedSites,
     },
     null,
@@ -484,12 +470,25 @@ export async function resolveConnection({
     }).url;
   } else if (env.POST_CLI_URL?.trim()) {
     baseUrl = normalizeBaseUrl(env.POST_CLI_URL.trim());
-  } else if (stored.defaultUrl) {
-    baseUrl = normalizeBaseUrl(stored.defaultUrl);
   } else {
-    baseUrl = normalizeBaseUrl(
-      `http://127.0.0.1:${dotEnv.APP_PORT?.trim() || "3000"}`,
-    );
+    const savedUrls = Object.keys(stored.sites);
+    if (savedUrls.length === 1 && savedUrls[0]) {
+      baseUrl = normalizeBaseUrl(savedUrls[0]);
+    } else if (savedUrls.length > 1) {
+      const siteHints = Object.entries(stored.sites)
+        .map(([u, c]) => (c?.alias?.trim() ? `${c.alias.trim()} (${u})` : u))
+        .join(", ");
+      throw Object.assign(
+        new Error(
+          `Multiple sites are configured (${siteHints}). Specify --site <alias|url>, --url <url>, or POST_CLI_SITE.`,
+        ),
+        { code: "USAGE_ERROR", status: 400 },
+      );
+    } else {
+      baseUrl = normalizeBaseUrl(
+        `http://127.0.0.1:${dotEnv.APP_PORT?.trim() || "3000"}`,
+      );
+    }
   }
 
   /** @type {string | undefined} */
