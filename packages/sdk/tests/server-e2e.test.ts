@@ -9,11 +9,17 @@ import {
 } from "../src/protocol/index.js";
 import {
   ApiHttpError,
+  authenticateAdminRequest,
   contentHash,
   createBlogServer,
+  createSessionToken,
   normalizePostSlugInput,
   renderMarkdownWithCitations,
   resolvePostSlug,
+  SESSION_LIFETIME_MS,
+  SESSION_REFRESH_THRESHOLD_MS,
+  sessionIssuedAt,
+  sessionNeedsRefresh,
 } from "../src/server/index.js";
 import {
   createStoreOnlyUploadAdapter,
@@ -954,5 +960,166 @@ describe("Protocol v3 server E2E (MemoryBlogStore)", () => {
     expect(protectedPost.translations.zh.summarySource).toBe("author");
     expect(protectedPost.translations.en.title).toBe("Translated Title #2");
     expect(protectedPost.translations.en.summary).toBe("Translated Author Summary");
+  });
+
+  it("supports sliding session refresh after 24h without emitting Set-Cookie on fresh, public, or bearer requests", async () => {
+    const store = new MemoryBlogStore();
+    const secret = "sliding-refresh-secret-value";
+    const now = Date.UTC(2026, 11, 16, 12, 0, 0);
+
+    // 1. Unit assertions for sessionIssuedAt, sessionNeedsRefresh, and authenticateAdminRequest
+    const freshToken = createSessionToken("admin", secret, now - 60 * 60 * 1000); // 1h ago
+    const thresholdToken = createSessionToken(
+      "admin",
+      secret,
+      now - SESSION_REFRESH_THRESHOLD_MS,
+    ); // exactly 24h ago
+    const expiredToken = createSessionToken(
+      "admin",
+      secret,
+      now - SESSION_LIFETIME_MS - 1000,
+    );
+
+    expect(sessionIssuedAt(freshToken)).toBe(now - 60 * 60 * 1000);
+    expect(sessionIssuedAt("admin:12345")).toBe(12345);
+    expect(sessionIssuedAt("invalid")).toBeNull();
+
+    expect(sessionNeedsRefresh(freshToken, now)).toBe(false);
+    expect(sessionNeedsRefresh(thresholdToken, now)).toBe(true);
+    expect(sessionNeedsRefresh(expiredToken, now)).toBe(false);
+
+    const authConfig = {
+      username: "admin",
+      password: "secret-password",
+      apiToken: "bearer-secret-123",
+      sessionSecret: secret,
+    };
+
+    expect(
+      authenticateAdminRequest(
+        new Request("https://example.com/api/admin/posts", {
+          headers: { cookie: `admin_session=${encodeURIComponent(freshToken)}` },
+        }),
+        authConfig,
+        secret,
+        now,
+      ),
+    ).toEqual({
+      username: "admin",
+      authType: "cookie",
+      issuedAt: now - 60 * 60 * 1000,
+      needsRefresh: false,
+    });
+
+    expect(
+      authenticateAdminRequest(
+        new Request("https://example.com/api/admin/posts", {
+          headers: { cookie: `admin_session=${encodeURIComponent(thresholdToken)}` },
+        }),
+        authConfig,
+        secret,
+        now,
+      ),
+    ).toEqual({
+      username: "admin",
+      authType: "cookie",
+      issuedAt: now - SESSION_REFRESH_THRESHOLD_MS,
+      needsRefresh: true,
+    });
+
+    expect(
+      authenticateAdminRequest(
+        new Request("https://example.com/api/admin/posts", {
+          headers: { cookie: `admin_session=${encodeURIComponent(expiredToken)}` },
+        }),
+        authConfig,
+        secret,
+        now,
+      ),
+    ).toBeNull();
+
+    expect(
+      authenticateAdminRequest(
+        new Request("https://example.com/api/admin/posts", {
+          headers: { authorization: "Bearer bearer-secret-123" },
+        }),
+        authConfig,
+        secret,
+        now,
+      ),
+    ).toEqual({
+      username: "admin",
+      authType: "bearer",
+      needsRefresh: false,
+    });
+
+    // 2. Router E2E assertions
+    const server = createBlogServer({
+      store,
+      auth: authConfig,
+    });
+
+    // Fresh cookie -> no Set-Cookie on admin route
+    const currentNow = Date.now();
+    const liveFresh = createSessionToken("admin", secret, currentNow - 3600_000);
+    const freshAdminRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        method: "GET",
+        headers: { cookie: `admin_session=${encodeURIComponent(liveFresh)}` },
+      }),
+    );
+    expect(freshAdminRes.status).toBe(200);
+    expect(freshAdminRes.headers.get("set-cookie")).toBeNull();
+
+    // Aged (>=24h, <7d) cookie on admin route -> emits refreshed Set-Cookie + Cache-Control: no-store
+    const liveAged = createSessionToken(
+      "admin",
+      secret,
+      currentNow - 2 * SESSION_REFRESH_THRESHOLD_MS,
+    );
+    const agedAdminRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        method: "GET",
+        headers: { cookie: `admin_session=${encodeURIComponent(liveAged)}` },
+      }),
+    );
+    expect(agedAdminRes.status).toBe(200);
+    expect(agedAdminRes.headers.get("cache-control")).toBe("no-store");
+    const refreshedSetCookie = agedAdminRes.headers.get("set-cookie") ?? "";
+    const match = /admin_session=([^;]+)/.exec(refreshedSetCookie);
+    expect(match?.[1]).toBeTruthy();
+    const refreshedToken = decodeURIComponent(match![1]!);
+    expect(refreshedToken).not.toBe(liveAged);
+    expect(sessionIssuedAt(refreshedToken)!).toBeGreaterThanOrEqual(currentNow);
+
+    // Refreshed cookie authenticates cleanly and does not immediately trigger another refresh
+    const followupRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        method: "GET",
+        headers: { cookie: `admin_session=${encodeURIComponent(refreshedToken)}` },
+      }),
+    );
+    expect(followupRes.status).toBe(200);
+    expect(followupRes.headers.get("set-cookie")).toBeNull();
+
+    // Aged cookie on public route -> must NOT emit Set-Cookie
+    const agedPublicRes = await server.handle(
+      new Request("https://example.com/api/posts", {
+        method: "GET",
+        headers: { cookie: `admin_session=${encodeURIComponent(liveAged)}` },
+      }),
+    );
+    expect(agedPublicRes.status).toBe(200);
+    expect(agedPublicRes.headers.get("set-cookie")).toBeNull();
+
+    // Bearer auth on admin route -> must NOT emit Set-Cookie
+    const bearerRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        method: "GET",
+        headers: { authorization: "Bearer bearer-secret-123" },
+      }),
+    );
+    expect(bearerRes.status).toBe(200);
+    expect(bearerRes.headers.get("set-cookie")).toBeNull();
   });
 });

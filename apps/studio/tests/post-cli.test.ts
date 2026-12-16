@@ -3933,4 +3933,73 @@ describe("CLI commands integration", () => {
     expect(postBFile).toBe(path.join(customDir, `my-local-draft-${postB.id!.slice(-6)}.md`));
     expect(await readFile(postBFile!, "utf8")).toContain("Remote postB body.");
   });
+
+  it("persists refreshed session cookie to config.json on sliding refresh", async () => {
+    const dir = await makeTempDir();
+    const cfgPath = path.join(dir, "cfg", "config.json");
+    const siteUrl = "https://www.psychoscales.com";
+    const hexSig = "b".repeat(64);
+    const oldCookie = `admin:1796000000.${hexSig}`;
+    const freshCookie = `admin:1797380000.${hexSig}`;
+    const oldUpdatedAt = "2026-12-08T20:12:19.091Z";
+
+    await mkdir(path.dirname(cfgPath), { recursive: true });
+    await writeFile(
+      cfgPath,
+      JSON.stringify(
+        {
+          defaultUrl: siteUrl,
+          sites: {
+            [siteUrl]: {
+              alias: "php",
+              cookie: oldCookie,
+              username: "admin",
+              updatedAt: oldUpdatedAt,
+              detectedFeatures: { posts: true, comments: true, links: false },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const fetchImpl: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (
+        url.pathname === "/api/admin/posts" &&
+        headers.Cookie === `admin_session=${oldCookie}`
+      ) {
+        return new Response(JSON.stringify([samplePost]), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            "set-cookie": `admin_session=${freshCookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800`,
+          },
+        });
+      }
+      return new Response(JSON.stringify({ statusMessage: "Unauthorized" }), {
+        status: 401,
+      });
+    };
+
+    const res = await execCli(["list", "--config", cfgPath, "--json"], {
+      cwd: dir,
+      env: {},
+      fetchImpl,
+    });
+    expect(res.code).toBe(0);
+    const saved = JSON.parse(await readFile(cfgPath, "utf8"));
+    expect(saved.sites[siteUrl].cookie).toBe(freshCookie);
+    expect(saved.sites[siteUrl].alias).toBe("php");
+    expect(saved.sites[siteUrl].detectedFeatures).toEqual({
+      posts: true,
+      comments: true,
+      links: false,
+    });
+    expect(saved.sites[siteUrl].updatedAt).not.toBe(oldUpdatedAt);
+  });
 });

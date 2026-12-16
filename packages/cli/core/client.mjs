@@ -96,6 +96,7 @@ export function errorExitCode(error) {
 
 /**
  * Extract the `admin_session` cookie value from a Fetch `Response`.
+ * Ignores clearing cookies (`Max-Age=0` or negative, or empty value).
  * @param {Response} response
  * @returns {string | null}
  */
@@ -112,11 +113,127 @@ export function extractAdminSessionCookie(response) {
     if (headerValue) rawCookies = [headerValue];
   }
 
-  for (const entry of rawCookies) {
-    const match = /(?:^|,\s*)admin_session=([^;]+)/.exec(entry);
-    if (match?.[1]) return match[1].trim();
+  const candidates = rawCookies.flatMap((entry) =>
+    String(entry).split(/,\s*(?=[A-Za-z0-9_.-]+=)/),
+  );
+  for (const candidate of candidates) {
+    const match = /^admin_session=([^;]*)(.*)$/.exec(candidate.trim());
+    if (!match) continue;
+    const value = match[1]?.trim() ?? "";
+    if (!value) continue;
+    const attrs = match[2] ?? "";
+    const maxAgeMatch = /(?:^|;\s*)max-age\s*=\s*(-?\d+)/i.exec(attrs);
+    if (maxAgeMatch && Number.parseInt(maxAgeMatch[1] ?? "", 10) <= 0) {
+      continue;
+    }
+    return value;
   }
   return null;
+}
+
+/**
+ * Parse the `issuedAt` timestamp embedded in a signed `admin_session` cookie.
+ * Supports both millisecond (Node SDK) and second (PHP SDK) integer timestamps.
+ * @param {string | null | undefined} rawCookie
+ * @returns {number | null}
+ */
+export function extractSessionCookieIssuedAt(rawCookie) {
+  if (typeof rawCookie !== "string" || !rawCookie.trim()) return null;
+  let decoded = rawCookie.trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep raw token if percent-decoding fails
+  }
+  const dot = decoded.lastIndexOf(".");
+  if (dot > 0 && /^[0-9a-f]{64}$/i.test(decoded.slice(dot + 1))) {
+    decoded = decoded.slice(0, dot);
+  }
+  const colon = decoded.lastIndexOf(":");
+  if (colon < 0) return null;
+  const tsRaw = decoded.slice(colon + 1);
+  if (!tsRaw || !/^\d+$/.test(tsRaw)) return null;
+  const ts = Number(tsRaw);
+  return Number.isFinite(ts) && ts > 0 ? ts : null;
+}
+
+/**
+ * Determine whether `nextCookie` should replace `currentCookie` without
+ * regressing to an older timestamp on out-of-order responses.
+ * @param {string | null | undefined} nextCookie
+ * @param {string | null | undefined} currentCookie
+ * @returns {boolean}
+ */
+export function isNewerSessionCookie(nextCookie, currentCookie) {
+  if (typeof nextCookie !== "string" || !nextCookie.trim()) return false;
+  const nextTrimmed = nextCookie.trim();
+  const currTrimmed =
+    typeof currentCookie === "string" ? currentCookie.trim() : "";
+  if (currTrimmed && nextTrimmed === currTrimmed) return false;
+  if (!currTrimmed) return true;
+  const nextAt = extractSessionCookieIssuedAt(nextTrimmed);
+  const currAt = extractSessionCookieIssuedAt(currTrimmed);
+  if (nextAt !== null && currAt !== null) {
+    const ratio = nextAt > currAt ? nextAt / currAt : currAt / nextAt;
+    if (ratio < 100) {
+      return nextAt > currAt;
+    }
+  }
+  return true;
+}
+
+/**
+ * Pure config transition for persisting an updated or refreshed session cookie.
+ * When `reason === "refresh"`, guards against resurrecting logged-out sites,
+ * overwriting Bearer tokens, or regressing to older/equal cookies.
+ * @param {any} storedConfig
+ * @param {string} baseUrl
+ * @param {string} nextCookie
+ * @param {{ reason?: "login" | "refresh", username?: string, nowIso?: string }} [options]
+ * @returns {{ changed: boolean, config: any }}
+ */
+export function applySiteCookieUpdate(
+  storedConfig,
+  baseUrl,
+  nextCookie,
+  { reason = "login", username, nowIso } = {},
+) {
+  const normalizedUrl = normalizeBaseUrl(baseUrl);
+  const sites =
+    storedConfig?.sites &&
+    typeof storedConfig.sites === "object" &&
+    !Array.isArray(storedConfig.sites)
+      ? storedConfig.sites
+      : {};
+  const existing = Object.hasOwn(sites, normalizedUrl)
+    ? sites[normalizedUrl]
+    : null;
+  if (reason === "refresh") {
+    if (
+      !existing ||
+      existing.token?.trim() ||
+      !existing.cookie?.trim() ||
+      !isNewerSessionCookie(nextCookie, existing.cookie)
+    ) {
+      return { changed: false, config: storedConfig };
+    }
+  }
+  const nextSites = {
+    ...sites,
+    [normalizedUrl]: {
+      ...(existing ?? {}),
+      cookie: nextCookie,
+      ...(username ? { username } : {}),
+      updatedAt: nowIso ?? new Date().toISOString(),
+    },
+  };
+  return {
+    changed: true,
+    config: {
+      ...(storedConfig ?? {}),
+      sites: nextSites,
+    },
+  };
 }
 
 /**
@@ -655,6 +772,7 @@ function httpStatusToApiError(status, fallbackMessage, body) {
  *   password?: string,
  *   fetchImpl?: typeof globalThis.fetch,
  *   onCookieUpdate?: (cookie: string) => void | Promise<void>,
+ *   onCookieRefresh?: (cookie: string) => void | Promise<void>,
  * }} config
  */
 export function createPostsClient(config) {
@@ -805,6 +923,22 @@ export function createPostsClient(config) {
         `HTTP ${response.status} ${response.statusText || "error"}`,
         errBody,
       );
+    }
+
+    if (!token) {
+      const refreshedCookie = extractAdminSessionCookie(response);
+      if (refreshedCookie && isNewerSessionCookie(refreshedCookie, cookie)) {
+        cookie = refreshedCookie;
+        try {
+          if (typeof config.onCookieRefresh === "function") {
+            await config.onCookieRefresh(refreshedCookie);
+          } else {
+            await config.onCookieUpdate?.(refreshedCookie);
+          }
+        } catch {
+          // Refresh persistence is best-effort; never fail a succeeded request
+        }
+      }
     }
 
     const headerCliVersion = readProtocolHeader(response.headers, "cli-version");

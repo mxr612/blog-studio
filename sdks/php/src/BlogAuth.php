@@ -15,6 +15,7 @@ final class BlogAuth
 {
     public const COOKIE_NAME = 'admin_session';
     public const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+    public const SESSION_REFRESH_THRESHOLD_SECONDS = 60 * 60 * 24;
 
     private readonly AdminAuthenticatorInterface $authenticator;
     private ?string $ephemeralSecret = null;
@@ -62,7 +63,7 @@ final class BlogAuth
     }
 
     /**
-     * @return array{username:string,authType:'session'}|null
+     * @return array{username:string,authType:'session',issuedAt:int,needsRefresh:bool}|null
      */
     public function verifySessionToken(?string $rawCookie, ?int $nowSeconds = null): ?array
     {
@@ -85,17 +86,40 @@ final class BlogAuth
             return null;
         }
         $username = substr($payload, 0, $colonPos);
-        $issuedAt = (int) substr($payload, $colonPos + 1);
+        $issuedStr = substr($payload, $colonPos + 1);
+        if ($issuedStr === '' || !ctype_digit($issuedStr)) {
+            return null;
+        }
+        $issuedAt = (int) $issuedStr;
         $now = $nowSeconds ?? time();
-        if ($issuedAt <= 0 || ($now - $issuedAt) > self::SESSION_TTL_SECONDS) {
+        if ($issuedAt <= 0 || $issuedAt > ($now + 60) || ($now - $issuedAt) > self::SESSION_TTL_SECONDS) {
             return null;
         }
 
-        return ['username' => $username, 'authType' => 'session'];
+        return [
+            'username' => $username,
+            'authType' => 'session',
+            'issuedAt' => $issuedAt,
+            'needsRefresh' => ($now - $issuedAt) >= self::SESSION_REFRESH_THRESHOLD_SECONDS,
+        ];
+    }
+
+    public function sessionNeedsRefresh(
+        ?string $rawCookie,
+        ?int $nowSeconds = null,
+        int $thresholdSeconds = self::SESSION_REFRESH_THRESHOLD_SECONDS,
+    ): bool {
+        $verified = $this->verifySessionToken($rawCookie, $nowSeconds);
+        if ($verified === null) {
+            return false;
+        }
+        $now = $nowSeconds ?? time();
+
+        return ($now - $verified['issuedAt']) >= $thresholdSeconds;
     }
 
     /**
-     * @return array{username:string,authType:'bearer'}|null
+     * @return array{username:string,authType:'bearer',needsRefresh:bool}|null
      */
     public function authenticateBearer(?string $authHeader): ?array
     {
@@ -110,15 +134,15 @@ final class BlogAuth
             return null;
         }
 
-        return ['username' => 'api', 'authType' => 'bearer'];
+        return ['username' => 'api', 'authType' => 'bearer', 'needsRefresh' => false];
     }
 
     /**
      * @param array<string,mixed> $server
      * @param array<string,mixed> $cookies
-     * @return array{username:string,authType:'bearer'|'session'}|null
+     * @return array{username:string,authType:'bearer',needsRefresh:bool}|array{username:string,authType:'session',issuedAt:int,needsRefresh:bool}|null
      */
-    public function authenticateRequest(array $server, array $cookies = []): ?array
+    public function authenticateRequest(array $server, array $cookies = [], ?int $nowSeconds = null): ?array
     {
         $authHeader = $server['HTTP_AUTHORIZATION'] ?? $server['REDIRECT_HTTP_AUTHORIZATION'] ?? null;
         if (!is_string($authHeader) && isset($server['HTTP_COOKIE']) && is_string($server['HTTP_COOKIE'])) {
@@ -136,7 +160,7 @@ final class BlogAuth
             $rawCookie = $parsedCookies[self::COOKIE_NAME] ?? null;
         }
 
-        return $this->verifySessionToken(is_string($rawCookie) ? $rawCookie : null);
+        return $this->verifySessionToken(is_string($rawCookie) ? $rawCookie : null, $nowSeconds);
     }
 
     public function verifyCredentials(string $username, string $password): bool

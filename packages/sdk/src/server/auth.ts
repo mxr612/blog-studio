@@ -4,20 +4,47 @@ import type { BlogAdminAuthConfig } from "./types.js";
 
 export const ADMIN_COOKIE_NAME = "admin_session";
 export const SESSION_LIFETIME_MS = 60 * 60 * 24 * 7 * 1000;
+export const SESSION_REFRESH_THRESHOLD_MS = 60 * 60 * 24 * 1000;
 export const SESSION_MAX_AGE_SECONDS = SESSION_LIFETIME_MS / 1000;
 
-function issuedAt(value: string): number | null {
+/**
+ * Extract the millisecond `issuedAt` timestamp from a session token or payload.
+ */
+export function sessionIssuedAt(tokenOrValue: string): number | null {
+  if (!tokenOrValue) return null;
+  let value = tokenOrValue;
+  const dot = value.lastIndexOf(".");
+  if (dot > 0 && /^[0-9a-f]{64}$/i.test(value.slice(dot + 1))) {
+    value = value.slice(0, dot);
+  }
   const colon = value.lastIndexOf(":");
   if (colon < 0) return null;
   const written = value.slice(colon + 1);
-  if (!written) return null;
+  if (!written || !/^\d+$/.test(written)) return null;
   const at = Number(written);
-  return Number.isFinite(at) ? at : null;
+  return Number.isFinite(at) && at > 0 ? at : null;
 }
 
 export function sessionIsFresh(value: string, now = Date.now()): boolean {
-  const at = issuedAt(value);
+  const at = sessionIssuedAt(value);
   return at !== null && at <= now + 60_000 && now - at < sessionLifetimeMsCheck();
+}
+
+/**
+ * Determine whether a valid session token should be slidingly refreshed.
+ */
+export function sessionNeedsRefresh(
+  tokenOrValue: string,
+  now = Date.now(),
+  thresholdMs = SESSION_REFRESH_THRESHOLD_MS,
+): boolean {
+  const at = sessionIssuedAt(tokenOrValue);
+  return (
+    at !== null &&
+    at <= now + 60_000 &&
+    now - at >= thresholdMs &&
+    now - at < SESSION_LIFETIME_MS
+  );
 }
 
 function sessionLifetimeMsCheck(): number {
@@ -132,18 +159,22 @@ export async function verifyAdminCredentials(
 export interface AuthenticatedAdmin {
   username: string;
   authType: "bearer" | "cookie";
+  issuedAt?: number;
+  needsRefresh?: boolean;
 }
 
 export function authenticateAdminRequest(
   request: Request,
   auth: BlogAdminAuthConfig,
   sessionSecret: string,
+  now = Date.now(),
 ): AuthenticatedAdmin | null {
   const authHeader = request.headers.get("authorization") ?? undefined;
   if (isValidBearerToken(authHeader, auth.apiToken)) {
     return {
       username: (auth.username ?? "admin").trim() || "admin",
       authType: "bearer",
+      needsRefresh: false,
     };
   }
   const token = extractCookieValue(
@@ -151,7 +182,13 @@ export function authenticateAdminRequest(
     ADMIN_COOKIE_NAME,
   );
   if (!token) return null;
-  const user = verifySessionToken(token, sessionSecret);
+  const user = verifySessionToken(token, sessionSecret, now);
   if (!user) return null;
-  return { username: user, authType: "cookie" };
+  const issuedAtMs = sessionIssuedAt(token);
+  return {
+    username: user,
+    authType: "cookie",
+    ...(issuedAtMs !== null ? { issuedAt: issuedAtMs } : {}),
+    needsRefresh: sessionNeedsRefresh(token, now),
+  };
 }

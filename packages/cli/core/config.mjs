@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_DIR_NAME } from "./brand.mjs";
@@ -312,8 +312,15 @@ export async function writeConfig(configPath, data) {
     null,
     2,
   )}\n`;
-  await writeFile(configPath, payload, { encoding: "utf8", mode: 0o600 });
-  await chmod(configPath, 0o600);
+  const tmpPath = `${configPath}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmpPath, payload, { encoding: "utf8", mode: 0o600 });
+    await chmod(tmpPath, 0o600);
+    await rename(tmpPath, configPath);
+  } catch (error) {
+    await unlink(tmpPath).catch(() => {});
+    throw error;
+  }
 }
 
 /** @type {readonly ["system", "light", "dark"]} */

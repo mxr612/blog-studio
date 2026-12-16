@@ -22,6 +22,7 @@ import {
 import { callStudioBridge, readBridgeInfo } from "./bridge.mjs";
 import {
   ApiError,
+  applySiteCookieUpdate,
   buildCreatePayload,
   buildDraftPayload,
   buildUpdatePayload,
@@ -1946,27 +1947,33 @@ export async function runCli(argv, io = {}) {
 
     const makeClient = (
       /** @type {Awaited<ReturnType<typeof loadConnection>>} */ conn,
-    ) =>
-      createPostsClient({
+    ) => {
+      const persistCookie = async (
+        /** @type {string} */ nextCookie,
+        /** @type {"login" | "refresh"} */ reason,
+      ) => {
+        if (conn.authSource !== "config") return;
+        const fresh = await readConfig(conn.configPath);
+        const updated = applySiteCookieUpdate(fresh, conn.baseUrl, nextCookie, {
+          reason,
+          username: conn.username,
+        });
+        if (updated.changed) {
+          await writeConfig(conn.configPath, updated.config);
+        }
+      };
+
+      return createPostsClient({
         baseUrl: conn.baseUrl,
         token: conn.token,
         cookie: conn.cookie,
         username: conn.username,
         password: conn.password,
         fetchImpl,
-        onCookieUpdate: async (nextCookie) => {
-          if (conn.authSource === "config") {
-            const fresh = await readConfig(conn.configPath);
-            fresh.sites[conn.baseUrl] = {
-              ...(fresh.sites[conn.baseUrl] ?? {}),
-              cookie: nextCookie,
-              username: conn.username,
-              updatedAt: new Date().toISOString(),
-            };
-            await writeConfig(conn.configPath, fresh);
-          }
-        },
+        onCookieUpdate: (nextCookie) => persistCookie(nextCookie, "login"),
+        onCookieRefresh: (nextCookie) => persistCookie(nextCookie, "refresh"),
       });
+    };
 
     const featuresEqual = (
       /** @type {Record<string, unknown> | null | undefined} */ a,

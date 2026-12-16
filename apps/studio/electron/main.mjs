@@ -30,6 +30,7 @@ import { createEditHistoryStore } from "@mxr612/blog-cli/edit-history";
 import { stagedDraftMatchesLive } from "@mxr612/blog-cli/draft-compare";
 import {
   ApiError,
+  applySiteCookieUpdate,
   buildCreatePayload,
   buildUpdatePayload,
   createPostsClient,
@@ -214,6 +215,7 @@ const pendingCleanupAssetPaths = new Set();
 let sessionExpiredNotice = false;
 let draftSyncQueue = Promise.resolve();
 let postLinksQueue = Promise.resolve();
+let configWriteQueue = Promise.resolve();
 /** @type {Map<string, number>} */
 const recentlyArchivedPostKeys = new Map();
 /** @type {Set<string>} */
@@ -254,6 +256,12 @@ function runWithDraftSyncLock(fn) {
 function runWithPostLinksLock(fn) {
   const next = postLinksQueue.then(fn, fn);
   postLinksQueue = next.catch(() => {});
+  return next;
+}
+
+function runWithConfigLock(fn) {
+  const next = configWriteQueue.then(fn, fn);
+  configWriteQueue = next.catch(() => {});
   return next;
 }
 
@@ -619,6 +627,20 @@ function createTimeoutFetch(timeoutMs = 10000) {
 
 async function getConnectionAndClient(overrideUrl) {
   const conn = await resolveStudioConnection(overrideUrl);
+  const persistCookie = async (nextCookie, reason) => {
+    if (conn.authSource !== "config") return;
+    await runWithConfigLock(async () => {
+      const fresh = await readConfig(conn.configPath);
+      const updated = applySiteCookieUpdate(fresh, conn.baseUrl, nextCookie, {
+        reason,
+        username: conn.username,
+      });
+      if (updated.changed) {
+        markSelfWrite(conn.configPath);
+        await writeConfig(conn.configPath, updated.config);
+      }
+    });
+  };
   const client = createPostsClient({
     baseUrl: conn.baseUrl,
     token: conn.token,
@@ -626,19 +648,8 @@ async function getConnectionAndClient(overrideUrl) {
     username: conn.username,
     password: conn.password,
     fetchImpl: createTimeoutFetch(10000),
-    onCookieUpdate: async (nextCookie) => {
-      if (conn.authSource === "config") {
-        const fresh = await readConfig(conn.configPath);
-        fresh.sites[conn.baseUrl] = {
-          ...(fresh.sites[conn.baseUrl] ?? {}),
-          cookie: nextCookie,
-          username: conn.username,
-          updatedAt: new Date().toISOString(),
-        };
-        markSelfWrite(conn.configPath);
-        await writeConfig(conn.configPath, fresh);
-      }
-    },
+    onCookieUpdate: (nextCookie) => persistCookie(nextCookie, "login"),
+    onCookieRefresh: (nextCookie) => persistCookie(nextCookie, "refresh"),
   });
   return { conn, client };
 }
@@ -656,16 +667,18 @@ async function getSiteClientContext(siteUrl) {
 async function invalidateExpiredAuthForSite(siteUrl) {
   const normalizedUrl = normalizeBaseUrl(String(siteUrl));
   const configPath = defaultConfigPath(process.env);
-  const current = await readConfig(configPath);
-  if (Object.hasOwn(current.sites, normalizedUrl)) {
-    const existing = current.sites[normalizedUrl];
-    const nextCreds = { ...existing };
-    delete nextCreds.cookie;
-    delete nextCreds.token;
-    current.sites[normalizedUrl] = nextCreds;
-    markSelfWrite(configPath);
-    await writeConfig(configPath, current);
-  }
+  await runWithConfigLock(async () => {
+    const current = await readConfig(configPath);
+    if (Object.hasOwn(current.sites, normalizedUrl)) {
+      const existing = current.sites[normalizedUrl];
+      const nextCreds = { ...existing };
+      delete nextCreds.cookie;
+      delete nextCreds.token;
+      current.sites[normalizedUrl] = nextCreds;
+      markSelfWrite(configPath);
+      await writeConfig(configPath, current);
+    }
+  });
   loggedOutEnvUrls.add(normalizedUrl);
   sessionExpiredNotice = true;
   const { conn: nextConn, view, sites } = await loadConfigViewAndConn();
@@ -1884,12 +1897,14 @@ async function loadConfigView() {
 async function performSiteSwitch(rawUrl) {
   const targetUrl = normalizeBaseUrl(String(rawUrl));
   const configPath = defaultConfigPath(process.env);
-  const current = await readConfig(configPath);
-  current.defaultUrl = targetUrl;
-  loggedOutEnvUrls.delete(targetUrl);
-  sessionExpiredNotice = false;
-  markSelfWrite(configPath);
-  await writeConfig(configPath, current);
+  await runWithConfigLock(async () => {
+    const current = await readConfig(configPath);
+    current.defaultUrl = targetUrl;
+    loggedOutEnvUrls.delete(targetUrl);
+    sessionExpiredNotice = false;
+    markSelfWrite(configPath);
+    await writeConfig(configPath, current);
+  });
   const { conn, sites, view } = await loadConfigViewAndConn();
   lastActiveBaseUrl = conn.baseUrl;
   await syncAllWorkspaceWatchers(sites);
@@ -2241,32 +2256,37 @@ function registerIpcHandlers() {
     setDefault,
     verified,
   }) {
-    const current = await readConfig(configPath);
-    const upserted = upsertSiteConfig(
-      current,
-      baseUrl,
-      {
-        ...credsPatch,
-        ...(verified.detectedFeatures
-          ? { detectedFeatures: verified.detectedFeatures }
-          : {}),
-      },
-      {
-        alias: hasAliasInput ? (normalizedAlias ?? "") : undefined,
-        setDefault,
-      },
-    );
-    let nextConfig = upserted.config;
-    if (!verified.detectedFeatures && nextConfig.sites[baseUrl]?.detectedFeatures) {
-      nextConfig = updateSiteFeatures(nextConfig, baseUrl, null, {
-        mode: "detected",
-      }).config;
-    }
-    runtimeDetectedFeatures.set(baseUrl, verified.detectedFeatures ?? null);
-    loggedOutEnvUrls.delete(baseUrl);
-    sessionExpiredNotice = false;
-    markSelfWrite(configPath);
-    await writeConfig(configPath, nextConfig);
+    await runWithConfigLock(async () => {
+      const current = await readConfig(configPath);
+      const upserted = upsertSiteConfig(
+        current,
+        baseUrl,
+        {
+          ...credsPatch,
+          ...(verified.detectedFeatures
+            ? { detectedFeatures: verified.detectedFeatures }
+            : {}),
+        },
+        {
+          alias: hasAliasInput ? (normalizedAlias ?? "") : undefined,
+          setDefault,
+        },
+      );
+      let nextConfig = upserted.config;
+      if (
+        !verified.detectedFeatures &&
+        nextConfig.sites[baseUrl]?.detectedFeatures
+      ) {
+        nextConfig = updateSiteFeatures(nextConfig, baseUrl, null, {
+          mode: "detected",
+        }).config;
+      }
+      runtimeDetectedFeatures.set(baseUrl, verified.detectedFeatures ?? null);
+      loggedOutEnvUrls.delete(baseUrl);
+      sessionExpiredNotice = false;
+      markSelfWrite(configPath);
+      await writeConfig(configPath, nextConfig);
+    });
 
     const { conn, sites, view } = await loadConfigViewAndConn();
     lastActiveBaseUrl = conn.baseUrl;
@@ -2358,26 +2378,29 @@ function registerIpcHandlers() {
     if (targetUrl) {
       const { client, conn } = await getConnectionAndClient(targetUrl);
       if (conn.cookie) await client.logout().catch(() => {});
-      let nextConfig;
-      if (Object.hasOwn(current.sites, targetUrl)) {
-        const removed = removeSiteConfig(current, targetUrl);
-        nextConfig = removed.config;
-      } else {
-        const nextDefault =
-          !current.defaultUrl || current.defaultUrl === targetUrl
-            ? Object.keys(current.sites)[0]
-            : current.defaultUrl;
-        nextConfig = {
-          ...(nextDefault ? { defaultUrl: nextDefault } : {}),
-          sites: { ...current.sites },
-        };
-      }
-      loggedOutEnvUrls.add(targetUrl);
-      runtimeDetectedFeatures.delete(targetUrl);
-      uploadedAssetUrlCacheBySite.delete(targetUrl);
-      sessionExpiredNotice = false;
-      markSelfWrite(configPath);
-      await writeConfig(configPath, nextConfig);
+      await runWithConfigLock(async () => {
+        const fresh = await readConfig(configPath);
+        let nextConfig;
+        if (Object.hasOwn(fresh.sites, targetUrl)) {
+          const removed = removeSiteConfig(fresh, targetUrl);
+          nextConfig = removed.config;
+        } else {
+          const nextDefault =
+            !fresh.defaultUrl || fresh.defaultUrl === targetUrl
+              ? Object.keys(fresh.sites)[0]
+              : fresh.defaultUrl;
+          nextConfig = {
+            ...(nextDefault ? { defaultUrl: nextDefault } : {}),
+            sites: { ...fresh.sites },
+          };
+        }
+        loggedOutEnvUrls.add(targetUrl);
+        runtimeDetectedFeatures.delete(targetUrl);
+        uploadedAssetUrlCacheBySite.delete(targetUrl);
+        sessionExpiredNotice = false;
+        markSelfWrite(configPath);
+        await writeConfig(configPath, nextConfig);
+      });
     }
     const { conn, sites, view } = await loadConfigViewAndConn();
     lastActiveBaseUrl = conn.baseUrl;
@@ -2412,17 +2435,19 @@ function registerIpcHandlers() {
           if (!siteFeaturesEqual(prevDetected, nextDetected)) {
             if (Object.hasOwn(conn.stored.sites, conn.baseUrl)) {
               const configPath = defaultConfigPath(process.env);
-              const fresh = await readConfig(configPath);
-              if (Object.hasOwn(fresh.sites, conn.baseUrl)) {
-                const updated = updateSiteFeatures(
-                  fresh,
-                  conn.baseUrl,
-                  nextDetected,
-                  { mode: "detected" },
-                );
-                markSelfWrite(configPath);
-                await writeConfig(configPath, updated.config);
-              }
+              await runWithConfigLock(async () => {
+                const fresh = await readConfig(configPath);
+                if (Object.hasOwn(fresh.sites, conn.baseUrl)) {
+                  const updated = updateSiteFeatures(
+                    fresh,
+                    conn.baseUrl,
+                    nextDetected,
+                    { mode: "detected" },
+                  );
+                  markSelfWrite(configPath);
+                  await writeConfig(configPath, updated.config);
+                }
+              });
             }
             const { sites, view } = await loadConfigViewAndConn();
             await syncAllWorkspaceWatchers(sites);
