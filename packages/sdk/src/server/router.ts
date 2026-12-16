@@ -845,13 +845,39 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         if (!adminAuth) {
           return errorJson(401, "Unauthorized", true);
         }
-        return await handleAdminRoute(
+        const response = await handleAdminRoute(
           request,
           method,
           pathname,
           url,
           adminAuth.username,
         );
+        if (
+          adminAuth.authType === "cookie" &&
+          adminAuth.needsRefresh &&
+          response.status !== 401 &&
+          !response.headers.has("set-cookie")
+        ) {
+          const refreshedToken = createSessionToken(adminAuth.username, secret);
+          const refreshedHeaders = new Headers(response.headers);
+          if (!refreshedHeaders.has("cache-control")) {
+            refreshedHeaders.set("cache-control", "no-store");
+          }
+          refreshedHeaders.append(
+            "set-cookie",
+            buildSessionCookieHeader(
+              refreshedToken,
+              SESSION_MAX_AGE_SECONDS,
+              isSecureRequest(request),
+            ),
+          );
+          return new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: refreshedHeaders,
+          });
+        }
+        return response;
       }
 
       // Public endpoints

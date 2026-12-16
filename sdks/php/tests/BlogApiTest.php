@@ -875,4 +875,87 @@ final class BlogApiTest extends TestCase
         $directPost = json_decode($directRes->body, true);
         self::assertStringStartsWith('direct-client-translation-', $directPost['slug']);
     }
+
+    public function testSlidingSessionRefresh(): void
+    {
+        $auth = new BlogAuth($this->config, $this->store);
+        $now = 1_800_000_000;
+
+        $freshToken = $auth->createSessionToken('admin', $now - 3600);
+        $agedToken = $auth->createSessionToken('admin', $now - BlogAuth::SESSION_REFRESH_THRESHOLD_SECONDS);
+        $expiredToken = $auth->createSessionToken('admin', $now - BlogAuth::SESSION_TTL_SECONDS - 10);
+
+        $freshVerified = $auth->verifySessionToken($freshToken, $now);
+        self::assertNotNull($freshVerified);
+        self::assertSame($now - 3600, $freshVerified['issuedAt']);
+        self::assertFalse($freshVerified['needsRefresh']);
+        self::assertFalse($auth->sessionNeedsRefresh($freshToken, $now));
+
+        $agedVerified = $auth->verifySessionToken($agedToken, $now);
+        self::assertNotNull($agedVerified);
+        self::assertSame($now - BlogAuth::SESSION_REFRESH_THRESHOLD_SECONDS, $agedVerified['issuedAt']);
+        self::assertTrue($agedVerified['needsRefresh']);
+        self::assertTrue($auth->sessionNeedsRefresh($agedToken, $now));
+
+        self::assertNull($auth->verifySessionToken($expiredToken, $now));
+        self::assertFalse($auth->sessionNeedsRefresh($expiredToken, $now));
+
+        $bearer = $auth->authenticateBearer('Bearer bearer-secret-token-123456');
+        self::assertNotNull($bearer);
+        self::assertFalse($bearer['needsRefresh']);
+
+        // Router tests against live time()
+        $liveNow = time();
+        $liveFresh = $auth->createSessionToken('admin', $liveNow - 3600);
+        $liveAged = $auth->createSessionToken('admin', $liveNow - 2 * BlogAuth::SESSION_REFRESH_THRESHOLD_SECONDS);
+
+        $freshRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/posts', 'HTTPS' => 'on'],
+            [],
+            [BlogAuth::COOKIE_NAME => $liveFresh]
+        );
+        self::assertSame(200, $freshRes->status);
+        self::assertArrayNotHasKey('Set-Cookie', $freshRes->headers);
+
+        $agedRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/posts', 'HTTPS' => 'on'],
+            [],
+            [BlogAuth::COOKIE_NAME => $liveAged]
+        );
+        self::assertSame(200, $agedRes->status);
+        self::assertSame('no-store', $agedRes->headers['Cache-Control'] ?? null);
+        $setCookie = $agedRes->headers['Set-Cookie'] ?? '';
+        self::assertStringContainsString('admin_session=', $setCookie);
+        self::assertStringContainsString('Secure', $setCookie);
+        self::assertSame(1, preg_match('/admin_session=([^;]+)/', $setCookie, $m));
+        $refreshedCookie = urldecode($m[1]);
+        self::assertNotSame($liveAged, $refreshedCookie);
+
+        // Refreshed cookie validates cleanly and does not immediately refresh again
+        $followupRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/posts', 'HTTPS' => 'on'],
+            [],
+            [BlogAuth::COOKIE_NAME => $refreshedCookie]
+        );
+        self::assertSame(200, $followupRes->status);
+        self::assertArrayNotHasKey('Set-Cookie', $followupRes->headers);
+
+        // Public route with aged cookie must not emit Set-Cookie
+        $publicRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/posts'],
+            [],
+            [BlogAuth::COOKIE_NAME => $liveAged]
+        );
+        self::assertSame(200, $publicRes->status);
+        self::assertArrayNotHasKey('Set-Cookie', $publicRes->headers);
+
+        // Bearer auth must not emit Set-Cookie
+        $bearerRes = $this->router->handle([
+            'REQUEST_METHOD' => 'GET',
+            'REQUEST_URI' => '/api/admin/posts',
+            'HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456',
+        ]);
+        self::assertSame(200, $bearerRes->status);
+        self::assertArrayNotHasKey('Set-Cookie', $bearerRes->headers);
+    }
 }

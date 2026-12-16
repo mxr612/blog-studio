@@ -146,7 +146,9 @@ final class BlogApiRouter
                     return $this->errorResponse(401, 'Unauthorized', null, true);
                 }
 
-                return $this->handleAdminRoute($apiPath, $method, $server, $query, $rawBody, $files, $auth);
+                $response = $this->handleAdminRoute($apiPath, $method, $server, $query, $rawBody, $files, $auth);
+
+                return $this->maybeAttachRefreshedSessionCookie($response, $server, $auth);
             }
 
             return $this->handlePublicRoute($apiPath, $method, $query, $rawBody, $clientIp, $auth !== null);
@@ -199,6 +201,49 @@ final class BlogApiRouter
             ['Set-Cookie' => BlogAuth::buildSessionCookie($token, BlogAuth::SESSION_TTL_SECONDS, self::isSecureRequest($server))],
             true
         );
+    }
+
+    /**
+     * @param array<string,mixed> $server
+     * @param array<string,mixed> $auth
+     */
+    private function maybeAttachRefreshedSessionCookie(
+        BlogApiResponse $response,
+        array $server,
+        array $auth,
+    ): BlogApiResponse {
+        if (($auth['authType'] ?? '') !== 'session' || !($auth['needsRefresh'] ?? false)) {
+            return $response;
+        }
+        if ($response->status === 401) {
+            return $response;
+        }
+        $hasSetCookie = false;
+        $hasCacheControl = false;
+        foreach ($response->headers as $name => $_value) {
+            if (strcasecmp((string) $name, 'Set-Cookie') === 0) {
+                $hasSetCookie = true;
+            }
+            if (strcasecmp((string) $name, 'Cache-Control') === 0) {
+                $hasCacheControl = true;
+            }
+        }
+        if ($hasSetCookie) {
+            return $response;
+        }
+
+        $refreshedToken = $this->auth->createSessionToken((string) ($auth['username'] ?? 'admin'));
+        $headers = $response->headers;
+        $headers['Set-Cookie'] = BlogAuth::buildSessionCookie(
+            $refreshedToken,
+            BlogAuth::SESSION_TTL_SECONDS,
+            self::isSecureRequest($server),
+        );
+        if (!$hasCacheControl) {
+            $headers['Cache-Control'] = 'no-store';
+        }
+
+        return new BlogApiResponse($response->status, $headers, $response->body, $response->afterSend);
     }
 
     /**

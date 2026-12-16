@@ -4,12 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import {
   ApiError,
+  applySiteCookieUpdate,
   buildCreatePayload,
   buildDraftPayload,
   buildUpdatePayload,
   createPostsClient,
   errorExitCode,
   extractAdminSessionCookie,
+  extractSessionCookieIssuedAt,
+  isNewerSessionCookie,
   probeSite,
   verifyAdminConnection,
 } from "@mxr612/blog-cli/client";
@@ -1457,5 +1460,207 @@ describe("HTTP client", () => {
       "/api/admin/cli/manifest",
       "/api/admin/links",
     ]);
+  });
+
+  it("captures sliding session cookie refresh cleanly and guards config updates", async () => {
+    // 1. extractAdminSessionCookie ignores Max-Age=0 / negative / empty cookies
+    expect(
+      extractAdminSessionCookie(
+        new Response(null, {
+          headers: {
+            "set-cookie":
+              "admin_session=cleared-token; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0",
+          },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      extractAdminSessionCookie(
+        new Response(null, {
+          headers: {
+            "set-cookie":
+              "admin_session=old; Max-Age=-1; Path=/, admin_session=admin:2000.abcdef; Path=/; Max-Age=604800",
+          },
+        }),
+      ),
+    ).toBe("admin:2000.abcdef");
+
+    // 2. extractSessionCookieIssuedAt & isNewerSessionCookie
+    const hexSig = "a".repeat(64);
+    expect(extractSessionCookieIssuedAt(`admin:1797000000.${hexSig}`)).toBe(
+      1797000000,
+    );
+    expect(
+      extractSessionCookieIssuedAt(encodeURIComponent(`admin:1797000000123.${hexSig}`)),
+    ).toBe(1797000000123);
+    expect(extractSessionCookieIssuedAt("invalid-token")).toBeNull();
+
+    expect(
+      isNewerSessionCookie(`admin:2000.${hexSig}`, `admin:1000.${hexSig}`),
+    ).toBe(true);
+    expect(
+      isNewerSessionCookie(`admin:1000.${hexSig}`, `admin:2000.${hexSig}`),
+    ).toBe(false);
+    expect(
+      isNewerSessionCookie(`admin:1000.${hexSig}`, `admin:1000.${hexSig}`),
+    ).toBe(false);
+    // Scale change (seconds -> ms) is allowed
+    expect(
+      isNewerSessionCookie(
+        `admin:1797000000000.${hexSig}`,
+        `admin:1797000000.${hexSig}`,
+      ),
+    ).toBe(true);
+
+    // 3. applySiteCookieUpdate guards on reason === "refresh"
+    const siteUrl = "https://example.com";
+    const baseCfg = {
+      defaultUrl: siteUrl,
+      sites: {
+        [siteUrl]: {
+          alias: "prod",
+          cookie: `admin:1000.${hexSig}`,
+          username: "admin",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          features: { posts: true, comments: true, links: false },
+        },
+        "https://token-site.com": {
+          token: "tok-123",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+        "https://cleared-site.com": {
+          username: "admin",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      },
+    };
+
+    expect(
+      applySiteCookieUpdate(baseCfg, "https://removed.com", `admin:2000.${hexSig}`, {
+        reason: "refresh",
+      }).changed,
+    ).toBe(false);
+    expect(
+      applySiteCookieUpdate(baseCfg, "https://token-site.com", `admin:2000.${hexSig}`, {
+        reason: "refresh",
+      }).changed,
+    ).toBe(false);
+    expect(
+      applySiteCookieUpdate(baseCfg, "https://cleared-site.com", `admin:2000.${hexSig}`, {
+        reason: "refresh",
+      }).changed,
+    ).toBe(false);
+    expect(
+      applySiteCookieUpdate(baseCfg, siteUrl, `admin:900.${hexSig}`, {
+        reason: "refresh",
+      }).changed,
+    ).toBe(false);
+
+    const refreshedCfg = applySiteCookieUpdate(
+      baseCfg,
+      siteUrl,
+      `admin:2000.${hexSig}`,
+      { reason: "refresh", username: "admin", nowIso: "2026-12-16T00:00:00.000Z" },
+    );
+    expect(refreshedCfg.changed).toBe(true);
+    expect(refreshedCfg.config.sites[siteUrl]).toEqual({
+      alias: "prod",
+      cookie: `admin:2000.${hexSig}`,
+      username: "admin",
+      updatedAt: "2026-12-16T00:00:00.000Z",
+      features: { posts: true, comments: true, links: false },
+    });
+
+    // 4. createPostsClient updates in-memory cookie, calls onCookieRefresh, ignores stale, and swallows persistence errors
+    const seenCookies: string[] = [];
+    let callCount = 0;
+    const onCookieRefresh = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("disk write failed"))
+      .mockResolvedValue(undefined);
+    const onCookieUpdate = vi.fn();
+
+    const refreshClient = createPostsClient({
+      baseUrl: siteUrl,
+      cookie: `admin:1000.${hexSig}`,
+      onCookieUpdate,
+      onCookieRefresh,
+      fetchImpl: async (_input, init) => {
+        callCount += 1;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        seenCookies.push(headers.Cookie ?? "");
+        if (callCount === 1) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "set-cookie": `admin_session=admin:2000.${hexSig}; Path=/; HttpOnly`,
+            },
+          });
+        }
+        if (callCount === 2) {
+          // Out-of-order older cookie must be ignored
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "set-cookie": `admin_session=admin:1500.${hexSig}; Path=/; HttpOnly`,
+            },
+          });
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+
+    await expect(refreshClient.listPosts()).resolves.toEqual([]);
+    await expect(refreshClient.listPosts()).resolves.toEqual([]);
+    await expect(refreshClient.listPosts()).resolves.toEqual([]);
+    expect(seenCookies).toEqual([
+      `admin_session=admin:1000.${hexSig}`,
+      `admin_session=admin:2000.${hexSig}`,
+      `admin_session=admin:2000.${hexSig}`,
+    ]);
+    expect(onCookieRefresh).toHaveBeenCalledTimes(1);
+    expect(onCookieRefresh).toHaveBeenCalledWith(`admin:2000.${hexSig}`);
+    expect(onCookieUpdate).not.toHaveBeenCalled();
+
+    // 5. Fallback to onCookieUpdate when onCookieRefresh is omitted; Bearer skips refresh callbacks
+    const fallbackUpdate = vi.fn();
+    const fallbackClient = createPostsClient({
+      baseUrl: siteUrl,
+      cookie: `admin:1000.${hexSig}`,
+      onCookieUpdate: fallbackUpdate,
+      fetchImpl: async () =>
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "set-cookie": `admin_session=admin:3000.${hexSig}; Path=/`,
+          },
+        }),
+    });
+    await fallbackClient.listPosts();
+    expect(fallbackUpdate).toHaveBeenCalledWith(`admin:3000.${hexSig}`);
+
+    const bearerUpdate = vi.fn();
+    const bearerClient = createPostsClient({
+      baseUrl: siteUrl,
+      token: "bearer-123",
+      onCookieUpdate: bearerUpdate,
+      onCookieRefresh: bearerUpdate,
+      fetchImpl: async () =>
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "set-cookie": `admin_session=admin:4000.${hexSig}; Path=/`,
+          },
+        }),
+    });
+    await bearerClient.listPosts();
+    expect(bearerUpdate).not.toHaveBeenCalled();
   });
 });
