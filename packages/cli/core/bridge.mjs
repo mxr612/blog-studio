@@ -88,7 +88,6 @@ function sendJson(res, status, payload) {
  *   applyDraftPatch: (patch: Record<string, unknown>) => unknown | Promise<unknown>,
  *   triggerRefresh: () => void | Promise<void>,
  *   focusWindow?: () => void | Promise<void>,
- *   switchSite?: (payload: Record<string, unknown>) => unknown | Promise<unknown>,
  *   bridgeFilePath?: string,
  *   port?: number,
  * }} options
@@ -139,20 +138,6 @@ export function createStudioBridge(options) {
       if (method === "POST" && reqUrl.pathname === "/focus") {
         await options.focusWindow?.();
         sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (method === "POST" && reqUrl.pathname === "/site/switch") {
-        if (!options.switchSite) {
-          sendJson(res, 404, { ok: false, error: "Not found" });
-          return;
-        }
-        const payload = await readBridgeJsonBody(req);
-        const result = await options.switchSite(payload);
-        sendJson(res, 200, {
-          ok: true,
-          ...(result && typeof result === "object" ? result : { result }),
-        });
         return;
       }
 

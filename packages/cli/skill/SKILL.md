@@ -11,7 +11,7 @@ description: Manage articles, comments, and links on Blog Studio Protocol v3 sit
 
 1. **Always invoke `blog-studio ... --json` directly**.
 2. **Prefer explicit declarative configuration (`--stdin-json` / `--json-file` / explicit flags)** over multi-step UI-style sequences: state the target `status`, `tags`, `publishedAt`, `--draft`, and `summary` directly so every mutation is single-shot and inspectable.
-3. **Target the right site explicitly in multi-site setups**: pass `--site <alias|url>` (`-s <alias|url>`) or `POST_CLI_SITE` whenever working against a non-default site, and verify the active target with `blog-studio sites current --json` or `blog-studio whoami --json`.
+3. **Target the right site explicitly in multi-site setups**: when 2+ sites are configured, pass `--site <alias|url>` (`-s <alias|url>`), `--url <url>`, or `POST_CLI_SITE` (single-site configs auto-target that sole site), and verify the resolved target with `blog-studio sites current --site <alias|url> --json` or `blog-studio whoami --json`.
 4. **Inspect capabilities dynamically when unsure**:
    ```bash
    blog-studio --version --json
@@ -36,15 +36,14 @@ description: Manage articles, comments, and links on Blog Studio Protocol v3 sit
 Both `blog-studio` and Desktop Studio support multiple independent blog instances with shared `~/.config/blog-studio/config.json`, optional short aliases, and per-site isolated local workspaces under `~/.config/blog-studio/posts/<site-account-key>/`:
 
 ```bash
-# Add sites with aliases (pass --no-default to avoid changing the active default site)
+# Add sites with aliases (there is no default site; all saved sites are equal peers)
 blog-studio login --url https://blog.example.com --alias prod --token "<token>" --json
-blog-studio login --url http://127.0.0.1:3000 --alias local --no-default --json
+blog-studio login --url http://127.0.0.1:3000 --alias local --json
 
 # Inspect & manage saved sites
 blog-studio sites list --json
 blog-studio sites list --verify --json
-blog-studio sites current --json
-blog-studio sites use local --json
+blog-studio sites current --site prod --json
 blog-studio sites alias local dev --json
 blog-studio sites alias dev --clear --json
 blog-studio sites features local --json
@@ -52,15 +51,15 @@ blog-studio sites features local --disable comments,links --json
 blog-studio sites features local --reset --json
 blog-studio sites remove dev --json
 
-# Target a specific site for any command without changing defaultUrl
+# Target a specific site for any command via --site / -s / POST_CLI_SITE
 blog-studio list --site prod --json
 blog-studio -s local pull --all --json
 POST_CLI_SITE=prod blog-studio whoami --json
 ```
 
 When collaborating with **Desktop Studio** across multiple sites:
-- `blog-studio studio switch <site> --json` (or `blog-studio studio open --site <site> --json`) switches the running Studio window to a saved site cleanly (flushing active edits first).
-- Passing `--site` / `--url` to `blog-studio studio patch` or `blog-studio studio refresh` verifies that Desktop Studio is currently open on that exact site and exits with `CONFLICT` (`2`) instead of patching the wrong site's buffer.
+- Desktop Studio opens a unified multi-site workspace with all saved sites connected together (`blog-studio studio open` focuses or launches it without switching any config state).
+- Passing `--site` / `--url` to `blog-studio studio patch` verifies that Studio's open draft belongs to that site (and `studio refresh --site` verifies that site is connected), exiting with `CONFLICT` (`2`) otherwise.
 
 ## Agent-Managed Summaries & Translations (Protocol v3)
 
@@ -188,7 +187,6 @@ blog-studio skill install --json
 ```bash
 blog-studio studio current --json
 blog-studio studio open
-blog-studio studio switch prod --json
 blog-studio studio patch --stdin-json --json <<'EOF'
 {
   "title": "Refined Title",
