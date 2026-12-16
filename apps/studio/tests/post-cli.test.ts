@@ -29,6 +29,7 @@ import {
   runCli,
   splitEditorCommand,
 } from "@mxr612/blog-cli/cli";
+import { resolveAccountWorkspaceDir } from "@mxr612/blog-cli/config";
 import { extractCitationFrontmatter } from "@mxr612/blog-cli/bibtex";
 import {
   formatPostMarkdown,
@@ -3687,5 +3688,249 @@ describe("CLI commands integration", () => {
       featureOverrides: null,
       detectedFeatures: { posts: true, comments: false, links: true },
     });
+  });
+
+  it("pull honors post-links.json localFilePath and reuses existing same-id files after slug changes", async () => {
+    const dir = await makeTempDir();
+    const cfgPath = path.join(dir, "cfg", "config.json");
+    const localPostsDir = path.join(dir, "cfg", "posts", "local");
+    await mkdir(localPostsDir, { recursive: true });
+
+    const linkedPost: PostRecord = {
+      id: "6b1c752177ea116ef09cce45",
+      slug: "post-2",
+      title: "Linked Local Post",
+      summary: "Updated remote summary",
+      body: "Updated remote body [@ref2025].\n",
+      status: "published",
+      tags: ["notes"],
+      citationStyle: "apa",
+      bibliography: "@article{ref2025,\n  title = {Ref Title},\n  year = {2025}\n}\n",
+      publishedAt: "2026-12-12T10:00:00.000Z",
+      createdAt: "2026-12-12T09:00:00.000Z",
+      updatedAt: "2026-12-15T16:42:00.000Z",
+    };
+
+    const renamedPost: PostRecord = {
+      id: "6b15e3a72b2143ec232a1454",
+      slug: "renamed-published-slug",
+      title: "Renamed Post",
+      summary: "Renamed summary",
+      body: "Updated renamed body.\n",
+      status: "published",
+      tags: ["stats"],
+      publishedAt: "2026-12-14T10:00:00.000Z",
+      createdAt: "2026-12-09T09:00:00.000Z",
+      updatedAt: "2026-12-15T16:48:00.000Z",
+    };
+
+    const siteUrl = "https://www.mxr612.io";
+    const env = {
+      POST_CLI_URL: siteUrl,
+      POST_CLI_TOKEN: "secret-api-token",
+      POST_CLI_CONFIG: cfgPath,
+    };
+
+    const linkedLocalPath = path.join(localPostsDir, "custom-local-name.md");
+    await writeFile(
+      linkedLocalPath,
+      formatPostMarkdown({
+        ...linkedPost,
+        body: "Old local body.\n",
+      }),
+      "utf8",
+    );
+    await writeFile(
+      path.join(localPostsDir, "custom-local-name.bib"),
+      "@article{old2024,\n  title = {Old},\n  year = {2024}\n}\n",
+      "utf8",
+    );
+
+    const postLinksPath = path.join(dir, "cfg", "post-links.json");
+    await writeFile(
+      postLinksPath,
+      JSON.stringify(
+        {
+          version: 1,
+          records: {
+            doc_linked: {
+              docId: "doc_linked",
+              slug: linkedPost.slug,
+              localFilePath: linkedLocalPath,
+              targetSites: [siteUrl],
+              bindings: {
+                [siteUrl]: {
+                  postId: linkedPost.id,
+                  slug: linkedPost.slug,
+                  status: "published",
+                },
+              },
+              updatedAt: "2026-12-15T01:00:00.000Z",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const siteWsDir = await resolveAccountWorkspaceDir({
+      baseUrl: siteUrl,
+      env,
+    });
+    await mkdir(siteWsDir, { recursive: true });
+    const legacyDraftPath = path.join(
+      siteWsDir,
+      "draft-85ee3c5e-8226-4fa0-a1af-f6546a72af26.md",
+    );
+    await writeFile(
+      legacyDraftPath,
+      formatPostMarkdown({
+        ...renamedPost,
+        slug: "draft-85ee3c5e-8226-4fa0-a1af-f6546a72af26",
+        status: "draft",
+        body: "Old draft body.\n",
+      }),
+      "utf8",
+    );
+
+    const mock = createMockAdminApi({
+      initialPosts: [linkedPost, renamedPost],
+    });
+
+    // Without --force: skips both existing files and creates zero duplicates in siteWsDir
+    const firstPull = await execCli(["pull", "--all", "--json"], {
+      cwd: dir,
+      env,
+      fetchImpl: mock.fetchImpl,
+    });
+    expect(firstPull.code).toBe(0);
+    const firstJson = JSON.parse(firstPull.out);
+    expect(firstJson.written).toHaveLength(0);
+    expect(firstJson.skipped.map((s: { file: string }) => s.file).sort()).toEqual(
+      [legacyDraftPath, linkedLocalPath].sort(),
+    );
+    expect(await readdir(siteWsDir)).toEqual([
+      "draft-85ee3c5e-8226-4fa0-a1af-f6546a72af26.md",
+    ]);
+
+    // With --force: updates both files in place (including sidecar .bib) and still creates zero duplicates
+    const forcedPull = await execCli(["pull", "--all", "--force", "--json"], {
+      cwd: dir,
+      env,
+      fetchImpl: mock.fetchImpl,
+    });
+    expect(forcedPull.code).toBe(0);
+    const forcedJson = JSON.parse(forcedPull.out);
+    expect(forcedJson.written.map((w: { file: string }) => w.file).sort()).toEqual(
+      [legacyDraftPath, linkedLocalPath].sort(),
+    );
+    expect(await readdir(siteWsDir)).toEqual([
+      "draft-85ee3c5e-8226-4fa0-a1af-f6546a72af26.md",
+    ]);
+    expect(await readFile(linkedLocalPath, "utf8")).toContain(
+      "Updated remote body",
+    );
+    expect(
+      await readFile(path.join(localPostsDir, "custom-local-name.bib"), "utf8"),
+    ).toContain("Ref Title");
+    expect(await readFile(legacyDraftPath, "utf8")).toContain(
+      "Updated renamed body",
+    );
+  });
+
+  it("pull --dir stays inside the target dir and pull --force never clobbers unrelated local drafts", async () => {
+    const dir = await makeTempDir();
+    const cfgPath = path.join(dir, "cfg", "config.json");
+    const linkedOutsidePath = path.join(dir, "cfg", "posts", "local", "post-2.md");
+    await mkdir(path.dirname(linkedOutsidePath), { recursive: true });
+    await writeFile(linkedOutsidePath, "# Keep local untouched\n", "utf8");
+
+    const siteUrl = "https://www.mxr612.io";
+    const postA: PostRecord = {
+      id: "6b1c752177ea116ef09cce45",
+      slug: "post-2",
+      title: "Linked Post",
+      summary: "",
+      body: "Remote post-2 body.\n",
+      status: "published",
+      tags: [],
+      publishedAt: "2026-12-12T10:00:00.000Z",
+      createdAt: "2026-12-12T09:00:00.000Z",
+      updatedAt: "2026-12-15T16:42:00.000Z",
+    };
+    const postB: PostRecord = {
+      id: "6b1d675e972354cfa3c91950",
+      slug: "my-local-draft",
+      title: "Remote Collision",
+      summary: "",
+      body: "Remote postB body.\n",
+      status: "published",
+      tags: [],
+      publishedAt: "2026-12-12T10:00:00.000Z",
+      createdAt: "2026-12-12T09:00:00.000Z",
+      updatedAt: "2026-12-15T16:45:00.000Z",
+    };
+
+    await writeFile(
+      path.join(dir, "cfg", "post-links.json"),
+      JSON.stringify({
+        version: 1,
+        records: {
+          doc_a: {
+            docId: "doc_a",
+            slug: postA.slug,
+            localFilePath: linkedOutsidePath,
+            targetSites: [siteUrl],
+            bindings: { [siteUrl]: { postId: postA.id } },
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const customDir = path.join(dir, "custom-pull");
+    await mkdir(customDir, { recursive: true });
+    const existingPostAPath = path.join(customDir, "old-name-a.md");
+    await writeFile(
+      existingPostAPath,
+      formatPostMarkdown({ ...postA, slug: "old-name-a", body: "Old custom body.\n" }),
+      "utf8",
+    );
+    const unpushedDraftPath = path.join(customDir, "my-local-draft.md");
+    const unpushedDraftText = formatPostMarkdown({
+      title: "Unpushed Draft",
+      body: "Do not clobber my local draft.\n",
+      status: "draft",
+      tags: [],
+    });
+    await writeFile(unpushedDraftPath, unpushedDraftText, "utf8");
+
+    const mock = createMockAdminApi({ initialPosts: [postA, postB] });
+    const env = {
+      POST_CLI_URL: siteUrl,
+      POST_CLI_TOKEN: "secret-api-token",
+      POST_CLI_CONFIG: cfgPath,
+    };
+
+    const res = await execCli(
+      ["pull", "--all", "--force", "--dir", customDir, "--json"],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(res.code).toBe(0);
+    const parsed = JSON.parse(res.out);
+    const writtenFiles = parsed.written.map((w: { file: string }) => w.file);
+
+    // Did not follow post-links.json outside --dir; reused old-name-a.md inside --dir
+    expect(await readFile(linkedOutsidePath, "utf8")).toBe("# Keep local untouched\n");
+    expect(writtenFiles).toContain(existingPostAPath);
+    expect(await readFile(existingPostAPath, "utf8")).toContain("Remote post-2 body.");
+
+    // Did not clobber unpushedDraftPath (id: null) sharing slug my-local-draft; wrote suffix file
+    expect(await readFile(unpushedDraftPath, "utf8")).toBe(unpushedDraftText);
+    const postBFile = writtenFiles.find((f: string) => f !== existingPostAPath);
+    expect(postBFile).toBe(path.join(customDir, `my-local-draft-${postB.id!.slice(-6)}.md`));
+    expect(await readFile(postBFile!, "utf8")).toContain("Remote postB body.");
   });
 });

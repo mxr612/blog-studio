@@ -139,6 +139,12 @@ import {
   computeLocalSyncStateAgainstWorking,
   postsContentDiffers,
 } from "./post-sync-compare.mjs";
+import {
+  deduplicateSiteLocalsForAutoSync,
+  deduplicateUnconsumedSiteLocals,
+  indexSiteLocalsByIdAndSlug,
+  matchSiteLocalsForRemote,
+} from "./local-post-dedup.mjs";
 import { createWritingAgentCoordinator } from "./agent/coordinator.mjs";
 import { applyHeadlessBridgePatch } from "./bridge-patch.mjs";
 import { defaultPiAgentDir } from "./agent/pi-config.mjs";
@@ -1510,6 +1516,7 @@ async function autoSyncLocalDrafts(
   client,
   remotePosts,
   skipLocalPaths = new Set(),
+  skipRemoteIds = new Set(),
 ) {
   const locals = await scanLocalPosts(workspaceDir);
   if (locals.length === 0) return;
@@ -1517,14 +1524,24 @@ async function autoSyncLocalDrafts(
   const siteUrl = client?.baseUrl ?? "";
   const siteCache = getSiteAssetCache(siteUrl);
   const remoteIndexById = new Map();
+  const remoteById = new Map();
   for (let i = 0; i < remotePosts.length; i += 1) {
-    const id = remotePosts[i]?.id;
-    if (id) remoteIndexById.set(id, i);
+    const post = remotePosts[i];
+    const id = post?.id;
+    if (id) {
+      remoteIndexById.set(id, i);
+      remoteById.set(String(id), post);
+    }
   }
 
-  for (const local of locals) {
+  const { canonicalLocals } = deduplicateSiteLocalsForAutoSync(locals, {
+    skipLocalPaths,
+    skipRemoteIds,
+    remoteById,
+  });
+
+  for (const local of canonicalLocals) {
     if (local.parseError) continue;
-    if (skipLocalPaths.has(path.resolve(local.filePath))) continue;
     const localStatus = local.status ?? "draft";
     if (localStatus !== "draft" && !isLivePostStatus(localStatus)) continue;
 
@@ -2753,10 +2770,24 @@ function registerIpcHandlers() {
     const linksStore = await runWithPostLinksLock(() => readPostLinks(linksPath));
     const localWorkspaceDir = await getLocalWorkspaceDir();
     const linkedLocalPaths = new Set();
+    /** @type {Map<string, Set<string>>} */
+    const linkedRemoteIdsBySite = new Map();
+    const recordLinkedRemoteId = (siteUrl, postId) => {
+      if (!siteUrl || !postId) return;
+      let ids = linkedRemoteIdsBySite.get(siteUrl);
+      if (!ids) {
+        ids = new Set();
+        linkedRemoteIdsBySite.set(siteUrl, ids);
+      }
+      ids.add(String(postId));
+    };
     /** @type {Array<{ docId: string, localFilePath: string, siteUrl: string, binding: any, uploadedAssets: Array<{ rawKey: string, remoteUrl: string }> }>} */
     const bindingMutations = [];
 
     for (const record of Object.values(linksStore.records)) {
+      for (const [siteUrl, binding] of Object.entries(record.bindings ?? {})) {
+        recordLinkedRemoteId(siteUrl, binding?.postId);
+      }
       if (!record.localFilePath) continue;
       const resolvedPath = path.resolve(record.localFilePath);
       linkedLocalPaths.add(resolvedPath);
@@ -2825,6 +2856,7 @@ function registerIpcHandlers() {
             lastSyncedAt: new Date().toISOString(),
           };
           record.bindings[targetUrl] = bindingEntry;
+          recordLinkedRemoteId(targetUrl, bindingEntry.postId);
           canonicalSlug =
             pickCanonicalSlug(record, [enriched.slug, canonicalSlug]) ||
             canonicalSlug;
@@ -3122,7 +3154,7 @@ function registerIpcHandlers() {
       }, linksPath);
     }
     void localEnrichmentManager.syncPendingEnrichments().catch(() => {});
-    return linkedLocalPaths;
+    return { linkedLocalPaths, linkedRemoteIdsBySite };
   }
 
   ipcMain.handle("posts:list", async (_event, options) => {
@@ -3192,10 +3224,11 @@ function registerIpcHandlers() {
       );
 
       await runWithDraftSyncLock(async () => {
-        const linkedLocalPaths = await autoSyncLinkedRecords({
-          linksPath,
-          siteResults,
-        });
+        const { linkedLocalPaths, linkedRemoteIdsBySite } =
+          await autoSyncLinkedRecords({
+            linksPath,
+            siteResults,
+          });
         for (const siteCtx of siteResults.values()) {
           if (!siteCtx.remoteOk) continue;
           try {
@@ -3204,6 +3237,7 @@ function registerIpcHandlers() {
               siteCtx.client,
               siteCtx.remotePosts,
               linkedLocalPaths,
+              linkedRemoteIdsBySite.get(siteCtx.site.url) ?? new Set(),
             );
           } catch (error) {
             if (isAuthFailure(error)) {
@@ -3347,6 +3381,7 @@ function registerIpcHandlers() {
     }
 
     const consumedRemoteKeys = new Set();
+    const consumedSitePostIds = new Set();
     const consumedLocalPaths = new Set();
     const merged = [];
 
@@ -3418,6 +3453,11 @@ function registerIpcHandlers() {
             : 0;
           if (!remote && syncedMs > (siteCtx.fetchedAtMs ?? 0)) {
             // Bound/published after this list fetch began: keep binding intact
+            if (cachedBinding.postId) {
+              consumedSitePostIds.add(
+                `${siteUrl}\0${String(cachedBinding.postId)}`,
+              );
+            }
             siteBindings.push({
               siteUrl,
               siteAlias: siteMeta.alias ?? null,
@@ -3444,6 +3484,9 @@ function registerIpcHandlers() {
             continue;
           }
           consumedRemoteKeys.add(`${siteUrl}\0${remote.id}`);
+          if (remote.id) {
+            consumedSitePostIds.add(`${siteUrl}\0${String(remote.id)}`);
+          }
           const enriched = enrichPost(remote);
           const working = effectiveWorkingPost(enriched);
           let syncState = "synced";
@@ -3548,6 +3591,11 @@ function registerIpcHandlers() {
             });
           }
         } else {
+          if (cachedBinding.postId) {
+            consumedSitePostIds.add(
+              `${siteUrl}\0${String(cachedBinding.postId)}`,
+            );
+          }
           const refIso = cachedBinding.lastSyncedAt || cachedBinding.updatedAt;
           const refMs = refIso ? Date.parse(refIso) : 0;
           const localModifiedOffline = Boolean(
@@ -3610,6 +3658,7 @@ function registerIpcHandlers() {
           }
           if (discovered.id) {
             consumedRemoteKeys.add(`${siteUrl}\0${discovered.id}`);
+            consumedSitePostIds.add(`${siteUrl}\0${String(discovered.id)}`);
           }
           const enriched = enrichPost(discovered);
           const working = effectiveWorkingPost(enriched);
@@ -3793,6 +3842,7 @@ function registerIpcHandlers() {
         const enrichedEntries = group.entries.map((e) => {
           if (e.remote.id) {
             consumedRemoteKeys.add(`${e.siteUrl}\0${e.remote.id}`);
+            consumedSitePostIds.add(`${e.siteUrl}\0${String(e.remote.id)}`);
           }
           const enriched = enrichPost(e.remote);
           const working = effectiveWorkingPost(enriched);
@@ -3993,12 +4043,7 @@ function registerIpcHandlers() {
       const unconsumedLocals = locals.filter(
         (l) => !consumedLocalPaths.has(path.resolve(l.filePath)),
       );
-      const localById = new Map();
-      const localBySlug = new Map();
-      for (const local of unconsumedLocals) {
-        if (local.id) localById.set(local.id, local);
-        if (local.slug) localBySlug.set(local.slug, local);
-      }
+      const localIndex = indexSiteLocalsByIdAndSlug(unconsumedLocals);
       const usedNames = new Set(locals.map((l) => l.filename));
       const siteCache = getSiteAssetCache(siteUrl);
 
@@ -4011,14 +4056,15 @@ function registerIpcHandlers() {
           ) {
             return null;
           }
+          if (remote.id) {
+            consumedSitePostIds.add(`${siteUrl}\0${String(remote.id)}`);
+          }
           const enriched = enrichPost(remote);
           const working = effectiveWorkingPost(enriched);
-          const existingLocal =
-            (remote.id && localById.get(remote.id)) ||
-            (remote.slug && localBySlug.get(remote.slug)) ||
-            null;
-          if (existingLocal) {
-            consumedLocalPaths.add(path.resolve(existingLocal.filePath));
+          const { canonical: existingLocal, allMatches } =
+            matchSiteLocalsForRemote(localIndex, remote, consumedLocalPaths);
+          for (const match of allMatches) {
+            consumedLocalPaths.add(path.resolve(match.filePath));
           }
 
           let localFilePath = existingLocal?.filePath ?? null;
@@ -4188,7 +4234,16 @@ function registerIpcHandlers() {
     for (const [siteUrl, locals] of activeSiteLocals.entries()) {
       const siteMeta = sitesByUrl.get(siteUrl) ?? { url: siteUrl, alias: null };
       const siteCache = getSiteAssetCache(siteUrl);
-      for (const local of locals) {
+      const { canonicalLocals, suppressedDuplicates } =
+        deduplicateUnconsumedSiteLocals(locals, {
+          consumedLocalPaths,
+          consumedSitePostIds,
+          siteUrl,
+        });
+      for (const dup of suppressedDuplicates) {
+        consumedLocalPaths.add(path.resolve(dup.filePath));
+      }
+      for (const local of canonicalLocals) {
         if (consumedLocalPaths.has(path.resolve(local.filePath))) continue;
         consumedLocalPaths.add(path.resolve(local.filePath));
         const localUpdatedMs = local.updatedAt
