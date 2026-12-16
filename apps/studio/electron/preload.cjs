@@ -81,6 +81,22 @@ contextBridge.exposeInMainWorld("studio", {
     ipcRenderer.invoke("config:loginWithPassword", payload),
   loginWithToken: (payload) =>
     ipcRenderer.invoke("config:loginWithToken", payload),
+  loginWechatOpenApi: (payload) =>
+    ipcRenderer.invoke("config:loginWechatOpenApi", payload),
+  loginWechatWeb: (payload) =>
+    ipcRenderer.invoke("config:loginWechatWeb", payload),
+  updateWechatSite: (payload) =>
+    ipcRenderer.invoke("config:updateWechatSite", payload),
+  pickWechatCoverImage: (payload) =>
+    ipcRenderer.invoke("wechat:pickCoverImage", payload),
+  getWechatPostMeta: (payload) =>
+    ipcRenderer.invoke("wechat:getPostMeta", payload),
+  saveWechatPostMeta: (payload) =>
+    ipcRenderer.invoke("wechat:savePostMeta", payload),
+  getWechatQuota: (siteUrl) =>
+    ipcRenderer.invoke("wechat:getQuota", siteUrl),
+  syncWechatDrafts: (payload) =>
+    ipcRenderer.invoke("wechat:syncDrafts", payload),
   logout: (url) => ipcRenderer.invoke("config:logout", url),
   renameSite: (payload) => ipcRenderer.invoke("config:renameSite", payload),
   testConnection: (url) => ipcRenderer.invoke("config:testConnection", url),

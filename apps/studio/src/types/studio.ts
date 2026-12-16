@@ -5,6 +5,62 @@ export type ThemePreference = "system" | "light" | "dark";
 export const CITATION_STYLES = ["apa", "ieee", "gb-t-7714", "chicago"] as const;
 export type CitationStyle = (typeof CITATION_STYLES)[number];
 
+export type SiteProvider = "blog-studio" | "wechat";
+export type WechatAuthMode = "openapi" | "web";
+export type WechatPublishMode = "draft" | "freepublish" | "mass";
+export type WechatThemeId =
+  | "classic"
+  | "lapis"
+  | "warm"
+  | "minimal"
+  | "academic";
+
+export interface WechatSitePublicMeta {
+  authMode: WechatAuthMode;
+  appId?: string;
+  proxyUrl?: string;
+  accountId?: string;
+  accountName?: string;
+  avatarUrl?: string;
+  defaultAuthor?: string;
+  defaultTheme?: WechatThemeId;
+  defaultCoverImage?: string;
+  needOpenComment?: boolean;
+  onlyFansCanComment?: boolean;
+  autoSyncDraft?: boolean;
+  hasSecret: boolean;
+  hasWebSession: boolean;
+}
+
+export interface PostWechatMeta {
+  author?: string;
+  digest?: string;
+  coverImage?: string;
+  theme?: WechatThemeId;
+  contentSourceUrl?: string;
+  needOpenComment?: boolean;
+  onlyFansCanComment?: boolean;
+  footnoteLinks?: boolean;
+}
+
+export interface PublishWechatPayload {
+  html: string;
+  plainText?: string;
+  meta?: PostWechatMeta | null;
+  publishMode?: WechatPublishMode;
+  sendIgnoreReprint?: boolean;
+}
+
+export interface WechatPublishResultInfo {
+  mode: WechatPublishMode;
+  publishId?: string;
+  publishState?: "published" | "pending" | "failed";
+  articleId?: string;
+  articleUrl?: string;
+  msgId?: string;
+  msgDataId?: string;
+}
+
 export interface StudioPreferencesView {
   theme: ThemePreference;
   shouldUseDarkColors: boolean;
@@ -70,6 +126,8 @@ export interface PostSiteBinding {
   hasDraft: boolean;
   draftUpdatedAt: string | null;
   syncState: SyncState;
+  remoteKind?: "draft" | "published";
+  remoteUrl?: string;
   offline?: boolean;
 }
 
@@ -107,6 +165,7 @@ export interface BindPostSitePayload {
   citationStyle?: CitationStyle | null;
   existingBindings?: ExistingPostBindingInput[];
   originSiteUrl?: string | null;
+  wechatPayload?: PublishWechatPayload | null;
 }
 
 export interface BindPostSiteResult {
@@ -114,6 +173,7 @@ export interface BindPostSiteResult {
   alreadyBound?: boolean;
   offline?: boolean;
   authInvalid?: boolean;
+  permissionDenied?: boolean;
   error?: string;
   docId: string | null;
   localFilePath: string;
@@ -166,6 +226,7 @@ export interface PublishMultiPayload {
     publishedAt?: string | null;
   }>;
   originSiteUrl?: string | null;
+  wechatPayload?: PublishWechatPayload | null;
 }
 
 export interface PublishMultiSiteResult {
@@ -173,6 +234,8 @@ export interface PublishMultiSiteResult {
   ok: boolean;
   error?: string;
   authInvalid?: boolean;
+  permissionDenied?: boolean;
+  wechatPublish?: WechatPublishResultInfo;
   post?: StudioPostItem;
   binding?: PostSiteBinding;
   uploadedImageCount?: number;
@@ -233,6 +296,64 @@ export interface SaveDraftMultiResult {
   post?: StudioPostItem;
 }
 
+export interface WechatQuotaItem {
+  key: string;
+  label: string;
+  cgiPath: string;
+  ok: boolean;
+  dailyLimit?: number;
+  used?: number;
+  remain?: number;
+  rateLimit?: { callCount: number; refreshSecond: number } | null;
+  error?: string;
+}
+
+export interface WechatQuotaView {
+  ok: boolean;
+  fetchedAt?: string;
+  items: WechatQuotaItem[];
+  note?: string;
+  unsupported?: boolean;
+  authInvalid?: boolean;
+  error?: string;
+}
+
+export interface SyncWechatDraftsPayload {
+  docId?: string | null;
+  localFilePath?: string | null;
+  title: string;
+  summary?: string;
+  body: string;
+  bibliography?: string | null;
+  citationStyle?: CitationStyle | null;
+  siteUrls?: string[];
+  existingBindings?: ExistingPostBindingInput[];
+  originSiteUrl?: string | null;
+  wechatPayload?: PublishWechatPayload | null;
+  force?: boolean;
+}
+
+export interface SyncWechatDraftSiteResult {
+  siteUrl: string;
+  ok: boolean;
+  skipped?: boolean;
+  reason?: "disabled" | "unchanged";
+  error?: string;
+  authInvalid?: boolean;
+  permissionDenied?: boolean;
+  binding?: PostSiteBinding;
+  uploadedImageCount?: number;
+}
+
+export interface SyncWechatDraftsResult {
+  ok: boolean;
+  docId: string | null;
+  localFilePath?: string;
+  targetSites?: string[];
+  siteBindings: PostSiteBinding[];
+  results: SyncWechatDraftSiteResult[];
+}
+
 export interface StudioPostItem {
   id?: string;
   docId?: string | null;
@@ -262,6 +383,8 @@ export interface StudioPostItem {
   localFilename: string | null;
   syncState: SyncState;
   hasPendingLocalImages?: boolean;
+  metadataOnly?: boolean;
+  wechatMeta?: PostWechatMeta | null;
   parseError?: string;
 }
 
@@ -274,11 +397,19 @@ export type PartialSiteFeatures = Partial<SiteFeatures>;
 export interface StudioSiteEntry {
   url: string;
   alias: string | null;
-  authType: "bearer" | "cookie" | "none" | string;
+  provider?: SiteProvider;
+  authType:
+    | "bearer"
+    | "cookie"
+    | "wechat-openapi"
+    | "wechat-web"
+    | "none"
+    | string;
   username: string | null;
   updatedAt: string | null;
   features: SiteFeatures;
   detectedFeatures: PartialSiteFeatures | null;
+  wechat?: WechatSitePublicMeta | null;
 }
 
 export interface StudioConfigView {
@@ -799,6 +930,66 @@ export interface StudioApi {
     siteUrl: string;
     postCount: number | null;
     config: StudioConfigView;
+  }>;
+  loginWechatOpenApi: (payload: {
+    appId: string;
+    appSecret: string;
+    proxyUrl?: string | null;
+    alias?: string | null;
+    defaultAuthor?: string | null;
+    defaultTheme?: WechatThemeId | null;
+  }) => Promise<{
+    ok: boolean;
+    siteUrl: string;
+    postCount: number | null;
+    config: StudioConfigView;
+  }>;
+  loginWechatWeb: (payload?: {
+    siteUrl?: string | null;
+    alias?: string | null;
+    defaultAuthor?: string | null;
+    defaultTheme?: WechatThemeId | null;
+  }) => Promise<
+    | {
+        ok: true;
+        siteUrl: string;
+        postCount: number | null;
+        config: StudioConfigView;
+      }
+    | { ok: false; cancelled: true }
+  >;
+  updateWechatSite: (payload: {
+    siteUrl: string;
+    defaultAuthor?: string | null;
+    defaultTheme?: WechatThemeId | null;
+    defaultCoverImage?: string | null;
+    proxyUrl?: string | null;
+    needOpenComment?: boolean;
+    onlyFansCanComment?: boolean;
+    autoSyncDraft?: boolean;
+  }) => Promise<{ ok: boolean; config: StudioConfigView }>;
+  getWechatQuota: (siteUrl: string) => Promise<WechatQuotaView>;
+  syncWechatDrafts: (
+    payload: SyncWechatDraftsPayload,
+  ) => Promise<SyncWechatDraftsResult>;
+  pickWechatCoverImage: (payload?: {
+    localFilePath?: string | null;
+  }) => Promise<
+    | { ok: true; coverImage: string; previewUrl: string }
+    | { ok: false; cancelled: true }
+  >;
+  getWechatPostMeta: (payload: {
+    docId?: string | null;
+    localFilePath?: string | null;
+  }) => Promise<{ ok: boolean; wechatMeta: PostWechatMeta | null }>;
+  saveWechatPostMeta: (payload: {
+    docId?: string | null;
+    localFilePath?: string | null;
+    wechatMeta: PostWechatMeta | null;
+  }) => Promise<{
+    ok: boolean;
+    docId: string | null;
+    wechatMeta: PostWechatMeta | null;
   }>;
   logout: (url?: string) => Promise<StudioConfigView>;
   renameSite: (payload: {
