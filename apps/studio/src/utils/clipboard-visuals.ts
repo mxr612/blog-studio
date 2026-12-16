@@ -309,6 +309,25 @@ export function measureVisibleInkBounds(
   };
 }
 
+let katexMeasureStyleChecked = false;
+
+function ensureKatexMeasurementStyle(
+  katexRoot: HTMLElement,
+  inlinedCss: string,
+): void {
+  if (typeof document === "undefined" || katexMeasureStyleChecked) return;
+  katexMeasureStyleChecked = true;
+  if (document.querySelector('style[data-blog-studio-katex-measure="1"]')) {
+    return;
+  }
+  const computed = window.getComputedStyle(katexRoot);
+  if (/katex/i.test(computed.fontFamily ?? "")) return;
+  const styleEl = document.createElement("style");
+  styleEl.setAttribute("data-blog-studio-katex-measure", "1");
+  styleEl.textContent = inlinedCss;
+  document.head.appendChild(styleEl);
+}
+
 async function rasterizeLatexToPng(
   latex: string,
   options: { displayMode: boolean },
@@ -334,9 +353,7 @@ async function rasterizeLatexToPng(
       import("katex"),
       import("./katex-inline-css"),
     ]);
-    if (document.fonts?.ready) {
-      await document.fonts.ready.catch(() => {});
-    }
+    const inlinedKatexCss = getInlinedKatexCss();
 
     container = document.createElement("div");
     container.style.cssText = [
@@ -380,11 +397,16 @@ async function rasterizeLatexToPng(
     }
 
     const katexRoot = inner.querySelector<HTMLElement>(".katex") ?? inner;
+    ensureKatexMeasurementStyle(katexRoot, inlinedKatexCss);
+    void katexRoot.offsetWidth;
+    if (document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
     const katexRect = katexRoot.getBoundingClientRect();
     const ink = measureVisibleInkBounds(katexRoot);
 
-    const contentW = Math.max(1, Math.ceil(ink.width));
-    const contentH = Math.max(1, Math.ceil(ink.height));
+    const contentW = Math.max(1, Math.ceil(ink.width) + 3);
+    const contentH = Math.max(1, Math.ceil(ink.height) + 1);
     const width = clampDim(contentW + padX * 2, minW, 1600);
     const height = clampDim(contentH + padY * 2, minH, 2400);
 
@@ -399,7 +421,7 @@ async function rasterizeLatexToPng(
     }
 
     const serializedKatex = new XMLSerializer().serializeToString(katexRoot);
-    const css = `${getInlinedKatexCss()}
+    const css = `${inlinedKatexCss}
 .katex-copy-root{position:relative;margin:0;padding:0;background:#ffffff;color:#181818;font-family:Inter,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif;font-size:${fontSize}px;line-height:1.5;box-sizing:border-box;width:${width}px;height:${height}px;overflow:hidden;}`;
 
     const svgXml = [

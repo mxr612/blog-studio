@@ -798,7 +798,9 @@ function renderSimpleInlineLatexHtml(expr) {
     return null;
   }
   const inner = nodes.map((n) => n.html).join("");
-  return `<span data-blog-studio-math="inline-html" style="font-family:Cambria,Georgia,'Times New Roman',serif;padding:0 1px;">${inner}</span>`;
+  const totalLen = nodes.reduce((sum, n) => sum + n.lengthHint, 0);
+  const nowrapCss = totalLen <= 16 ? "white-space:nowrap;" : "";
+  return `<span data-blog-studio-math="inline-html" style="font-family:Cambria,Georgia,'Times New Roman',serif;padding:0 1px;${nowrapCss}">${inner}</span>`;
 }
 
 /**
@@ -1610,7 +1612,7 @@ function renderInline(text, ctx) {
         if (codeText.startsWith(" ") && codeText.endsWith(" ") && codeText.trim()) {
           codeText = codeText.slice(1, -1);
         }
-        html += `<code style="background:${t.inlineCodeBg};color:${t.inlineCodeText};padding:2px 6px;border-radius:4px;font-family:Menlo,Monaco,Consolas,monospace;font-size:0.9em;word-break:break-all;">${escapeHtml(codeText)}</code>`;
+        html += `<code style="background:${t.inlineCodeBg};color:${t.inlineCodeText};padding:2px 6px;border-radius:4px;font-family:Menlo,Monaco,Consolas,monospace;font-size:0.9em;word-break:normal;overflow-wrap:anywhere;">${escapeHtml(codeText)}</code>`;
         plain += codeText;
         i = closeIdx + tickLen;
         continue;
@@ -1679,27 +1681,32 @@ function renderInline(text, ctx) {
       }
     }
 
-    // Pandoc citation `[@key...]` (must come before generic `[text](url)`)
-    if (ch === "[" && text[i + 1] === "@") {
+    // Pandoc citation `[@key...]` / `[-@key...]` / `[see @key...]` (must come before generic `[text](url)`)
+    if (ch === "[") {
       const closeBracket = findClosingBracket(text, i);
       if (closeBracket > i + 2 && text[closeBracket + 1] !== "(") {
         const rawCitation = text.slice(i + 1, closeBracket);
-        let resolvedLabel = "";
-        if (typeof ctx.citationLabels === "function") {
-          resolvedLabel = ctx.citationLabels(rawCitation) ?? "";
-        } else if (ctx.citationLabels instanceof Map) {
-          resolvedLabel = ctx.citationLabels.get(rawCitation) ?? "";
+        if (/(?:^|[;\s])-?@[A-Za-z0-9_]/.test(rawCitation)) {
+          let resolvedLabel = "";
+          if (typeof ctx.citationLabels === "function") {
+            resolvedLabel = ctx.citationLabels(rawCitation) ?? "";
+          } else if (ctx.citationLabels instanceof Map) {
+            resolvedLabel = ctx.citationLabels.get(rawCitation) ?? "";
+          }
+          if (resolvedLabel) {
+            html += `<span style="color:${t.accent};">${escapeHtml(resolvedLabel)}</span>`;
+            plain += resolvedLabel;
+            i = closeBracket + 1;
+            continue;
+          }
+          if (/^\s*-?@[A-Za-z0-9_]/.test(rawCitation)) {
+            const fallback = `[${rawCitation}]`;
+            html += escapeHtml(fallback);
+            plain += fallback;
+            i = closeBracket + 1;
+            continue;
+          }
         }
-        if (resolvedLabel) {
-          html += `<span style="color:${t.accent};">${escapeHtml(resolvedLabel)}</span>`;
-          plain += resolvedLabel;
-        } else {
-          const fallback = `[${rawCitation}]`;
-          html += escapeHtml(fallback);
-          plain += fallback;
-        }
-        i = closeBracket + 1;
-        continue;
       }
     }
 
@@ -2168,12 +2175,14 @@ function renderBlocks(lines, ctx) {
 
       /** @type {string[]} */
       const headerPlains = [];
+      const colCount = headerCells.length;
+      const tdMinWidth = colCount >= 4 ? 84 : 56;
       const thHtml = headerCells
         .map((cell, colIdx) => {
           const inline = renderInline(cell, ctx);
           headerPlains.push(inline.plain);
           const align = aligns[colIdx] ?? "left";
-          return `<th style="border:1px solid ${t.border};padding:8px 12px;background:${t.tableHeaderBg};color:${t.text};font-weight:700;text-align:${align};font-size:14px;">${inline.html}</th>`;
+          return `<th style="border:1px solid ${t.border};padding:7px 10px;background:${t.tableHeaderBg};color:${t.text};font-weight:700;text-align:${align};font-size:13.5px;white-space:nowrap;word-break:normal;">${inline.html}</th>`;
         })
         .join("");
       /** @type {string[][]} */
@@ -2188,7 +2197,7 @@ function renderBlocks(lines, ctx) {
               const inline = renderInline(row[colIdx] ?? "", ctx);
               rowPlains.push(inline.plain);
               const align = aligns[colIdx] ?? "left";
-              return `<td style="border:1px solid ${t.border};padding:8px 12px;background:${rowBg};color:${t.text};text-align:${align};font-size:14px;">${inline.html}</td>`;
+              return `<td style="border:1px solid ${t.border};padding:7px 10px;background:${rowBg};color:${t.text};text-align:${align};font-size:13.5px;min-width:${tdMinWidth}px;word-break:normal;overflow-wrap:break-word;">${inline.html}</td>`;
             })
             .join("");
           bodyPlainRows.push(rowPlains);
@@ -2198,7 +2207,7 @@ function renderBlocks(lines, ctx) {
       ctx.plainParts.push(headerPlains.join("\t"));
       for (const r of bodyPlainRows) ctx.plainParts.push(r.join("\t"));
       chunks.push(
-        `<section style="overflow-x:auto;margin:18px 0;"><table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.6;"><thead><tr>${thHtml}</tr></thead>${bodyHtml ? `<tbody>${bodyHtml}</tbody>` : ""}</table></section>`,
+        `<section style="overflow-x:auto;margin:18px 0;"><table style="width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.55;"><thead><tr>${thHtml}</tr></thead>${bodyHtml ? `<tbody>${bodyHtml}</tbody>` : ""}</table></section>`,
       );
       continue;
     }

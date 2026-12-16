@@ -490,6 +490,44 @@ describe("wechat-render", () => {
     expect(rendered.html).toContain("折扣$50，统计量");
     expect(rendered.html).toContain(">t</i>");
   });
+
+  it("supports suppress-author/prefixed Pandoc citations and mobile-safe inline math, code, and table wrapping", () => {
+    const md = [
+      "Braun 与 Clarke [-@braun_thematic_2021] 提出框架 [-@braun_using_2006; -@braun_thematic_2021]，参见 [see @braun_thematic_2021]。",
+      "",
+      "参数 $R_{b,t}$ 与 `car::leveneTest(score ~ group)`，以及普通方括号 [说明文字]。",
+      "",
+      "| 方法 | 特点 | 适用 | 说明 |",
+      "| --- | --- | --- | --- |",
+      "| Student's $t$ | 参数 | 正态 | 说明 |",
+    ].join("\n");
+
+    const rendered = renderWechatArticleHtml(md, {
+      theme: "lapis",
+      citationLabels: new Map([
+        ["-@braun_thematic_2021", "(2021)"],
+        ["-@braun_using_2006; -@braun_thematic_2021", "(2006, 2021)"],
+        ["see @braun_thematic_2021", "(see Braun & Clarke, 2021)"],
+      ]),
+    });
+
+    expect(rendered.html).toContain("(2021)");
+    expect(rendered.html).toContain("(2006, 2021)");
+    expect(rendered.html).toContain("(see Braun &amp; Clarke, 2021)");
+    expect(rendered.html).toContain("[说明文字]");
+    expect(rendered.html).toMatch(
+      /<span data-blog-studio-math="inline-html"[^>]*white-space:nowrap;/,
+    );
+    expect(rendered.html).toMatch(
+      /<code[^>]*word-break:normal;overflow-wrap:anywhere;/,
+    );
+    expect(rendered.html).toMatch(
+      /<th[^>]*white-space:nowrap;word-break:normal;/,
+    );
+    expect(rendered.html).toMatch(
+      /<td[^>]*min-width:84px;word-break:normal;overflow-wrap:break-word;/,
+    );
+  });
 });
 
 describe("multi-provider site-utils & config", () => {

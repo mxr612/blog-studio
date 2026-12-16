@@ -8,6 +8,7 @@ import {
 import type { WechatThemeId } from "../types/studio";
 import { flattenReferenceEntryHtml, formatStudioCitations } from "./citations";
 import { isLocalRelativeImageUrl } from "./clipboard-serializer";
+import { extractMarkdownCitationClusters } from "./markdown-source";
 import {
   inlineLocalImageToDataUrl,
   rasterizeBlockLatexToPng,
@@ -48,41 +49,6 @@ function toStudioAssetUrl(rawPath: string): string | null {
     .map((segment) => encodeURIComponent(decodeSegmentSafe(segment)))
     .join("/");
   return encodedPath ? `studio-asset://local/${encodedPath}` : null;
-}
-
-function extractCitationClusterRaws(markdown: string): string[] {
-  const body = stripLeadingFrontmatter(markdown);
-  const clusters: string[] = [];
-  let fence: { char: string; count: number } | null = null;
-  for (const line of body.split("\n")) {
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceMatch?.[1]) {
-      const marker = fenceMatch[1];
-      const char = marker[0] ?? "`";
-      const count = marker.length;
-      const tail = (fenceMatch[2] ?? "").trim();
-      if (!fence) {
-        if (!(char === "`" && tail.includes("`"))) {
-          fence = { char, count };
-        }
-        continue;
-      }
-      if (fence.char === char && count >= fence.count && tail === "") {
-        fence = null;
-      }
-      continue;
-    }
-    if (fence) continue;
-    const withoutCode = line.replace(/`+[^`]*`+/g, "");
-    const re = /\[(@[^\]\n]+)\](?!\()/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(withoutCode)) !== null) {
-      if (m[1]) {
-        clusters.push(m[1]);
-      }
-    }
-  }
-  return clusters;
 }
 
 /**
@@ -159,7 +125,7 @@ export async function renderStudioPostForWechat(
   let citationLabels: Map<string, string> | undefined;
   let referencesHtml: string[] | undefined;
   const bib = String(options.bibliography ?? "").trim();
-  const clusterRaws = extractCitationClusterRaws(body);
+  const clusterRaws = extractMarkdownCitationClusters(stripLeadingFrontmatter(body));
   if (bib && clusterRaws.length > 0) {
     const formatted = formatStudioCitations(
       clusterRaws,
