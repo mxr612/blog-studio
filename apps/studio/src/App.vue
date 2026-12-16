@@ -70,6 +70,7 @@
       :open="addSiteModalOpen"
       :initial-url="addSiteInitial.url"
       :initial-username="addSiteInitial.username"
+      :initial-wechat-mode="addSiteInitial.wechatMode"
       :start-at-credentials="addSiteInitial.startAtCredentials"
       @close="addSiteModalOpen = false"
       @authenticated="onSiteAuthenticated"
@@ -105,6 +106,7 @@ import type {
   AgentSettingsView,
   StudioConfigView,
   ThemePreference,
+  WechatAuthMode,
 } from "./types/studio";
 
 type TabId = "posts" | "comments" | "links";
@@ -127,6 +129,7 @@ const recentlyAddedSiteSeq = ref(0);
 const addSiteInitial = ref<{
   url?: string;
   username?: string;
+  wechatMode?: WechatAuthMode;
   startAtCredentials?: boolean;
 }>({});
 const toast = ref<{ message: string; kind: "info" | "error" } | null>(null);
@@ -226,13 +229,17 @@ function openAddSiteModal(initial?: {
   url?: string;
   username?: string;
 }) {
-  addSiteInitial.value = initial?.url
-    ? {
-        url: initial.url,
-        username: initial.username ?? "admin",
-        startAtCredentials: true,
-      }
-    : {};
+  if (initial?.url) {
+    const matched = config.value?.sites.find((s) => s.url === initial.url);
+    addSiteInitial.value = {
+      url: initial.url,
+      username: initial.username ?? "admin",
+      wechatMode: matched?.wechat?.authMode,
+      startAtCredentials: true,
+    };
+  } else {
+    addSiteInitial.value = {};
+  }
   addSiteModalOpen.value = true;
 }
 

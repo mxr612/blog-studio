@@ -5,6 +5,16 @@ export interface RasterizedVisual {
   pngBase64: string;
   width: number;
   height: number;
+  baselineOffset?: number;
+}
+
+export interface VisibleInkBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
 }
 
 const MAX_CACHE_ENTRIES = 64;
@@ -33,14 +43,14 @@ function writeLru<T>(cache: Map<string, T>, key: string, value: T) {
 }
 
 export function visualCacheKey(
-  kind: "latex" | "mermaid",
+  kind: "latex" | "latex-inline" | "mermaid",
   source: string,
 ): string {
   return `${kind}:${source.replace(/\r\n?/g, "\n").trim()}`;
 }
 
 export function getCachedVisual(
-  kind: "latex" | "mermaid",
+  kind: "latex" | "latex-inline" | "mermaid",
   source: string,
 ): RasterizedVisual | null {
   return readLru(visualCache, visualCacheKey(kind, source));
@@ -88,6 +98,8 @@ async function svgTextToPng(
     padX?: number;
     padY?: number;
     scale?: number;
+    minWidth?: number;
+    minHeight?: number;
   } = {},
 ): Promise<RasterizedVisual | null> {
   if (typeof document === "undefined" || typeof Image === "undefined") {
@@ -96,8 +108,12 @@ async function svgTextToPng(
   const scale = options.scale ?? DEFAULT_RETINA_SCALE;
   const padX = options.padX ?? 0;
   const padY = options.padY ?? 0;
-  const totalWidth = clampDim(width + padX * 2, 16, 1800);
-  const totalHeight = clampDim(height + padY * 2, 16, 2600);
+  const totalWidth = clampDim(width + padX * 2, options.minWidth ?? 16, 1800);
+  const totalHeight = clampDim(
+    height + padY * 2,
+    options.minHeight ?? 16,
+    2600,
+  );
 
   try {
     const svgDataUrl = `data:image/svg+xml;base64,${utf8ToBase64(svgXml)}`;
@@ -135,15 +151,182 @@ async function svgTextToPng(
   }
 }
 
-export async function rasterizeBlockLatexToPng(
+const OVERFLOW_CLIP_VALUES = new Set(["hidden", "clip", "scroll", "auto"]);
+
+function defaultGetComputedStyle(el: Element): {
+  display?: string;
+  visibility?: string;
+  overflow?: string;
+  overflowX?: string;
+  overflowY?: string;
+  borderTopWidth?: string;
+  borderTopStyle?: string;
+  borderRightWidth?: string;
+  borderRightStyle?: string;
+  borderBottomWidth?: string;
+  borderBottomStyle?: string;
+  borderLeftWidth?: string;
+  borderLeftStyle?: string;
+} {
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    return window.getComputedStyle(el);
+  }
+  return {};
+}
+
+function hasVisibleElementBorder(
+  cs: ReturnType<typeof defaultGetComputedStyle>,
+): boolean {
+  const edges: Array<[string | undefined, string | undefined]> = [
+    [cs.borderTopWidth, cs.borderTopStyle],
+    [cs.borderRightWidth, cs.borderRightStyle],
+    [cs.borderBottomWidth, cs.borderBottomStyle],
+    [cs.borderLeftWidth, cs.borderLeftStyle],
+  ];
+  return edges.some(([w, s]) => {
+    if (!s || s === "none" || s === "hidden") return false;
+    const px = Number.parseFloat(w ?? "0");
+    return Number.isFinite(px) && px > 0;
+  });
+}
+
+function hasDirectTextContent(el: Element): boolean {
+  for (let i = 0; i < el.childNodes.length; i += 1) {
+    const node = el.childNodes[i];
+    if (node && node.nodeType === 3 && (node.textContent ?? "").trim()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Measure the visible bounding box of a DOM subtree while respecting ancestor
+ * `overflow: hidden|clip|scroll|auto` containers (such as KaTeX `.hide-tail` around
+ * wide `400em` stretcher `<svg>` elements inside `\sqrt{...}`).
+ */
+export function measureVisibleInkBounds(
+  rootEl: Element,
+  getStyle: (el: Element) => ReturnType<typeof defaultGetComputedStyle> = defaultGetComputedStyle,
+): VisibleInkBounds {
+  let minLeft = Infinity;
+  let minTop = Infinity;
+  let maxRight = -Infinity;
+  let maxBottom = -Infinity;
+  let hasInk = false;
+
+  const addBox = (l: number, t: number, r: number, b: number) => {
+    if (r > l && b > t) {
+      if (l < minLeft) minLeft = l;
+      if (t < minTop) minTop = t;
+      if (r > maxRight) maxRight = r;
+      if (b > maxBottom) maxBottom = b;
+      hasInk = true;
+    }
+  };
+
+  const visit = (
+    el: Element,
+    clip: { left: number; top: number; right: number; bottom: number },
+  ) => {
+    if (el.classList?.contains("katex-mathml")) return;
+    const cs = getStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden") return;
+
+    const r = el.getBoundingClientRect();
+    const visLeft = Math.max(r.left, clip.left);
+    const visTop = Math.max(r.top, clip.top);
+    const visRight = Math.min(r.right, clip.right);
+    let visBottom = Math.min(r.bottom, clip.bottom);
+
+    const tag = el.tagName.toLowerCase();
+    if (tag === "svg") {
+      addBox(visLeft, visTop, visRight, visBottom);
+      return;
+    }
+
+    const visibleBorder = hasVisibleElementBorder(cs);
+    if (visibleBorder && r.width > 0 && r.height === 0) {
+      visBottom = Math.min(r.top + 1, clip.bottom);
+    }
+
+    if (el.children.length === 0 || visibleBorder || hasDirectTextContent(el)) {
+      addBox(visLeft, visTop, visRight, visBottom);
+    }
+
+    const clipX =
+      OVERFLOW_CLIP_VALUES.has(cs.overflowX ?? "") ||
+      OVERFLOW_CLIP_VALUES.has(cs.overflow ?? "");
+    const clipY =
+      OVERFLOW_CLIP_VALUES.has(cs.overflowY ?? "") ||
+      OVERFLOW_CLIP_VALUES.has(cs.overflow ?? "");
+    const nextClip =
+      clipX || clipY
+        ? {
+            left: clipX ? Math.max(clip.left, r.left) : clip.left,
+            top: clipY ? Math.max(clip.top, r.top) : clip.top,
+            right: clipX ? Math.min(clip.right, r.right) : clip.right,
+            bottom: clipY ? Math.min(clip.bottom, r.bottom) : clip.bottom,
+          }
+        : clip;
+
+    if (nextClip.right <= nextClip.left || nextClip.bottom <= nextClip.top) {
+      return;
+    }
+
+    for (let i = 0; i < el.children.length; i += 1) {
+      const child = el.children[i];
+      if (child) visit(child, nextClip);
+    }
+  };
+
+  visit(rootEl, {
+    left: -Infinity,
+    top: -Infinity,
+    right: Infinity,
+    bottom: Infinity,
+  });
+
+  if (!hasInk) {
+    const base = rootEl.getBoundingClientRect();
+    return {
+      left: base.left,
+      top: base.top,
+      right: base.right,
+      bottom: base.bottom,
+      width: Math.max(0, base.width),
+      height: Math.max(0, base.height),
+    };
+  }
+
+  return {
+    left: minLeft,
+    top: minTop,
+    right: maxRight,
+    bottom: maxBottom,
+    width: Math.max(0, maxRight - minLeft),
+    height: Math.max(0, maxBottom - minTop),
+  };
+}
+
+async function rasterizeLatexToPng(
   latex: string,
+  options: { displayMode: boolean },
 ): Promise<RasterizedVisual | null> {
   const normalized = latex.replace(/\r\n?/g, "\n").trim();
   if (!normalized || typeof document === "undefined") return null;
 
-  const key = visualCacheKey("latex", normalized);
+  const displayMode = options.displayMode;
+  const cacheKind = displayMode ? "latex" : "latex-inline";
+  const key = visualCacheKey(cacheKind, normalized);
   const cached = readLru(visualCache, key);
   if (cached) return cached;
+
+  const fontSize = displayMode ? 16 : 15.5;
+  const padX = displayMode ? 12 : 2;
+  const padY = displayMode ? 8 : 2;
+  const minW = displayMode ? 24 : 10;
+  const minH = displayMode ? 20 : 14;
 
   let container: HTMLDivElement | null = null;
   try {
@@ -165,21 +348,28 @@ export async function rasterizeBlockLatexToPng(
       "background:#ffffff",
       "color:#181818",
       'font-family:Inter,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif',
-      "font-size:16px",
+      `font-size:${fontSize}px`,
       "line-height:1.5",
-      "padding:12px 16px",
       "display:inline-block",
       "width:max-content",
-      "max-width:960px",
+      ...(displayMode ? ["max-width:960px"] : []),
       "box-sizing:border-box",
     ].join(";");
 
-    const inner = document.createElement("div");
+    let baselineProbe: HTMLSpanElement | null = null;
+    const inner = document.createElement(displayMode ? "div" : "span");
+    if (!displayMode) {
+      inner.style.display = "inline-block";
+      baselineProbe = document.createElement("span");
+      baselineProbe.style.cssText =
+        "display:inline-block;width:0;height:0;vertical-align:baseline;";
+      container.appendChild(baselineProbe);
+    }
     container.appendChild(inner);
     document.body.appendChild(container);
 
     katex.render(normalized, inner, {
-      displayMode: true,
+      displayMode,
       output: "html",
       throwOnError: false,
     });
@@ -189,42 +379,35 @@ export async function rasterizeBlockLatexToPng(
       displayEl.style.margin = "0";
     }
 
-    const baseRect = container.getBoundingClientRect();
-    let maxRight = baseRect.right;
-    let maxBottom = baseRect.bottom;
-    let minLeft = baseRect.left;
-    let minTop = baseRect.top;
-    for (const el of inner.querySelectorAll("*")) {
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 && r.height <= 0) continue;
-      if (r.left < minLeft) minLeft = r.left;
-      if (r.top < minTop) minTop = r.top;
-      if (r.right > maxRight) maxRight = r.right;
-      if (r.bottom > maxBottom) maxBottom = r.bottom;
+    const katexRoot = inner.querySelector<HTMLElement>(".katex") ?? inner;
+    const katexRect = katexRoot.getBoundingClientRect();
+    const ink = measureVisibleInkBounds(katexRoot);
+
+    const contentW = Math.max(1, Math.ceil(ink.width));
+    const contentH = Math.max(1, Math.ceil(ink.height));
+    const width = clampDim(contentW + padX * 2, minW, 1600);
+    const height = clampDim(contentH + padY * 2, minH, 2400);
+
+    const offsetLeft = Math.round(padX + (katexRect.left - ink.left));
+    const offsetTop = Math.round(padY + (katexRect.top - ink.top));
+    const wrapW = Math.max(width, Math.ceil(katexRect.width) + 32);
+
+    let baselineOffset: number | undefined;
+    if (baselineProbe) {
+      const probeRect = baselineProbe.getBoundingClientRect();
+      baselineOffset = ink.bottom + padY - probeRect.bottom;
     }
 
-    const width = clampDim(
-      Math.max(baseRect.width, maxRight - minLeft + 8),
-      16,
-      1600,
-    );
-    const height = clampDim(
-      Math.max(baseRect.height, maxBottom - minTop + 8),
-      16,
-      2400,
-    );
-
-    const serializedInner = new XMLSerializer().serializeToString(inner);
+    const serializedKatex = new XMLSerializer().serializeToString(katexRoot);
     const css = `${getInlinedKatexCss()}
-.katex-copy-root{margin:0;padding:12px 16px;background:#ffffff;color:#181818;font-family:Inter,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif;font-size:16px;line-height:1.5;display:inline-block;box-sizing:border-box;width:100%;height:100%;}
-.katex-copy-root .katex-display{margin:0 !important;}`;
+.katex-copy-root{position:relative;margin:0;padding:0;background:#ffffff;color:#181818;font-family:Inter,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif;font-size:${fontSize}px;line-height:1.5;box-sizing:border-box;width:${width}px;height:${height}px;overflow:hidden;}`;
 
     const svgXml = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
       `<style><![CDATA[${css.replaceAll("]]>", "]]&gt;")}]]></style>`,
       `<rect width="100%" height="100%" fill="#ffffff"/>`,
       `<foreignObject x="0" y="0" width="${width}" height="${height}">`,
-      `<div xmlns="http://www.w3.org/1999/xhtml" class="katex-copy-root">${serializedInner}</div>`,
+      `<div xmlns="http://www.w3.org/1999/xhtml" class="katex-copy-root"><div style="position:absolute;left:${offsetLeft}px;top:${offsetTop}px;width:${wrapW}px;white-space:nowrap;">${serializedKatex}</div></div>`,
       `</foreignObject>`,
       `</svg>`,
     ].join("");
@@ -232,8 +415,13 @@ export async function rasterizeBlockLatexToPng(
     const rendered = await svgTextToPng(svgXml, width, height, {
       background: "#ffffff",
       scale: DEFAULT_RETINA_SCALE,
+      minWidth: minW,
+      minHeight: minH,
     });
     if (rendered) {
+      if (baselineOffset !== undefined) {
+        rendered.baselineOffset = baselineOffset;
+      }
       writeLru(visualCache, key, rendered);
     }
     return rendered;
@@ -242,6 +430,18 @@ export async function rasterizeBlockLatexToPng(
   } finally {
     container?.remove();
   }
+}
+
+export async function rasterizeBlockLatexToPng(
+  latex: string,
+): Promise<RasterizedVisual | null> {
+  return rasterizeLatexToPng(latex, { displayMode: true });
+}
+
+export async function rasterizeInlineLatexToPng(
+  latex: string,
+): Promise<RasterizedVisual | null> {
+  return rasterizeLatexToPng(latex, { displayMode: false });
 }
 
 export async function rasterizeMermaidToPng(
