@@ -10,3 +10,8 @@ export * from "./draft-compare.mjs";
 export * from "./edit-history.mjs";
 export * from "./frontmatter.mjs";
 export * from "./site-utils.mjs";
+export * from "./wechat-render.mjs";
+export * from "./wechat-html-to-md.mjs";
+export * from "./wechat-shared.mjs";
+export * from "./wechat-openapi.mjs";
+export * from "./wechat-web.mjs";

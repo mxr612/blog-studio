@@ -266,3 +266,32 @@ blog-studio backup restore <name> --dry-run --json
 blog-studio backup restore <name> --confirm --json
 blog-studio backup delete <name> --json
 ```
+
+## Workflow 7: WeChat Official Account (微信公众号)
+
+WeChat Official Accounts (`wechat://<id>`) live alongside Blog Studio sites in the shared multi-site config. Both **Official OpenAPI** (certified enterprise accounts) and **Desktop Studio QR-code Web Login** (personal uncertified subscription accounts & enterprise accounts) are supported; CLI commands target saved OpenAPI or Desktop Studio-authenticated WeChat sites seamlessly:
+
+```bash
+# 1. Connect an Official OpenAPI account (optionally with an HTTPS IP-whitelist relay)
+blog-studio login --provider wechat --app-id wx1234567890abcdef --app-secret "<secret>" --alias wxpub --proxy-url https://relay.example.com --author "Author" --theme lapis --json
+
+# 2. Render Markdown to WeChat inline-styled HTML offline (themes: classic, lapis, warm, minimal, academic)
+blog-studio wechat render ./post.md --theme lapis --out ./post-wechat.html --json
+
+# 3. Push/update a Markdown post (uploads local images & cover automatically into WeChat Draft Box)
+blog-studio --site wxpub push ./post.md --theme classic --cover ./cover.png --author "Alice" --json
+
+# 4. Direct free-publish (OpenAPI certified accounts; publishes without pushing notifications to followers)
+blog-studio --site wxpub push ./post.md --wechat-publish --json
+blog-studio --site wxpub publish <draft_media_id> --json
+blog-studio --site wxpub wechat publish-status <publish_id> --json
+blog-studio --site wxpub wechat quota --json
+
+# 5. Mass-send to all followers (OpenAPI certified accounts; consumes quota & notifies followers, requires --confirm)
+blog-studio --site wxpub push ./post.md --wechat-mass --confirm [--send-ignore-reprint] --json
+
+# 6. List, pull, and upload permanent cover images
+blog-studio --site wxpub list --json
+blog-studio --site wxpub pull --all --json
+blog-studio --site wxpub upload ./cover.png --thumb --json
+```

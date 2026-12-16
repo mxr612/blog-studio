@@ -1,3 +1,27 @@
+export type SiteProvider = "blog-studio" | "wechat";
+
+export type WechatAuthMode = "openapi" | "web";
+
+export type WechatThemeId =
+  | "classic"
+  | "lapis"
+  | "warm"
+  | "minimal"
+  | "academic";
+
+export interface WechatThemeMeta {
+  id: WechatThemeId;
+  label: string;
+  description: string;
+  accentColor: string;
+}
+
+export const SITE_PROVIDERS: readonly SiteProvider[];
+
+export const WECHAT_THEMES: readonly WechatThemeMeta[];
+
+export const WECHAT_THEME_IDS: readonly WechatThemeId[];
+
 export const SITE_ALIAS_MAX_LENGTH: number;
 
 export const SITE_ALIAS_PATTERN: RegExp;
@@ -12,12 +36,53 @@ export const SITE_FEATURE_KEYS: readonly SiteFeatureKey[];
 
 export const DEFAULT_SITE_FEATURES: Readonly<SiteFeatures>;
 
+export const WECHAT_SITE_FEATURES: Readonly<SiteFeatures>;
+
+export interface WechatSiteConfig {
+  authMode: WechatAuthMode;
+  appId?: string;
+  appSecret?: string;
+  proxyUrl?: string;
+  accountId?: string;
+  accountName?: string;
+  avatarUrl?: string;
+  partition?: string;
+  webToken?: string;
+  webCookie?: string;
+  defaultAuthor?: string;
+  defaultTheme?: WechatThemeId;
+  defaultCoverImage?: string;
+  needOpenComment?: boolean;
+  onlyFansCanComment?: boolean;
+  autoSyncDraft?: boolean;
+}
+
+export interface WechatSitePublicMeta {
+  authMode: WechatAuthMode;
+  appId?: string;
+  proxyUrl?: string;
+  accountId?: string;
+  accountName?: string;
+  avatarUrl?: string;
+  partition?: string;
+  defaultAuthor?: string;
+  defaultTheme?: WechatThemeId;
+  defaultCoverImage?: string;
+  needOpenComment: boolean;
+  onlyFansCanComment: boolean;
+  autoSyncDraft?: boolean;
+  hasSecret: boolean;
+  hasWebSession: boolean;
+}
+
 export interface SiteCredentials {
+  provider?: SiteProvider;
   alias?: string;
   token?: string;
   cookie?: string;
   username?: string;
   updatedAt?: string;
+  wechat?: WechatSiteConfig;
   features?: PartialSiteFeatures;
   detectedFeatures?: PartialSiteFeatures;
 }
@@ -28,14 +93,35 @@ export interface StoredCliConfig {
 
 export interface SavedSiteView {
   url: string;
+  provider: SiteProvider;
   alias: string | null;
-  authType: "bearer" | "cookie" | "none";
+  authType: "bearer" | "cookie" | "wechat-openapi" | "wechat-web" | "none";
   username: string | null;
   updatedAt: string | null;
   features: SiteFeatures;
   featureOverrides: PartialSiteFeatures | null;
   detectedFeatures: PartialSiteFeatures | null;
+  wechat?: WechatSitePublicMeta | null;
 }
+
+export function isWechatSiteUrl(raw: unknown): boolean;
+
+export function normalizeWechatSiteUrl(rawOrAccountId: string): string;
+
+export function siteProviderOf(
+  url: string,
+  creds?: SiteCredentials | null,
+): SiteProvider;
+
+export function normalizeWechatThemeId(raw: unknown): WechatThemeId;
+
+export function normalizeWechatConfig(
+  raw: unknown,
+): WechatSiteConfig | undefined;
+
+export function sanitizeWechatPublicMeta(
+  raw: unknown,
+): WechatSitePublicMeta | null;
 
 export function normalizeBaseUrl(raw: string): string;
 

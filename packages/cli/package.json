@@ -62,6 +62,14 @@
       "types": "./core/version.d.mts",
       "default": "./core/version.mjs"
     },
+    "./wechat-openapi": "./core/wechat-openapi.mjs",
+    "./wechat-web": "./core/wechat-web.mjs",
+    "./wechat-shared": "./core/wechat-shared.mjs",
+    "./wechat-render": {
+      "types": "./core/wechat-render.d.mts",
+      "default": "./core/wechat-render.mjs"
+    },
+    "./wechat-html-to-md": "./core/wechat-html-to-md.mjs",
     "./version.json": "./core/version.json",
     "./SKILL.md": "./skill/SKILL.md",
     "./package.json": "./package.json"

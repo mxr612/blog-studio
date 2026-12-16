@@ -15,6 +15,47 @@ export const SITE_ALIAS_MAX_LENGTH = 40;
 
 export const SITE_ALIAS_PATTERN = /^[^\p{Cc}\s-][^\p{Cc}]*$/u;
 
+/** @type {readonly ["blog-studio", "wechat"]} */
+export const SITE_PROVIDERS = Object.freeze(["blog-studio", "wechat"]);
+
+/** @type {ReadonlyArray<{ id: "classic" | "lapis" | "warm" | "minimal" | "academic", label: string, description: string, accentColor: string }>} */
+export const WECHAT_THEMES = Object.freeze([
+  Object.freeze({
+    id: "classic",
+    label: "默认经典",
+    description: "微信绿主色，清晰留白，适合日常长文与随笔",
+    accentColor: "#07c160",
+  }),
+  Object.freeze({
+    id: "lapis",
+    label: "青金科技",
+    description: "冷峻深蓝标题与高对比代码块，适合技术解析",
+    accentColor: "#2563eb",
+  }),
+  Object.freeze({
+    id: "warm",
+    label: "暖纸书摘",
+    description: "温润赤陶配色与书卷引用，适合专栏与书评",
+    accentColor: "#9a4d2c",
+  }),
+  Object.freeze({
+    id: "minimal",
+    label: "极简黑白",
+    description: "克制留白与细线分割，突出正文阅读体验",
+    accentColor: "#18181b",
+  }),
+  Object.freeze({
+    id: "academic",
+    label: "学术论文",
+    description: "严谨藏青体系与文献区排版，适合研究笔记",
+    accentColor: "#1e3a5f",
+  }),
+]);
+
+export const WECHAT_THEME_IDS = Object.freeze(
+  WECHAT_THEMES.map((theme) => theme.id),
+);
+
 /** @type {readonly ["posts", "comments", "links"]} */
 export const SITE_FEATURE_KEYS = Object.freeze(["posts", "comments", "links"]);
 
@@ -24,6 +65,15 @@ export const DEFAULT_SITE_FEATURES = Object.freeze({
   comments: true,
   links: true,
 });
+
+/** @type {Readonly<{ posts: boolean, comments: boolean, links: boolean }>} */
+export const WECHAT_SITE_FEATURES = Object.freeze({
+  posts: true,
+  comments: false,
+  links: false,
+});
+
+const WECHAT_ACCOUNT_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
 
 const SITE_FEATURE_KEY_SET = new Set(SITE_FEATURE_KEYS);
 
@@ -41,7 +91,178 @@ function taggedError(message, code, status) {
 }
 
 /**
- * Validate and normalize an HTTP(S) base URL (stripping trailing slashes).
+ * True when a site URL uses the synthetic `wechat://` scheme.
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+export function isWechatSiteUrl(raw) {
+  return typeof raw === "string" && /^wechat:\/\//i.test(raw.trim());
+}
+
+/**
+ * Validate and normalize a WeChat Official Account identifier or `wechat://<id>` URL.
+ * @param {string} rawOrAccountId
+ * @returns {string}
+ */
+export function normalizeWechatSiteUrl(rawOrAccountId) {
+  const input =
+    typeof rawOrAccountId === "string" ? rawOrAccountId.trim() : "";
+  if (!input) {
+    throw taggedError(
+      "WeChat account identifier cannot be empty",
+      "VALIDATION_ERROR",
+      400,
+    );
+  }
+  const stripped = input
+    .replace(/^wechat:\/\//i, "")
+    .replace(/\/+$/, "");
+  if (!WECHAT_ACCOUNT_ID_PATTERN.test(stripped)) {
+    throw taggedError(
+      `Invalid WeChat account identifier: ${rawOrAccountId}`,
+      "VALIDATION_ERROR",
+      400,
+    );
+  }
+  return `wechat://${stripped.toLowerCase()}`;
+}
+
+/**
+ * Determine the site provider (`"blog-studio"` or `"wechat"`).
+ * @param {string} url
+ * @param {SiteCredentials | null | undefined} [creds]
+ * @returns {"blog-studio" | "wechat"}
+ */
+export function siteProviderOf(url, creds) {
+  if (creds?.provider === "wechat" || isWechatSiteUrl(url)) {
+    return "wechat";
+  }
+  return "blog-studio";
+}
+
+/**
+ * Normalize a WeChat theme id, falling back to `"classic"`.
+ * @param {unknown} raw
+ * @returns {"classic" | "lapis" | "warm" | "minimal" | "academic"}
+ */
+export function normalizeWechatThemeId(raw) {
+  const token = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (WECHAT_THEME_IDS.includes(/** @type {any} */ (token))) {
+    return /** @type {"classic" | "lapis" | "warm" | "minimal" | "academic"} */ (
+      token
+    );
+  }
+  return "classic";
+}
+
+/**
+ * Validate and normalize a WeChat Official Account configuration object.
+ * @param {unknown} raw
+ * @returns {Record<string, any> | undefined}
+ */
+export function normalizeWechatConfig(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const str = (/** @type {unknown} */ v) =>
+    typeof v === "string" ? v.trim() : "";
+
+  const appId = str(obj.appId);
+  const appSecret = str(obj.appSecret);
+  const webToken = str(obj.webToken);
+  const webCookie = str(obj.webCookie);
+  const rawAuthMode = str(obj.authMode).toLowerCase();
+  /** @type {"openapi" | "web"} */
+  const authMode =
+    rawAuthMode === "web" || rawAuthMode === "openapi"
+      ? rawAuthMode
+      : webToken || webCookie
+        ? "web"
+        : "openapi";
+
+  /** @type {Record<string, any>} */
+  const out = { authMode };
+
+  if (appId) out.appId = appId;
+  if (appSecret) out.appSecret = appSecret;
+
+  const rawProxy = str(obj.proxyUrl);
+  if (rawProxy) {
+    if (isWechatSiteUrl(rawProxy)) {
+      throw taggedError(
+        `Invalid WeChat proxy URL: ${rawProxy}`,
+        "VALIDATION_ERROR",
+        400,
+      );
+    }
+    out.proxyUrl = normalizeBaseUrl(rawProxy);
+  }
+
+  for (const key of [
+    "accountId",
+    "accountName",
+    "avatarUrl",
+    "partition",
+    "webToken",
+    "webCookie",
+    "defaultAuthor",
+    "defaultCoverImage",
+  ]) {
+    const val = str(obj[key]);
+    if (val) out[key] = val;
+  }
+
+  const rawTheme = str(obj.defaultTheme).toLowerCase();
+  if (rawTheme && WECHAT_THEME_IDS.includes(/** @type {any} */ (rawTheme))) {
+    out.defaultTheme = rawTheme;
+  }
+
+  if (typeof obj.needOpenComment === "boolean") {
+    out.needOpenComment = obj.needOpenComment;
+  }
+  if (typeof obj.onlyFansCanComment === "boolean") {
+    out.onlyFansCanComment = obj.onlyFansCanComment;
+  }
+  if (typeof obj.autoSyncDraft === "boolean") {
+    out.autoSyncDraft = obj.autoSyncDraft;
+  }
+
+  return out;
+}
+
+/**
+ * Build a secret-free public metadata view for a WeChat site entry.
+ * Never exposes `appSecret`, `webCookie`, or `webToken`.
+ * @param {unknown} raw
+ * @returns {Record<string, any> | null}
+ */
+export function sanitizeWechatPublicMeta(raw) {
+  const cfg = normalizeWechatConfig(raw);
+  if (!cfg) return null;
+  return {
+    authMode: cfg.authMode,
+    ...(cfg.appId ? { appId: cfg.appId } : {}),
+    ...(cfg.proxyUrl ? { proxyUrl: cfg.proxyUrl } : {}),
+    ...(cfg.accountId ? { accountId: cfg.accountId } : {}),
+    ...(cfg.accountName ? { accountName: cfg.accountName } : {}),
+    ...(cfg.avatarUrl ? { avatarUrl: cfg.avatarUrl } : {}),
+    ...(cfg.partition ? { partition: cfg.partition } : {}),
+    ...(cfg.defaultAuthor ? { defaultAuthor: cfg.defaultAuthor } : {}),
+    ...(cfg.defaultTheme ? { defaultTheme: cfg.defaultTheme } : {}),
+    ...(cfg.defaultCoverImage
+      ? { defaultCoverImage: cfg.defaultCoverImage }
+      : {}),
+    needOpenComment: Boolean(cfg.needOpenComment),
+    onlyFansCanComment: Boolean(cfg.onlyFansCanComment),
+    autoSyncDraft: cfg.autoSyncDraft !== false,
+    hasSecret: Boolean(cfg.appSecret),
+    hasWebSession: Boolean(cfg.webToken && cfg.webCookie),
+  };
+}
+
+/**
+ * Validate and normalize an HTTP(S) or `wechat://` base URL (stripping trailing slashes).
  * @param {string} raw
  * @returns {string}
  */
@@ -49,6 +270,9 @@ export function normalizeBaseUrl(raw) {
   const input = typeof raw === "string" ? raw.trim() : "";
   if (!input) {
     throw taggedError("Site URL cannot be empty", "VALIDATION_ERROR", 400);
+  }
+  if (isWechatSiteUrl(input)) {
+    return normalizeWechatSiteUrl(input);
   }
   let parsed;
   try {
@@ -146,6 +370,12 @@ function aliasLookupKey(value) {
  * @returns {string}
  */
 export function siteHostLabel(url) {
+  if (isWechatSiteUrl(url)) {
+    return String(url)
+      .trim()
+      .replace(/^wechat:\/\//i, "")
+      .replace(/\/+$/, "");
+  }
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.replace(/^www\./i, "");
@@ -265,6 +495,23 @@ export function resolveSiteRef(ref, stored, { requireSaved = false } = {}) {
   /** @type {Array<{ url: string, creds: SiteCredentials }>} */
   const hostMatches = [];
   for (const [url, creds] of Object.entries(sites)) {
+    if (isWechatSiteUrl(url)) {
+      const candidates = new Set(
+        [
+          siteHostLabel(url).toLowerCase(),
+          typeof creds?.wechat?.accountId === "string"
+            ? creds.wechat.accountId.trim().toLowerCase()
+            : "",
+          typeof creds?.wechat?.appId === "string"
+            ? creds.wechat.appId.trim().toLowerCase()
+            : "",
+        ].filter(Boolean),
+      );
+      if (candidates.has(needle)) {
+        hostMatches.push({ url, creds });
+      }
+      continue;
+    }
     try {
       const parsed = new URL(url);
       const candidates = new Set([
@@ -412,21 +659,42 @@ export function extractManifestFeatures(manifest) {
 export function listSavedSites(stored) {
   const sites = stored?.sites ?? {};
   return Object.entries(sites).map(([url, creds]) => {
+    const provider = siteProviderOf(url, creds);
     const alias =
       typeof creds?.alias === "string" && creds.alias.trim()
         ? creds.alias.trim()
         : null;
-    const authType = creds?.token?.trim()
-      ? "bearer"
-      : creds?.cookie?.trim()
-        ? "cookie"
-        : "none";
+    const wechatMeta =
+      provider === "wechat" ? sanitizeWechatPublicMeta(creds?.wechat) : null;
+    /** @type {"bearer" | "cookie" | "wechat-openapi" | "wechat-web" | "none"} */
+    let authType = "none";
+    if (provider === "wechat") {
+      if (
+        creds?.wechat?.authMode === "openapi" &&
+        creds?.wechat?.appId?.trim() &&
+        creds?.wechat?.appSecret?.trim()
+      ) {
+        authType = "wechat-openapi";
+      } else if (
+        creds?.wechat?.authMode === "web" &&
+        creds?.wechat?.webToken?.trim() &&
+        creds?.wechat?.webCookie?.trim()
+      ) {
+        authType = "wechat-web";
+      }
+    } else if (creds?.token?.trim()) {
+      authType = "bearer";
+    } else if (creds?.cookie?.trim()) {
+      authType = "cookie";
+    }
     const detectedFeatures =
-      normalizePartialSiteFeatures(creds?.detectedFeatures) ?? null;
+      normalizePartialSiteFeatures(creds?.detectedFeatures) ??
+      (provider === "wechat" ? { ...WECHAT_SITE_FEATURES } : null);
     const featureOverrides =
       normalizePartialSiteFeatures(creds?.features) ?? null;
     return {
       url,
+      provider,
       alias,
       authType,
       username: creds?.username ?? null,
@@ -437,6 +705,7 @@ export function listSavedSites(stored) {
       ),
       featureOverrides,
       detectedFeatures,
+      ...(provider === "wechat" ? { wechat: wechatMeta } : {}),
     };
   });
 }
@@ -449,6 +718,9 @@ export function listSavedSites(stored) {
 function cleanCredsEntry(entry) {
   /** @type {SiteCredentials} */
   const out = {};
+  if (entry.provider === "wechat") {
+    out.provider = "wechat";
+  }
   if (typeof entry.alias === "string" && entry.alias.trim()) {
     out.alias = entry.alias.trim();
   }
@@ -463,6 +735,11 @@ function cleanCredsEntry(entry) {
   }
   if (typeof entry.updatedAt === "string" && entry.updatedAt.trim()) {
     out.updatedAt = entry.updatedAt.trim();
+  }
+  const wechat = normalizeWechatConfig(entry.wechat);
+  if (wechat && (out.provider === "wechat" || entry.wechat)) {
+    out.provider = "wechat";
+    out.wechat = wechat;
   }
   const features = normalizePartialSiteFeatures(entry.features);
   if (features) {
@@ -510,7 +787,35 @@ export function upsertSiteConfig(
 
   /** @type {SiteCredentials} */
   let mergedCreds;
-  if (typeof credsPatch?.token === "string" && credsPatch.token.trim()) {
+  const isWechat =
+    credsPatch?.provider === "wechat" ||
+    existing.provider === "wechat" ||
+    isWechatSiteUrl(baseUrl);
+  if (isWechat) {
+    const mergedWechatInput = {
+      ...(existing.wechat && typeof existing.wechat === "object"
+        ? existing.wechat
+        : {}),
+      ...(credsPatch?.wechat && typeof credsPatch.wechat === "object"
+        ? credsPatch.wechat
+        : {}),
+    };
+    if (credsPatch?.wechat && typeof credsPatch.wechat === "object") {
+      for (const [k, v] of Object.entries(credsPatch.wechat)) {
+        if (v === "" || v === null) {
+          delete mergedWechatInput[k];
+        }
+      }
+    }
+    const normalizedWechat = normalizeWechatConfig(mergedWechatInput);
+    mergedCreds = {
+      ...existing,
+      ...(credsPatch ?? {}),
+      provider: "wechat",
+      ...(normalizedWechat ? { wechat: normalizedWechat } : {}),
+      detectedFeatures: { ...WECHAT_SITE_FEATURES },
+    };
+  } else if (typeof credsPatch?.token === "string" && credsPatch.token.trim()) {
     mergedCreds = {
       token: credsPatch.token.trim(),
       ...(credsPatch.updatedAt ? { updatedAt: credsPatch.updatedAt } : {}),
