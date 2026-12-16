@@ -1,0 +1,791 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createWechatOpenApiClient,
+  mapWechatOpenApiError,
+  WECHAT_QUOTA_ENDPOINTS,
+} from "@mxr612/blog-cli/wechat-openapi";
+import { sanitizeWechatPublicMeta } from "@mxr612/blog-cli/site-utils";
+import {
+  createWechatWebClient,
+  parseMpCommonDataFromHtml,
+} from "@mxr612/blog-cli/wechat-web";
+import {
+  generateFallbackCoverPng,
+  prepareWechatArticleForUpload,
+} from "@mxr612/blog-cli/wechat-shared";
+import {
+  createEmptyPostLinksStore,
+  findOrCreateRecord,
+  findRecordByDocId,
+  readPostLinks,
+  setRecordWechatMeta,
+  upsertRecordBinding,
+  writePostLinks,
+} from "../electron/post-links.mjs";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "wechat-clients-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("wechat-openapi client", () => {
+  it("maps error codes carefully (48001 permissionDenied != UNAUTHORIZED, 40164 IP whitelist, 40001 UNAUTHORIZED)", () => {
+    const err48001 = mapWechatOpenApiError(48001, "api unauthorized");
+    expect(err48001.code).toBe("VALIDATION_ERROR");
+    expect(err48001.code).not.toBe("UNAUTHORIZED");
+    expect((err48001.details as { permissionDenied?: boolean })?.permissionDenied).toBe(
+      true,
+    );
+
+    const err40164 = mapWechatOpenApiError(40164, "invalid ip");
+    expect(err40164.code).toBe("VALIDATION_ERROR");
+    expect(err40164.message).toContain("IP 白名单");
+
+    const err40001 = mapWechatOpenApiError(40001, "invalid credential");
+    expect(err40001.code).toBe("UNAUTHORIZED");
+  });
+
+  it("caches stable_token, retries once on 40001, rewrites to proxyUrl, handles GIF/thumb uploads & CRUD", async () => {
+    const dir = await makeTempDir();
+    const imgPath = path.join(dir, "pic.png");
+    const pngBytes = generateFallbackCoverPng("#2563eb", { width: 8, height: 8 });
+    await writeFile(imgPath, pngBytes);
+
+    let tokenCalls = 0;
+    let draftGetAttempts = 0;
+    const calledUrls: string[] = [];
+
+    const fetchImpl: typeof globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(String(input));
+      calledUrls.push(url.toString());
+
+      if (url.pathname === "/cgi-bin/stable_token") {
+        tokenCalls += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: `tok_${tokenCalls}`,
+            expires_in: 7200,
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/get_api_domain_ip") {
+        return new Response(JSON.stringify({ ip_list: ["127.0.0.1"] }), {
+          status: 200,
+        });
+      }
+
+      if (url.pathname === "/cgi-bin/draft/count") {
+        return new Response(JSON.stringify({ total_count: 1 }), {
+          status: 200,
+        });
+      }
+
+      if (url.pathname === "/cgi-bin/media/uploadimg") {
+        return new Response(
+          JSON.stringify({ url: "https://mmbiz.qpic.cn/mmbiz_png/uploaded/0" }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/material/add_material") {
+        let materialSeq = 0;
+        const bodyText =
+          typeof init.body === "object" && init.body && "get" in init.body
+            ? String((init.body as FormData).get("media") ?? "")
+            : "";
+        materialSeq += 1;
+        // Return thumb_media_1 for initial PNG cover, gif_media_1 if GIF uploaded later
+        const rawForm = init.body as FormData | undefined;
+        const fileEntry = rawForm?.get?.("media") as File | null | undefined;
+        const isGif = fileEntry?.name?.endsWith(".gif") || bodyText.includes("gif");
+        if (isGif) {
+          return new Response(
+            JSON.stringify({
+              media_id: `gif_media_${materialSeq}`,
+              url: "https://mmbiz.qpic.cn/mmbiz_gif/gif1/0",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            media_id: "thumb_media_1",
+            url: "https://mmbiz.qpic.cn/mmbiz_png/thumb1/0",
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/draft/add") {
+        const payload = JSON.parse(String(init.body ?? "{}"));
+        expect(payload.articles[0].thumb_media_id).toBe("thumb_media_1");
+        return new Response(JSON.stringify({ media_id: "draft_m1" }), {
+          status: 200,
+        });
+      }
+
+      if (url.pathname === "/cgi-bin/draft/get") {
+        draftGetAttempts += 1;
+        if (draftGetAttempts === 1) {
+          // Simulate expired access_token -> triggers 1x force refresh & retry
+          return new Response(JSON.stringify({ errcode: 40001, errmsg: "expired" }), {
+            status: 200,
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            news_item: [
+              {
+                title: "测试草稿标题",
+                author: "作者",
+                digest: "摘要",
+                content: "<p>段落 <strong>加粗</strong></p>",
+                thumb_media_id: "thumb_media_1",
+                thumb_url: "https://mmbiz.qpic.cn/mmbiz_png/thumb1/0",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/draft/batchget") {
+        return new Response(
+          JSON.stringify({
+            total_count: 1,
+            item: [
+              {
+                media_id: "draft_m1",
+                update_time: 1734000000,
+                content: {
+                  news_item: [
+                    {
+                      title: "草稿一篇",
+                      digest: "摘要",
+                      content: "<p>草稿正文</p>",
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/freepublish/batchget") {
+        return new Response(
+          JSON.stringify({
+            total_count: 1,
+            item: [
+              {
+                article_id: "art_99",
+                update_time: 1734000100,
+                content: {
+                  news_item: [
+                    {
+                      title: "已群发文章",
+                      digest: "摘要",
+                      content: "<p>已发内容</p>",
+                      url: "https://mp.weixin.qq.com/s/art99",
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/draft/update") {
+        return new Response(JSON.stringify({ errcode: 0, errmsg: "ok" }), {
+          status: 200,
+        });
+      }
+
+      if (url.pathname === "/cgi-bin/draft/delete") {
+        return new Response(JSON.stringify({ errcode: 0, errmsg: "ok" }), {
+          status: 200,
+        });
+      }
+
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
+    const client = createWechatOpenApiClient({
+      baseUrl: "wechat://wx123456",
+      appId: "wx123456",
+      appSecret: "sec_123",
+      proxyUrl: "https://relay.example.com",
+      fetchImpl,
+    });
+
+    const verify = await client.verifyConnection();
+    expect(verify.ok).toBe(true);
+    expect(calledUrls.every((u) => u.startsWith("https://relay.example.com/"))).toBe(
+      true,
+    );
+
+    // Prepare article with local PNG image + fallback cover
+    const prepared = await prepareWechatArticleForUpload({
+      markdown: "![本地图](./pic.png)\n\n正文段落",
+      title: "超长标题".repeat(15),
+      summary: "",
+      wechatMeta: { author: "作者笔名很长超过了十六个字限制的测试", theme: "lapis" },
+      baseDir: dir,
+      client,
+      fetchImpl,
+    });
+    expect(prepared.article.title.length).toBeLessThanOrEqual(32);
+    expect(prepared.article.author.length).toBeLessThanOrEqual(16);
+    expect(prepared.article.content).toContain(
+      "https://mmbiz.qpic.cn/mmbiz_png/uploaded/0",
+    );
+    expect(prepared.article.thumbMediaId).toBe("thumb_media_1");
+
+    const created = await client.createPost({
+      title: prepared.article.title,
+      wechatArticle: prepared.article,
+    });
+    expect(created.id).toBe("draft_m1");
+
+    const fetched = await client.getPost("draft_m1");
+    expect(fetched.title).toBe("测试草稿标题");
+    expect(fetched.body).toContain("段落 **加粗**");
+    expect(tokenCalls).toBe(2); // initial + forced retry after 40001
+
+    const listed = await client.listPosts();
+    expect(listed.map((p) => p.id)).toEqual(["draft_m1", "pub:art_99"]);
+    expect(listed[1]?.publicPath).toBe("https://mp.weixin.qq.com/s/art99");
+
+    // GIF fallback to add_material
+    const gifBytes = Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00;", "binary");
+    const gifUploaded = await client.uploadImage("anim.gif", {
+      buffer: gifBytes,
+      filename: "anim.gif",
+    });
+    expect(gifUploaded.url).toBe("https://mmbiz.qpic.cn/mmbiz_gif/gif1/0");
+
+    // Archive draft deletes it, archive pub:* is a safe no-op
+    await client.archivePost("draft_m1");
+    const pubArchive = await client.archivePost("pub:art_99");
+    expect(pubArchive.ok).toBe(true);
+  });
+
+  it("handles freepublish/submit + polling, freepublish errors, massSendDraft, and non-draft ID lifecycle", async () => {
+    let pollMode: "published" | "pending" | "rejected" = "published";
+    let massErrorCode = 0;
+    const calledPaths: string[] = [];
+    let lastMassPayload: any = null;
+    let draftAddCalls = 0;
+    let draftDeleteCalls = 0;
+
+    const fetchImpl: typeof globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(String(input));
+      calledPaths.push(url.pathname);
+
+      if (url.pathname === "/cgi-bin/stable_token") {
+        return new Response(
+          JSON.stringify({ access_token: "tok_pub_test", expires_in: 7200 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/freepublish/submit") {
+        return new Response(
+          JSON.stringify({ errcode: 0, publish_id: "pub_job_1", msg_data_id: "msg_1" }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/freepublish/get") {
+        if (pollMode === "published") {
+          return new Response(
+            JSON.stringify({
+              publish_id: "pub_job_1",
+              publish_status: 0,
+              article_id: "art_final_1",
+              article_detail: {
+                count: 1,
+                item: [{ idx: 1, article_url: "https://mp.weixin.qq.com/s/final1" }],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (pollMode === "pending") {
+          return new Response(
+            JSON.stringify({ publish_id: "pub_job_1", publish_status: 1 }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({ publish_id: "pub_job_1", publish_status: 4 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/message/mass/sendall") {
+        lastMassPayload = JSON.parse(String(init.body ?? "{}"));
+        if (massErrorCode) {
+          return new Response(
+            JSON.stringify({ errcode: massErrorCode, errmsg: "quota exceeded" }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            errcode: 0,
+            errmsg: "send job submission success",
+            msg_id: 10000123,
+            msg_data_id: 22474836,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/draft/add") {
+        draftAddCalls += 1;
+        return new Response(JSON.stringify({ media_id: `new_draft_${draftAddCalls}` }), {
+          status: 200,
+        });
+      }
+      if (url.pathname === "/cgi-bin/draft/delete") {
+        draftDeleteCalls += 1;
+        return new Response(JSON.stringify({ errcode: 0 }), { status: 200 });
+      }
+      throw new Error(`Unexpected path: ${url.pathname}`);
+    };
+
+    const client = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_pub_test",
+      appId: "wx_pub_test",
+      appSecret: "sec_pub",
+      fetchImpl,
+    });
+
+    // 1. freepublish published immediately
+    const pubOk = await client.publishDraft("draft_1", { pollIntervalMs: 0 });
+    expect(pubOk).toEqual({
+      ok: true,
+      mode: "freepublish",
+      publishId: "pub_job_1",
+      msgDataId: "msg_1",
+      publishState: "published",
+      articleId: "art_final_1",
+      articleUrl: "https://mp.weixin.qq.com/s/final1",
+    });
+
+    // 2. freepublish still pending after polls
+    pollMode = "pending";
+    const pubPending = await client.publishDraft("draft_1", {
+      maxPolls: 2,
+      pollIntervalMs: 0,
+    });
+    expect(pubPending.publishState).toBe("pending");
+    expect(pubPending.articleUrl).toBe("");
+
+    // 3. freepublish rejected throws validation error
+    pollMode = "rejected";
+    await expect(
+      client.publishDraft("draft_1", { pollIntervalMs: 0 }),
+    ).rejects.toThrow("平台审核不通过");
+
+    // 4. massSendDraft succeeds & preserves options
+    const massOk = await client.massSendDraft("draft_1", {
+      isToAll: true,
+      sendIgnoreReprint: true,
+    });
+    expect(massOk).toEqual({
+      ok: true,
+      mode: "mass",
+      msgId: "10000123",
+      msgDataId: "22474836",
+    });
+    expect(lastMassPayload).toEqual({
+      filter: { is_to_all: true },
+      mpnews: { media_id: "draft_1" },
+      msgtype: "mpnews",
+      send_ignore_reprint: 1,
+    });
+
+    // 5. 45028 maps to quota exceeded rate limit error
+    massErrorCode = 45028;
+    await expect(client.massSendDraft("draft_1")).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+      status: 429,
+      details: { errcode: 45028 },
+    });
+
+    // 6. updatePost on pub-pending: / mass: creates new draft instead of calling draft/update
+    const recreated1 = await client.updatePost("pub-pending:pub_job_1", {
+      title: "新标题",
+      wechatArticle: {
+        title: "新标题",
+        author: "",
+        digest: "摘要",
+        content: "<p>body</p>",
+        contentSourceUrl: "",
+        thumbMediaId: "thumb_existing",
+        needOpenComment: 0,
+        onlyFansCanComment: 0,
+      },
+    });
+    expect(recreated1.id).toBe("new_draft_1");
+
+    const recreated2 = await client.updatePost("mass:10000123", {
+      title: "新标题2",
+      wechatArticle: {
+        title: "新标题2",
+        author: "",
+        digest: "摘要",
+        content: "<p>body</p>",
+        contentSourceUrl: "",
+        thumbMediaId: "thumb_existing",
+        needOpenComment: 0,
+        onlyFansCanComment: 0,
+      },
+    });
+    expect(recreated2.id).toBe("new_draft_2");
+
+    // 7. archivePost skips draft/delete for pub-pending: / mass:
+    const archPending = await client.archivePost("pub-pending:pub_job_1");
+    const archMass = await client.archivePost("mass:10000123");
+    expect(archPending.skippedRemoteDelete).toBe(true);
+    expect(archMass.skippedRemoteDelete).toBe(true);
+    expect(draftDeleteCalls).toBe(0);
+    expect(calledPaths).toContain("/cgi-bin/freepublish/submit");
+    expect(calledPaths).toContain("/cgi-bin/message/mass/sendall");
+  });
+
+  it("queries single and aggregated OpenAPI quotas cleanly and exposes autoSyncDraft defaults", async () => {
+    const fetchImpl: typeof globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/stable_token") {
+        return new Response(
+          JSON.stringify({ access_token: "tok_quota_1", expires_in: 7200 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/openapi/quota/get") {
+        const body = JSON.parse(String(init.body ?? "{}"));
+        if (body.cgi_path === "/cgi-bin/message/mass/sendall") {
+          return new Response(
+            JSON.stringify({ errcode: 48001, errmsg: "api unauthorized" }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            errcode: 0,
+            quota: { daily_limit: 5000, used: 2, remain: 4998 },
+            rate_limit: { call_count: 1050000, refresh_second: 60 },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected path: ${url.pathname}`);
+    };
+
+    const client = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_quota_test",
+      appId: "wx_quota_test",
+      appSecret: "sec_q",
+      fetchImpl,
+    });
+
+    const single = await client.getApiQuota("/cgi-bin/draft/update");
+    expect(single).toEqual({
+      ok: true,
+      cgiPath: "/cgi-bin/draft/update",
+      dailyLimit: 5000,
+      used: 2,
+      remain: 4998,
+      rateLimit: { callCount: 1050000, refreshSecond: 60 },
+    });
+
+    await expect(client.getApiQuota("cgi-bin/draft/update")).rejects.toMatchObject({
+      code: "USAGE_ERROR",
+      status: 400,
+    });
+    await expect(
+      client.getApiQuota("https://api.weixin.qq.com/cgi-bin/draft/update"),
+    ).rejects.toMatchObject({
+      code: "USAGE_ERROR",
+      status: 400,
+    });
+
+    const quotas = await client.getWechatQuotas(WECHAT_QUOTA_ENDPOINTS);
+    expect(quotas.ok).toBe(true);
+    expect(quotas.items).toHaveLength(WECHAT_QUOTA_ENDPOINTS.length);
+    const updateItem = quotas.items.find((i) => i.key === "draftUpdate");
+    expect(updateItem).toMatchObject({
+      ok: true,
+      remain: 4998,
+      dailyLimit: 5000,
+    });
+    const massItem = quotas.items.find((i) => i.key === "massSend");
+    expect(massItem?.ok).toBe(false);
+    expect(massItem?.error).toContain("48001");
+
+    expect(
+      sanitizeWechatPublicMeta({ authMode: "openapi", appId: "wx_1" })?.autoSyncDraft,
+    ).toBe(true);
+    expect(
+      sanitizeWechatPublicMeta({
+        authMode: "openapi",
+        appId: "wx_1",
+        autoSyncDraft: false,
+      })?.autoSyncDraft,
+    ).toBe(false);
+  });
+});
+
+describe("wechat-web client & post-links wechat persistence", () => {
+  it("handles mp.weixin.qq.com home context, uploads, CRUD, published fetch, and session expiry", async () => {
+    let simulateExpired = false;
+
+    const fetchImpl: typeof globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(String(input));
+
+      if (url.hostname === "mp.weixin.qq.com" && url.pathname === "/cgi-bin/home") {
+        if (simulateExpired) {
+          return new Response(JSON.stringify({ base_resp: { ret: 200003 } }), {
+            status: 200,
+          });
+        }
+        return new Response(
+          `<html><script>window.wx = { commonData: { data: { user_name: "gh_personal", nick_name: "个人号测试", ticket: "tkt_xyz", uin: "1001" } } };</script></html>`,
+          { status: 200, headers: { "content-type": "text/html" } },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/filetransfer") {
+        return new Response(
+          JSON.stringify({
+            base_resp: { ret: 0 },
+            cdn_url: "https://mmbiz.qpic.cn/mmbiz_png/web_img/0",
+            content: "media_web_1",
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/appmsg" && url.searchParams.get("action") === "list_card") {
+        return new Response(
+          JSON.stringify({
+            base_resp: { ret: 0 },
+            app_msg_list: [
+              {
+                app_id: "9001",
+                update_time: 1734000500,
+                multi_item: [{ title: "Web草稿", digest: "Web摘要" }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/appmsg" && url.searchParams.get("action") === "edit") {
+        return new Response(
+          JSON.stringify({
+            base_resp: { ret: 0 },
+            app_msg_info: {
+              item: [
+                {
+                  title: "Web草稿",
+                  author: "小编",
+                  digest: "Web摘要",
+                  content: "<h2>小节</h2><p>Web内容</p>",
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/appmsgpublish") {
+        return new Response(
+          JSON.stringify({
+            base_resp: { ret: 0 },
+            publish_page: JSON.stringify({
+              publish_list: [
+                {
+                  publish_info: JSON.stringify({
+                    msgid: 555,
+                    sent_info: { time: 1734000900 },
+                    appmsgex: [
+                      {
+                        aid: "555",
+                        title: "Web已发布",
+                        digest: "已发摘要",
+                        link: "https://mp.weixin.qq.com/s/pub555",
+                      },
+                    ],
+                  }),
+                },
+              ],
+            }),
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/s/pub555") {
+        return new Response(
+          `<div id="js_content"><p>已发布正文 <strong>高亮</strong></p></div><script>/*end*/</script>`,
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname === "/cgi-bin/operate_appmsg") {
+        const sub = url.searchParams.get("sub");
+        if (sub === "create" || sub === "update") {
+          expect(init.method).toBe("POST");
+          return new Response(
+            JSON.stringify({ base_resp: { ret: 0 }, appMsgId: "9002" }),
+            { status: 200 },
+          );
+        }
+        if (sub === "del") {
+          return new Response(JSON.stringify({ base_resp: { ret: 0 } }), {
+            status: 200,
+          });
+        }
+      }
+
+      throw new Error(`Unexpected web request: ${url}`);
+    };
+
+    const parsedHome = parseMpCommonDataFromHtml(
+      `user_name: "gh_1", nick_name: "Test", ticket: "t1", uin: "2"`,
+    );
+    expect(parsedHome).toMatchObject({
+      userName: "gh_1",
+      nickName: "Test",
+      ticket: "t1",
+      uin: "2",
+    });
+
+    const client = createWechatWebClient({
+      baseUrl: "wechat://gh_personal",
+      webToken: "112233",
+      webCookie: "slave_sid=mock",
+      fetchImpl,
+    });
+
+    const verified = await client.verifyConnection();
+    expect(verified.ok).toBe(true);
+    expect(verified.accountName).toBe("个人号测试");
+
+    const png = generateFallbackCoverPng("#07c160", { width: 8, height: 8 });
+    const uploaded = await client.uploadThumbImage("cover.png", {
+      buffer: png,
+      filename: "cover.png",
+    });
+    expect(uploaded.mediaId).toBe("media_web_1");
+
+    const listed = await client.listPosts();
+    expect(listed.map((p) => p.id)).toEqual(["9001", "pub:555"]);
+
+    const draftPost = await client.getPost("9001");
+    expect(draftPost.body).toContain("## 小节");
+
+    const pubPost = await client.getPost("pub:555");
+    expect(pubPost.body).toContain("已发布正文 **高亮**");
+
+    const created = await client.createPost({
+      title: "新建草稿",
+      wechatArticle: {
+        title: "新建草稿",
+        author: "小编",
+        digest: "摘要",
+        content: "<p>正文</p>",
+        thumbMediaId: "media_web_1",
+        thumbUrl: "https://mmbiz.qpic.cn/mmbiz_png/web_img/0",
+        contentSourceUrl: "https://blog.example.com/posts/demo",
+      },
+    });
+    expect(created.id).toBe("9002");
+
+    await client.archivePost("9002");
+
+    simulateExpired = true;
+    await expect(client.verifyConnection()).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+  });
+
+  it("round-trips post-links wechatMeta and WeChat binding hash/cover fields", async () => {
+    const dir = await makeTempDir();
+    const linksPath = path.join(dir, "post-links.json");
+    const store = createEmptyPostLinksStore();
+    const rec = findOrCreateRecord(store, {
+      docId: "doc_wx",
+      localFilePath: path.join(dir, "article.md"),
+    });
+    setRecordWechatMeta(store, {
+      docId: rec.docId,
+      wechatMeta: {
+        author: "作者君",
+        digest: "自定义摘要",
+        coverImage: "./.assets/cover.png",
+        theme: "academic",
+        contentSourceUrl: "auto",
+        needOpenComment: true,
+        onlyFansCanComment: false,
+        footnoteLinks: false,
+      },
+    });
+    upsertRecordBinding(store, {
+      docId: rec.docId,
+      siteUrl: "wechat://wx123456",
+      binding: {
+        postId: "draft_abc",
+        status: "draft",
+        syncedLocalHash: "hash123",
+        thumbMediaId: "thumb_abc",
+        thumbUrl: "https://mmbiz.qpic.cn/thumb",
+        coverHash: "covhash",
+        remoteKind: "draft",
+      },
+    });
+
+    await writePostLinks(linksPath, store);
+    const reloaded = await readPostLinks(linksPath);
+    const loadedRec = findRecordByDocId(reloaded, "doc_wx");
+    expect(loadedRec?.wechatMeta).toEqual({
+      author: "作者君",
+      digest: "自定义摘要",
+      coverImage: "./.assets/cover.png",
+      theme: "academic",
+      contentSourceUrl: "auto",
+      needOpenComment: true,
+      onlyFansCanComment: false,
+      footnoteLinks: false,
+    });
+    expect(loadedRec?.bindings["wechat://wx123456"]).toMatchObject({
+      postId: "draft_abc",
+      syncedLocalHash: "hash123",
+      thumbMediaId: "thumb_abc",
+      coverHash: "covhash",
+      remoteKind: "draft",
+    });
+  });
+});

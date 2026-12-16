@@ -34,9 +34,12 @@ import {
   assertUniqueAlias,
   defaultConfigPath,
   extractManifestFeatures,
+  isWechatSiteUrl,
   listSavedSites,
   normalizeBaseUrl,
   normalizeSiteAlias,
+  normalizeWechatSiteUrl,
+  normalizeWechatThemeId,
   parseSiteFeatureList,
   readConfig,
   removeSiteConfig,
@@ -45,11 +48,18 @@ import {
   resolveConnection,
   resolveEffectiveSiteFeatures,
   resolveSiteRef,
+  sanitizeWechatPublicMeta,
   SITE_FEATURE_KEYS,
   updateSiteFeatures,
   upsertSiteConfig,
+  WECHAT_SITE_FEATURES,
+  WECHAT_THEMES,
   writeConfig,
 } from "./config.mjs";
+import { createWechatOpenApiClient } from "./wechat-openapi.mjs";
+import { createWechatWebClient } from "./wechat-web.mjs";
+import { prepareWechatArticleForUpload } from "./wechat-shared.mjs";
+import { renderWechatArticleHtml } from "./wechat-render.mjs";
 import {
   defaultAssetsRoot,
   getInstallStatus,
@@ -131,6 +141,9 @@ export const CLI_SCHEMA = {
       POST_CLI_USERNAME: "Admin username for cookie login",
       POST_CLI_PASSWORD: "Admin password for cookie login",
       POST_CLI_CONFIG: "Override path for persisted config JSON",
+      WECHAT_APP_ID: "WeChat Official Account AppID",
+      WECHAT_APP_SECRET: "WeChat Official Account AppSecret",
+      WECHAT_PROXY_URL: "Optional HTTPS relay URL for WeChat OpenAPI IP whitelist",
     },
     bearerAuth: {
       header: "Authorization: Bearer <token>",
@@ -174,16 +187,23 @@ export const CLI_SCHEMA = {
     },
     schema: { summary: "Print this JSON schema for AI agents", args: [] },
     login: {
-      summary: "Sign in and save cookie or Bearer token to local config",
+      summary: "Sign in and save cookie, Bearer token, or WeChat Official Account credentials to local config",
       aliases: ["auth login", "sites add"],
       options: [
         "--site",
         "--url",
+        "--provider",
         "--alias",
         "--token",
         "--username",
         "--password",
         "--password-stdin",
+        "--app-id",
+        "--app-secret",
+        "--app-secret-stdin",
+        "--proxy-url",
+        "--author",
+        "--theme",
         "--no-save",
         "--no-verify",
       ],
@@ -271,6 +291,10 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
+        "--wechat-publish",
+        "--wechat-mass",
+        "--send-ignore-reprint",
+        "--confirm",
         "--dry-run",
         "--json",
       ],
@@ -297,6 +321,10 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
+        "--wechat-publish",
+        "--wechat-mass",
+        "--send-ignore-reprint",
+        "--confirm",
         "--dry-run",
         "--json",
       ],
@@ -321,6 +349,9 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
+        "--wechat-mass",
+        "--send-ignore-reprint",
+        "--confirm",
         "--dry-run",
         "--json",
       ],
@@ -398,9 +429,9 @@ export const CLI_SCHEMA = {
       supportsDryRun: true,
     },
     upload: {
-      summary: "Upload one or more PNG/JPEG/GIF/WebP images (max 5 MB each)",
+      summary: "Upload one or more PNG/JPEG/GIF/WebP images (max 5 MB each; pass --thumb for WeChat permanent cover material)",
       args: ["<file...>"],
-      options: ["--dry-run", "--json"],
+      options: ["--thumb", "--cover", "--dry-run", "--json"],
       supportsDryRun: true,
     },
     pull: {
@@ -427,6 +458,10 @@ export const CLI_SCHEMA = {
         "--upload-images",
         "--force",
         "--no-writeback",
+        "--wechat-publish",
+        "--wechat-mass",
+        "--send-ignore-reprint",
+        "--confirm",
         "--dry-run",
         "--json",
       ],
@@ -586,6 +621,19 @@ export const CLI_SCHEMA = {
       ],
       supportsDryRun: true,
     },
+    wechat: {
+      summary:
+        "Render Markdown to WeChat inline-styled HTML offline, or query Official Account publish status / daily OpenAPI quota",
+      args: ["<render|publish-status|quota>", "[file|publish_id]"],
+      options: [
+        "--theme",
+        "--title",
+        "--no-footnote-links",
+        "--out",
+        "--path",
+        "--json",
+      ],
+    },
   },
   httpApi: {
     endpoints: [
@@ -661,6 +709,7 @@ Commands:
   skill <path|print|install>    Inspect or install bundled SKILL.md for AI harnesses
   cli <subcmd>                  Check status/updates, symlink CLI, or upgrade (status|check|install|upgrade)
   upgrade                       Download, verify, and upgrade CLI & Skill from target site
+  wechat <render|publish-status|quota> Render WeChat HTML offline, query publish status, or query daily API quota
   version                       Show CLI version, protocol version, and install mode
   schema                        Output machine-readable CLI & HTTP API JSON schema
   help                          Show this help
@@ -722,10 +771,25 @@ const BOOLEAN_FLAGS = new Set([
   "confirm",
   "clear",
   "reset",
+  "app-secret-stdin",
+  "wechat-publish",
+  "wechat-mass",
+  "send-ignore-reprint",
+  "no-footnote-links",
+  "footnote-links",
+  "thumb",
 ]);
 
 const VALUE_FLAGS = new Set([
   "site",
+  "provider",
+  "app-id",
+  "app-secret",
+  "proxy-url",
+  "author",
+  "theme",
+  "cover",
+  "source-url",
   "alias",
   "enable",
   "disable",
@@ -773,6 +837,7 @@ const VALUE_FLAGS = new Set([
   "bin-dir",
   "install-dir",
   "out",
+  "path",
 ]);
 
 const REPEATABLE_FLAGS = new Set(["tag", "add-tag", "remove-tag"]);
@@ -1222,12 +1287,19 @@ function parseCommentStatusFilter(raw) {
 function enrichPost(post) {
   const unpacked = unpackCitations(post);
   const hasDraft = hasStagedDraft(unpacked);
+  const explicitHttpPublicPath =
+    typeof unpacked.publicPath === "string" &&
+    /^https?:\/\//i.test(unpacked.publicPath)
+      ? unpacked.publicPath
+      : "";
   return {
     ...unpacked,
     hasDraft,
     draftUpdatedAt: hasDraft ? (unpacked.draft?.updatedAt ?? null) : null,
     translationStatus: translationStatusOf(unpacked),
-    publicPath: isLivePostStatus(unpacked.status) ? publicPostPath(unpacked) : "",
+    publicPath:
+      explicitHttpPublicPath ||
+      (isLivePostStatus(unpacked.status) ? publicPostPath(unpacked) : ""),
   };
 }
 
@@ -1237,6 +1309,10 @@ function enrichPost(post) {
  */
 function summarizePostItem(post) {
   const hasDraft = hasStagedDraft(post);
+  const explicitHttpPublicPath =
+    typeof post.publicPath === "string" && /^https?:\/\//i.test(post.publicPath)
+      ? post.publicPath
+      : "";
   return {
     id: post.id,
     slug: post.slug,
@@ -1251,7 +1327,12 @@ function summarizePostItem(post) {
     draftUpdatedAt: hasDraft ? (post.draft?.updatedAt ?? null) : null,
     sourceLocale: post.sourceLocale ?? null,
     translationStatus: translationStatusOf(post),
-    publicPath: isLivePostStatus(post.status) ? publicPostPath(post) : "",
+    publicPath:
+      explicitHttpPublicPath ||
+      (isLivePostStatus(post.status) ? publicPostPath(post) : ""),
+    ...(/** @type {any} */ (post).wechatMeta
+      ? { wechatMeta: /** @type {any} */ (post).wechatMeta }
+      : {}),
   };
 }
 
@@ -2060,15 +2141,37 @@ export async function runCli(argv, io = {}) {
      * @param {Partial<import("./config.mjs").ConnectionOptions>} [extra]
      * @returns {import("./config.mjs").ConnectionOptions}
      */
-    const connOptions = (extra = {}) => ({
-      site: typeof flags.site === "string" ? flags.site : undefined,
-      url: typeof flags.url === "string" ? flags.url : undefined,
-      token: typeof flags.token === "string" ? flags.token : undefined,
-      username: typeof flags.username === "string" ? flags.username : undefined,
-      password: typeof flags.password === "string" ? flags.password : undefined,
-      config: typeof flags.config === "string" ? flags.config : undefined,
-      ...extra,
-    });
+    const connOptions = (extra = {}) => {
+      const hasWechatFlag =
+        typeof flags["app-id"] === "string" ||
+        typeof flags["app-secret"] === "string" ||
+        typeof flags["proxy-url"] === "string";
+      return {
+        site: typeof flags.site === "string" ? flags.site : undefined,
+        url: typeof flags.url === "string" ? flags.url : undefined,
+        token: typeof flags.token === "string" ? flags.token : undefined,
+        username: typeof flags.username === "string" ? flags.username : undefined,
+        password: typeof flags.password === "string" ? flags.password : undefined,
+        config: typeof flags.config === "string" ? flags.config : undefined,
+        ...(hasWechatFlag
+          ? {
+              wechat: {
+                authMode: "openapi",
+                ...(typeof flags["app-id"] === "string"
+                  ? { appId: flags["app-id"].trim() }
+                  : {}),
+                ...(typeof flags["app-secret"] === "string"
+                  ? { appSecret: flags["app-secret"].trim() }
+                  : {}),
+                ...(typeof flags["proxy-url"] === "string"
+                  ? { proxyUrl: flags["proxy-url"].trim() }
+                  : {}),
+              },
+            }
+          : {}),
+        ...extra,
+      };
+    };
 
     const loadConnection = async (
       /** @type {Partial<import("./config.mjs").ConnectionOptions>} */ extra = {},
@@ -2127,6 +2230,27 @@ export async function runCli(argv, io = {}) {
         }
       };
 
+      if (conn.provider === "wechat") {
+        if (conn.wechat?.authMode === "openapi") {
+          return createWechatOpenApiClient({
+            baseUrl: conn.baseUrl,
+            ...conn.wechat,
+            fetchImpl,
+          });
+        }
+        if (conn.wechat?.authMode === "web") {
+          return createWechatWebClient({
+            baseUrl: conn.baseUrl,
+            ...conn.wechat,
+            fetchImpl,
+          });
+        }
+        throw new ApiError(
+          "AUTH_REQUIRED",
+          "微信公众号未登录，请运行 login --provider wechat 或在 Desktop Studio 扫码登录",
+          401,
+        );
+      }
       return createPostsClient({
         baseUrl: conn.baseUrl,
         token: conn.token,
@@ -2193,6 +2317,150 @@ export async function runCli(argv, io = {}) {
           400,
         );
       }
+
+      const rawProvider =
+        typeof flags.provider === "string"
+          ? flags.provider.trim().toLowerCase()
+          : "";
+      if (rawProvider && rawProvider !== "blog-studio" && rawProvider !== "wechat") {
+        throw new ApiError(
+          "USAGE_ERROR",
+          `Unknown --provider "${rawProvider}". Expected "blog-studio" or "wechat".`,
+          400,
+        );
+      }
+      const explicitTargetUrl =
+        positionalUrl || (typeof flags.url === "string" ? flags.url.trim() : "");
+      const isWechatLogin =
+        rawProvider === "wechat" ||
+        typeof flags["app-id"] === "string" ||
+        isWechatSiteUrl(explicitTargetUrl);
+
+      if (isWechatLogin) {
+        const configPath = resolveCliConfigPath();
+        const stored = await readConfig(configPath);
+        const save = readToggleFlag(flags, "save", "no-save", true);
+        const verify = readToggleFlag(flags, "verify", "no-verify", true);
+        const hasAliasFlag = typeof flags.alias === "string";
+        let appId =
+          (typeof flags["app-id"] === "string" ? flags["app-id"].trim() : "") ||
+          env.WECHAT_APP_ID?.trim() ||
+          (isWechatSiteUrl(explicitTargetUrl)
+            ? explicitTargetUrl.replace(/^wechat:\/\//i, "").replace(/\/+$/, "").trim()
+            : "");
+        if (!appId) {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            "WeChat login requires --app-id <AppID> (or WECHAT_APP_ID)",
+            400,
+          );
+        }
+        const baseUrl = normalizeWechatSiteUrl(appId);
+        /** @type {string | undefined} */
+        let validatedAlias;
+        if (hasAliasFlag) {
+          try {
+            validatedAlias = normalizeSiteAlias(flags.alias);
+            if (validatedAlias) {
+              assertUniqueAlias(stored.sites, validatedAlias, baseUrl);
+            }
+          } catch (error) {
+            throw toApiError(error, "VALIDATION_ERROR");
+          }
+        }
+        let appSecret =
+          (typeof flags["app-secret"] === "string"
+            ? flags["app-secret"].trim()
+            : "") ||
+          (flags["app-secret-stdin"] ? (await readStdin()).trim() : "") ||
+          env.WECHAT_APP_SECRET?.trim() ||
+          "";
+        if (!appSecret && (io.prompt || isTTY)) {
+          appSecret = (await prompt(`WeChat AppSecret for ${appId}: `)).trim();
+        }
+        if (!appSecret) {
+          throw new ApiError(
+            "AUTH_REQUIRED",
+            "WeChat AppSecret is required (--app-secret, --app-secret-stdin, or WECHAT_APP_SECRET)",
+            401,
+          );
+        }
+        const proxyUrl =
+          (typeof flags["proxy-url"] === "string"
+            ? flags["proxy-url"].trim()
+            : "") ||
+          env.WECHAT_PROXY_URL?.trim() ||
+          "";
+        const defaultAuthor =
+          typeof flags.author === "string" ? flags.author.trim() : "";
+        const defaultTheme =
+          typeof flags.theme === "string"
+            ? normalizeWechatThemeId(flags.theme)
+            : undefined;
+
+        const client = createWechatOpenApiClient({
+          baseUrl,
+          appId,
+          appSecret,
+          proxyUrl,
+          defaultAuthor,
+          defaultTheme,
+          fetchImpl,
+        });
+        let postCount = /** @type {number | null | undefined} */ (undefined);
+        if (verify) {
+          const verified = await client.verifyConnection();
+          postCount = verified.postCount;
+        }
+        const wechatEntry = {
+          authMode: /** @type {const} */ ("openapi"),
+          appId,
+          appSecret,
+          accountId: appId,
+          ...(proxyUrl ? { proxyUrl } : {}),
+          ...(defaultAuthor ? { defaultAuthor } : {}),
+          ...(defaultTheme ? { defaultTheme } : {}),
+        };
+        let savedAlias = validatedAlias ?? stored.sites[baseUrl]?.alias;
+        if (save) {
+          const upserted = upsertSiteConfig(
+            stored,
+            baseUrl,
+            {
+              provider: "wechat",
+              wechat: wechatEntry,
+              updatedAt: new Date().toISOString(),
+              detectedFeatures: { ...WECHAT_SITE_FEATURES },
+            },
+            {
+              alias: hasAliasFlag ? (validatedAlias ?? "") : undefined,
+            },
+          );
+          await writeConfig(configPath, upserted.config);
+          savedAlias = upserted.alias ?? undefined;
+        }
+        const publicWechat = sanitizeWechatPublicMeta(wechatEntry);
+        const out = {
+          ok: true,
+          baseUrl,
+          provider: "wechat",
+          ...(savedAlias ? { alias: savedAlias } : {}),
+          authType: "wechat-openapi",
+          saved: save,
+          verified: verify,
+          features: { ...WECHAT_SITE_FEATURES },
+          wechat: publicWechat,
+          ...(postCount !== undefined ? { postCount } : {}),
+        };
+        if (jsonMode) emitJson(out);
+        else {
+          stdout(
+            `Saved WeChat Official Account ${baseUrl}${savedAlias ? ` (${savedAlias})` : ""}${verify ? ` (verified${postCount !== null && postCount !== undefined ? `, ${postCount} drafts` : ""})` : ""}.\n`,
+          );
+        }
+        return 0;
+      }
+
       const conn = await loadConnection(
         positionalUrl ? { url: positionalUrl } : {},
       );
@@ -2465,11 +2733,15 @@ export async function runCli(argv, io = {}) {
       const out = {
         ok: true,
         baseUrl: conn.baseUrl,
+        provider: conn.provider,
         ...(conn.siteAlias ? { siteAlias: conn.siteAlias } : {}),
         savedSiteCount: Object.keys(conn.stored.sites).length,
         authSource: conn.authSource,
         authType: client.authType(),
         ...(conn.username ? { username: conn.username } : {}),
+        ...(conn.provider === "wechat"
+          ? { wechat: sanitizeWechatPublicMeta(conn.wechat) }
+          : {}),
         features: verified.features,
         ...(conn.siteFeatureOverrides
           ? { featureOverrides: conn.siteFeatureOverrides }
@@ -2542,10 +2814,14 @@ export async function runCli(argv, io = {}) {
         const out = {
           ok: true,
           baseUrl: conn.baseUrl,
+          provider: conn.provider,
           alias: conn.siteAlias ?? null,
           authSource: conn.authSource,
           authType: client.authType(),
           username: conn.username ?? null,
+          ...(conn.provider === "wechat"
+            ? { wechat: sanitizeWechatPublicMeta(conn.wechat) }
+            : {}),
           features: conn.siteFeatures,
           featureOverrides: conn.siteFeatureOverrides ?? null,
           detectedFeatures: conn.detectedSiteFeatures ?? null,
@@ -2655,6 +2931,7 @@ export async function runCli(argv, io = {}) {
           for (const item of enrichedSites) {
             const marker = selectedUrl && item.url === selectedUrl ? ">" : " ";
             const aliasCol = (item.alias ?? "-").padEnd(14);
+            const providerCol = item.provider === "wechat" ? "[wechat] " : "";
             const authCol =
               item.authType === "cookie" && item.username
                 ? `cookie (${item.username})`
@@ -2669,7 +2946,7 @@ export async function runCli(argv, io = {}) {
                   : `  [error: ${item.error ?? "failed"}]`
                 : "";
             stdout(
-              `${marker} ${aliasCol}  ${item.url}  ${authCol}${modCol}${verifyCol}\n`,
+              `${marker} ${aliasCol}  ${providerCol}${item.url}  ${authCol}${modCol}${verifyCol}\n`,
             );
           }
         }
@@ -3842,6 +4119,160 @@ export async function runCli(argv, io = {}) {
       }
     };
 
+    // ------------------------------------------------------------------
+    // wechat <render|publish-status> ...
+    // ------------------------------------------------------------------
+    if (command === "wechat") {
+      const sub = positionals[0];
+      if (sub === "publish-status") {
+        const publishId = positionals[1]?.trim();
+        if (!publishId) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            `Usage: ${CLI_NAME} wechat publish-status <publish_id>`,
+            400,
+          );
+        }
+        const conn = await loadConnection();
+        assertFeatureEnabled(conn, "posts");
+        if (conn.provider !== "wechat") {
+          throw new ApiError(
+            "USAGE_ERROR",
+            "wechat publish-status only applies to WeChat Official Account sites",
+            400,
+          );
+        }
+        const client = makeClient(conn);
+        if (typeof (/** @type {any} */ (client).getPublishStatus) !== "function") {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            "扫码登录模式的微信公众号不支持查询官方发表状态接口，请改用「官方 API」接入或前往 mp.weixin.qq.com 查看",
+            400,
+          );
+        }
+        const statusRes = await /** @type {any} */ (client).getPublishStatus(
+          publishId,
+        );
+        if (jsonMode) {
+          emitJson(statusRes);
+        } else {
+          stdout(
+            `publishId=${statusRes.publishId} state=${statusRes.publishState}${statusRes.articleUrl ? ` url=${statusRes.articleUrl}` : ""}${statusRes.failureReason ? ` reason=${statusRes.failureReason}` : ""}\n`,
+          );
+        }
+        return 0;
+      }
+
+      if (sub === "quota") {
+        const conn = await loadConnection();
+        assertFeatureEnabled(conn, "posts");
+        if (conn.provider !== "wechat") {
+          throw new ApiError(
+            "USAGE_ERROR",
+            "wechat quota only applies to WeChat Official Account sites",
+            400,
+          );
+        }
+        const client = makeClient(conn);
+        if (typeof (/** @type {any} */ (client).getWechatQuotas) !== "function") {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            "扫码登录模式的微信公众号不支持 OpenAPI 额度查询接口，请改用「官方 API」接入或前往 mp.weixin.qq.com 查看",
+            400,
+          );
+        }
+        const singlePath =
+          typeof flags.path === "string" ? flags.path.trim() : "";
+        if (singlePath) {
+          const single = await /** @type {any} */ (client).getApiQuota(
+            singlePath,
+          );
+          if (jsonMode) {
+            emitJson(single);
+          } else {
+            stdout(
+              `${single.cgiPath}: remain=${single.remain}/${single.dailyLimit} (used=${single.used})\n`,
+            );
+          }
+          return 0;
+        }
+        const quotas = await /** @type {any} */ (client).getWechatQuotas();
+        if (jsonMode) {
+          emitJson(quotas);
+        } else {
+          for (const item of quotas.items ?? []) {
+            if (item.ok) {
+              stdout(
+                `${item.label} (${item.cgiPath}): remain=${item.remain}/${item.dailyLimit} (used=${item.used})\n`,
+              );
+            } else {
+              stdout(`${item.label} (${item.cgiPath}): error=${item.error}\n`);
+            }
+          }
+          if (quotas.note) {
+            stdout(`${quotas.note}\n`);
+          }
+        }
+        return 0;
+      }
+
+      const fileArg = positionals[1];
+      if (sub !== "render" || !fileArg) {
+        throw new ApiError(
+          "USAGE_ERROR",
+          `Usage: ${CLI_NAME} wechat render <file.md|-> [--theme ${WECHAT_THEMES.map((t) => t.id).join("|")}] [--no-footnote-links] [--out <file.html>] | ${CLI_NAME} wechat publish-status <publish_id> | ${CLI_NAME} wechat quota [--path </cgi-bin/...>]`,
+          400,
+        );
+      }
+      const rawMarkdown =
+        fileArg === "-"
+          ? await readStdin()
+          : await readFile(path.resolve(cwd, fileArg), "utf8").catch((err) => {
+              throw new ApiError(
+                "VALIDATION_ERROR",
+                `Cannot read file "${fileArg}": ${err instanceof Error ? err.message : String(err)}`,
+                400,
+              );
+            });
+      let title = typeof flags.title === "string" ? flags.title.trim() : "";
+      if (!title) {
+        try {
+          title = extractPostFromMarkdown(rawMarkdown).title ?? "";
+        } catch {
+          title = "";
+        }
+      }
+      const themeId = normalizeWechatThemeId(flags.theme);
+      const rendered = renderWechatArticleHtml(rawMarkdown, {
+        theme: themeId,
+        footnoteLinks: !flags["no-footnote-links"],
+        title,
+        includeTitleHeading: Boolean(flags.title),
+      });
+      let outPath = "";
+      if (typeof flags.out === "string" && flags.out.trim()) {
+        outPath = path.resolve(cwd, flags.out.trim());
+        await mkdir(path.dirname(outPath), { recursive: true });
+        await writeFile(outPath, rendered.html, "utf8");
+      }
+      if (jsonMode) {
+        emitJson({
+          ok: true,
+          theme: rendered.theme,
+          html: rendered.html,
+          plainText: rendered.plainText,
+          footnotes: rendered.footnotes,
+          imageUrls: rendered.imageUrls,
+          ...(outPath ? { out: outPath } : {}),
+        });
+      } else if (outPath) {
+        stdout(`Rendered WeChat HTML (${rendered.theme}) -> ${outPath}\n`);
+      } else {
+        stdout(`${rendered.html}\n`);
+      }
+      return 0;
+    }
+
     // All remaining commands operate on posts/uploads/comments/links/backups and use an active client.
     const conn = await loadConnection();
     const requiredFeature = COMMAND_FEATURE_MAP[command];
@@ -4141,7 +4572,15 @@ export async function runCli(argv, io = {}) {
           post: enriched,
         });
       } else if (flags.raw) {
-        stdout(formatPostMarkdown(enriched, { inlineBibliography: true }));
+        if (
+          conn.provider === "wechat" &&
+          typeof (/** @type {any} */ (enriched).wechatHtml) === "string"
+        ) {
+          const rawWechatHtml = /** @type {any} */ (enriched).wechatHtml;
+          stdout(rawWechatHtml.endsWith("\n") ? rawWechatHtml : `${rawWechatHtml}\n`);
+        } else {
+          stdout(formatPostMarkdown(enriched, { inlineBibliography: true }));
+        }
       } else if (bodyOnly) {
         const bodyText = enriched.body ?? "";
         stdout(bodyText.endsWith("\n") ? bodyText : `${bodyText}\n`);
@@ -4261,12 +4700,131 @@ export async function runCli(argv, io = {}) {
       return { patch, sourceDir };
     };
 
+    const buildWechatMetaFromFlags = (
+      /** @type {Record<string, any>} */ baseMeta = {},
+    ) => ({
+      ...baseMeta,
+      ...(typeof flags.author === "string"
+        ? { author: flags.author.trim() }
+        : {}),
+      ...(typeof flags.theme === "string"
+        ? { theme: normalizeWechatThemeId(flags.theme) }
+        : {}),
+      ...(typeof flags.cover === "string"
+        ? { coverImage: flags.cover.trim() }
+        : {}),
+      ...(typeof flags["source-url"] === "string"
+        ? { contentSourceUrl: flags["source-url"].trim() }
+        : {}),
+    });
+
+    const prepareWechatCliPayload = async (
+      /** @type {{ title?: string, summary?: string, body?: string, wechatMeta?: any }} */ articleInput,
+      /** @type {string} */ sourceDir,
+      /** @type {any} */ existingBinding = null,
+    ) =>
+      prepareWechatArticleForUpload({
+        markdown: String(articleInput.body ?? ""),
+        title: String(articleInput.title ?? ""),
+        summary: String(articleInput.summary ?? ""),
+        wechatMeta: buildWechatMetaFromFlags(articleInput.wechatMeta ?? {}),
+        siteDefaults: conn.wechat ?? null,
+        baseDir: sourceDir,
+        client: /** @type {any} */ (client),
+        fetchImpl,
+        existingBinding,
+        footnoteLinks: !flags["no-footnote-links"],
+      });
+
+    const requestedWechatPublishMode = flags["wechat-mass"]
+      ? /** @type {const} */ ("mass")
+      : flags["wechat-publish"]
+        ? /** @type {const} */ ("freepublish")
+        : null;
+
+    const assertWechatMassConfirmedIfNeeded = (
+      /** @type {"freepublish" | "mass" | null} */ mode,
+    ) => {
+      if (mode === "mass" && !flags.confirm) {
+        throw new ApiError(
+          "USAGE_ERROR",
+          "微信公众号群发会向全部粉丝发送通知并消耗额度，请同时传入 --confirm 确认执行",
+          400,
+        );
+      }
+    };
+
+    const executeWechatPublishAction = async (
+      /** @type {string} */ mediaId,
+      /** @type {"freepublish" | "mass"} */ mode,
+    ) => {
+      assertWechatMassConfirmedIfNeeded(mode);
+      if (mode === "mass") {
+        if (typeof (/** @type {any} */ (client).massSendDraft) !== "function") {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            "扫码登录模式的微信公众号不支持命令行直接群发，文章已保存至草稿箱，请在 mp.weixin.qq.com 后台确认群发",
+            400,
+          );
+        }
+        return await /** @type {any} */ (client).massSendDraft(mediaId, {
+          isToAll: true,
+          sendIgnoreReprint: Boolean(flags["send-ignore-reprint"]),
+        });
+      }
+      if (typeof (/** @type {any} */ (client).publishDraft) !== "function") {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          "扫码登录模式的微信公众号不支持命令行直接发表，文章已保存至草稿箱，请在 mp.weixin.qq.com 后台确认发表",
+          400,
+        );
+      }
+      return await /** @type {any} */ (client).publishDraft(mediaId);
+    };
+
+    const applyWechatPublishToSavedPost = (
+      /** @type {any} */ basePost,
+      /** @type {any} */ wechatPublish,
+    ) => {
+      if (!wechatPublish) return basePost;
+      const now = basePost.updatedAt || new Date().toISOString();
+      if (wechatPublish.mode === "mass") {
+        return {
+          ...basePost,
+          id: wechatPublish.msgId ? `mass:${wechatPublish.msgId}` : basePost.id,
+          status: "published",
+          publishedAt: now,
+        };
+      }
+      return {
+        ...basePost,
+        ...(wechatPublish.articleId
+          ? { id: `pub:${wechatPublish.articleId}` }
+          : wechatPublish.publishId
+            ? { id: `pub-pending:${wechatPublish.publishId}` }
+            : {}),
+        status: "published",
+        publishedAt: now,
+        ...(wechatPublish.articleUrl
+          ? { publicPath: wechatPublish.articleUrl }
+          : {}),
+      };
+    };
+
+    const formatWechatPublishNote = (/** @type {any} */ wp) => {
+      if (!wp) return "";
+      if (wp.mode === "mass") {
+        return ` [wechat-mass msgId=${wp.msgId || "-"}]`;
+      }
+      return ` [wechat-${wp.publishState || "pending"} publishId=${wp.publishId || "-"}${wp.articleUrl ? ` -> ${wp.articleUrl}` : ""}]`;
+    };
+
     const resolvePatchImages = async (
       /** @type {Record<string, unknown>} */ patch,
       /** @type {string} */ sourceDir,
       /** @type {string | undefined} */ fallbackBody,
     ) => {
-      if (!flags["upload-images"]) {
+      if (conn.provider === "wechat" || !flags["upload-images"]) {
         return /** @type {{ rawPath: string, file: string, url: string }[]} */ ([]);
       }
       const targetBody =
@@ -4327,7 +4885,53 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      const saved = await client.updatePost(existing.id ?? "", payload);
+      let saved;
+      let wechatPublish = null;
+      if (conn.provider === "wechat") {
+        if (targetStatus !== "published") {
+          throw new ApiError(
+            "USAGE_ERROR",
+            "WeChat Official Account does not support hidden status",
+            400,
+          );
+        }
+        const wxPublishMode = flags["wechat-mass"] ? "mass" : "freepublish";
+        assertWechatMassConfirmedIfNeeded(wxPublishMode);
+        const hasContentPatch = Boolean(
+          Object.keys(patch).some((k) => k !== "status") ||
+            typeof flags.author === "string" ||
+            typeof flags.theme === "string" ||
+            typeof flags.cover === "string" ||
+            typeof flags["source-url"] === "string",
+        );
+        let targetId = existing.id ?? "";
+        if (hasContentPatch) {
+          const prepared = await prepareWechatCliPayload(
+            {
+              title: payload.title,
+              summary: payload.summary,
+              body: payload.body,
+              wechatMeta: /** @type {any} */ (existing).wechatMeta,
+            },
+            sourceDir,
+            /** @type {any} */ (existing).wechatMeta,
+          );
+          saved = await client.updatePost(targetId, {
+            ...payload,
+            wechatArticle: prepared.article,
+          });
+          targetId = saved.id ?? targetId;
+        } else {
+          saved = existing;
+        }
+        wechatPublish = await executeWechatPublishAction(
+          targetId,
+          wxPublishMode,
+        );
+        saved = applyWechatPublishToSavedPost(saved, wechatPublish);
+      } else {
+        saved = await client.updatePost(existing.id ?? "", payload);
+      }
 
       const enriched = enrichPost(saved);
       await syncLocalMirrorAfterRemoteMutation({
@@ -4340,10 +4944,11 @@ export async function runCli(argv, io = {}) {
           post: enriched,
           appliedStagedDraft: staged,
           uploads,
+          ...(wechatPublish ? { wechatPublish } : {}),
         });
       } else {
         stdout(
-          `${pastVerb} post ${enriched.id} (${enriched.slug}) -> ${enriched.publicPath}\n`,
+          `${pastVerb} post ${enriched.id} (${enriched.slug})${enriched.publicPath ? ` -> ${enriched.publicPath}` : ""}${formatWechatPublishNote(wechatPublish)}\n`,
         );
       }
       return 0;
@@ -4478,7 +5083,32 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      const saved = await client.createPost(payload);
+      let saved;
+      let wechatPublish = null;
+      if (conn.provider === "wechat") {
+        assertWechatMassConfirmedIfNeeded(requestedWechatPublishMode);
+        const prepared = await prepareWechatCliPayload(
+          {
+            title: payload.title,
+            summary: payload.summary,
+            body: payload.body,
+          },
+          sourceDir,
+        );
+        saved = await client.createPost({
+          ...payload,
+          wechatArticle: prepared.article,
+        });
+        if (requestedWechatPublishMode && saved.id) {
+          wechatPublish = await executeWechatPublishAction(
+            saved.id,
+            requestedWechatPublishMode,
+          );
+          saved = applyWechatPublishToSavedPost(saved, wechatPublish);
+        }
+      } else {
+        saved = await client.createPost(payload);
+      }
 
       const enriched = enrichPost(saved);
       await syncLocalMirrorAfterRemoteMutation({
@@ -4486,10 +5116,15 @@ export async function runCli(argv, io = {}) {
         createMirrorIfMissing: true,
       });
       if (jsonMode) {
-        emitJson({ ok: true, post: enriched, uploads });
+        emitJson({
+          ok: true,
+          post: enriched,
+          uploads,
+          ...(wechatPublish ? { wechatPublish } : {}),
+        });
       } else {
         stdout(
-          `Created ${enriched.status} post ${enriched.id} (${enriched.slug})${enriched.publicPath ? ` -> ${enriched.publicPath}` : ""}\n`,
+          `Created ${enriched.status} post ${enriched.id} (${enriched.slug})${enriched.publicPath ? ` -> ${enriched.publicPath}` : ""}${formatWechatPublishNote(wechatPublish)}\n`,
         );
       }
       return 0;
@@ -4542,7 +5177,34 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      const saved = await client.updatePost(existing.id ?? "", payload);
+      let saved;
+      let wechatPublish = null;
+      if (conn.provider === "wechat") {
+        assertWechatMassConfirmedIfNeeded(requestedWechatPublishMode);
+        const prepared = await prepareWechatCliPayload(
+          {
+            title: payload.title,
+            summary: payload.summary,
+            body: payload.body,
+            wechatMeta: /** @type {any} */ (existing).wechatMeta,
+          },
+          sourceDir,
+          /** @type {any} */ (existing).wechatMeta,
+        );
+        saved = await client.updatePost(existing.id ?? "", {
+          ...payload,
+          wechatArticle: prepared.article,
+        });
+        if (requestedWechatPublishMode && saved.id) {
+          wechatPublish = await executeWechatPublishAction(
+            saved.id,
+            requestedWechatPublishMode,
+          );
+          saved = applyWechatPublishToSavedPost(saved, wechatPublish);
+        }
+      } else {
+        saved = await client.updatePost(existing.id ?? "", payload);
+      }
 
       const enriched = enrichPost(saved);
       await syncLocalMirrorAfterRemoteMutation({
@@ -4550,10 +5212,15 @@ export async function runCli(argv, io = {}) {
         previousRemotePost: existing,
       });
       if (jsonMode) {
-        emitJson({ ok: true, post: enriched, uploads });
+        emitJson({
+          ok: true,
+          post: enriched,
+          uploads,
+          ...(wechatPublish ? { wechatPublish } : {}),
+        });
       } else {
         stdout(
-          `Updated post ${enriched.id} (${enriched.slug}, status=${enriched.status}).\n`,
+          `Updated post ${enriched.id} (${enriched.slug}, status=${enriched.status})${formatWechatPublishNote(wechatPublish)}.\n`,
         );
       }
       return 0;
@@ -4838,16 +5505,25 @@ export async function runCli(argv, io = {}) {
     // upload <file...>
     // ------------------------------------------------------------------
     if (command === "upload") {
-      if (positionals.length === 0) {
+      const uploadTargets =
+        positionals.length > 0
+          ? positionals
+          : typeof flags.cover === "string" && flags.cover.trim()
+            ? [flags.cover.trim()]
+            : [];
+      if (uploadTargets.length === 0) {
         throw new ApiError(
           "USAGE_ERROR",
           `Usage: ${CLI_NAME} upload <file...>`,
           400,
         );
       }
-      /** @type {{ file: string, url: string, markdown: string }[]} */
+      const asWechatThumb =
+        conn.provider === "wechat" &&
+        Boolean(flags.thumb || typeof flags.cover === "string");
+      /** @type {{ file: string, url: string, mediaId?: string, markdown: string }[]} */
       const uploads = [];
-      for (const relFile of positionals) {
+      for (const relFile of uploadTargets) {
         const absPath = path.resolve(cwd, relFile);
         const name = path.basename(absPath);
         if (dryRun) {
@@ -4877,6 +5553,16 @@ export async function runCli(argv, io = {}) {
           }
           const url = `<pending-upload:${name}>`;
           uploads.push({ file: absPath, url, markdown: `![${name}](${url})` });
+        } else if (asWechatThumb) {
+          const res = await /** @type {any} */ (client).uploadThumbImage(
+            absPath,
+          );
+          uploads.push({
+            file: absPath,
+            url: res.url || `wechat-media://${res.mediaId}`,
+            mediaId: res.mediaId,
+            markdown: `![${name}](${res.url || `wechat-media://${res.mediaId}`})`,
+          });
         } else {
           const { url } = await client.uploadImage(absPath);
           uploads.push({ file: absPath, url, markdown: `![${name}](${url})` });
@@ -4886,7 +5572,9 @@ export async function runCli(argv, io = {}) {
         emitJson({ ok: true, ...(dryRun ? { dryRun: true } : {}), uploads });
       } else {
         for (const item of uploads) {
-          stdout(`${item.url}  ${item.markdown}\n`);
+          stdout(
+            `${item.mediaId ? `${item.mediaId}  ` : ""}${item.url}  ${item.markdown}\n`,
+          );
         }
       }
       return 0;
@@ -4949,7 +5637,11 @@ export async function runCli(argv, io = {}) {
       /** @type {PostRecord[]} */
       const pulledPosts = [];
 
-      for (const post of targets) {
+      for (const rawPost of targets) {
+        const post =
+          /** @type {any} */ (rawPost).metadataOnly && rawPost.id
+            ? await client.getPost(rawPost.id)
+            : rawPost;
         const effective = flags.draft ? overlayDraft(post) : unpackCitations(post);
         const postId =
           typeof effective.id === "string" && effective.id.trim()
@@ -5095,7 +5787,7 @@ export async function runCli(argv, io = {}) {
       let body = extracted.body;
       let uploads =
         /** @type {{ rawPath: string, file: string, url: string }[]} */ ([]);
-      if (flags["upload-images"]) {
+      if (conn.provider !== "wechat" && flags["upload-images"]) {
         const processed = await processLocalImages(
           body,
           path.dirname(absPath),
@@ -5104,6 +5796,67 @@ export async function runCli(argv, io = {}) {
         );
         body = processed.body;
         uploads = processed.uploads;
+      }
+
+      if (conn.provider === "wechat") {
+        assertWechatMassConfirmedIfNeeded(requestedWechatPublishMode);
+        const isUpdate = Boolean(extracted.id);
+        if (dryRun) {
+          return {
+            action: isUpdate ? "update" : "create",
+            file: absPath,
+            ...(extracted.id ? { id: extracted.id } : {}),
+            payload: {
+              title: extracted.title,
+              summary: extracted.summary,
+              status: "draft",
+              ...(requestedWechatPublishMode
+                ? { wechatPublishMode: requestedWechatPublishMode }
+                : {}),
+            },
+            uploads,
+          };
+        }
+        const prepared = await prepareWechatCliPayload(
+          {
+            title: extracted.title,
+            summary: extracted.summary,
+            body,
+          },
+          path.dirname(absPath),
+        );
+        let saved = isUpdate
+          ? await client.updatePost(extracted.id ?? "", {
+              title: extracted.title,
+              summary: extracted.summary,
+              body,
+              wechatArticle: prepared.article,
+            })
+          : await client.createPost({
+              title: extracted.title,
+              summary: extracted.summary,
+              body,
+              wechatArticle: prepared.article,
+            });
+        let wechatPublish = null;
+        if (requestedWechatPublishMode && saved.id) {
+          wechatPublish = await executeWechatPublishAction(
+            saved.id,
+            requestedWechatPublishMode,
+          );
+          saved = applyWechatPublishToSavedPost(saved, wechatPublish);
+        }
+        const writebackPost = { ...saved, body };
+        if (readToggleFlag(flags, "writeback", "no-writeback", true)) {
+          await writePushedSidecarBundle(absPath, writebackPost);
+        }
+        return {
+          action: isUpdate ? "update" : "create",
+          file: absPath,
+          post: enrichPost(writebackPost),
+          uploads,
+          ...(wechatPublish ? { wechatPublish } : {}),
+        };
       }
 
       if (extracted.id) {
@@ -5284,7 +6037,7 @@ export async function runCli(argv, io = {}) {
             );
           } else if (item.post) {
             stdout(
-              `Pushed (${item.action}) ${item.post.id} (${item.post.slug}) <- ${item.file}\n`,
+              `Pushed (${item.action}) ${item.post.id} (${item.post.slug}) <- ${item.file}${formatWechatPublishNote(item.wechatPublish)}\n`,
             );
           }
         }

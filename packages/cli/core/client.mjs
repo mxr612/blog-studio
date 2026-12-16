@@ -9,6 +9,7 @@ import {
   extractManifestFeatures,
   normalizeBaseUrl,
   resolveEffectiveSiteFeatures,
+  WECHAT_SITE_FEATURES,
 } from "./config.mjs";
 import {
   CITATION_STYLES,
@@ -1366,6 +1367,23 @@ export async function verifyAdminConnection(
   client,
   { featureOverrides, includePostCount = true } = {},
 ) {
+  if (
+    /** @type {any} */ (client)?.provider === "wechat" &&
+    typeof (/** @type {any} */ (client)?.verifyConnection) === "function"
+  ) {
+    const verified = await /** @type {any} */ (client).verifyConnection();
+    const detectedFeatures = verified?.detectedFeatures ?? {
+      ...WECHAT_SITE_FEATURES,
+    };
+    return {
+      ok: true,
+      manifest: null,
+      detectedFeatures,
+      features: resolveEffectiveSiteFeatures(detectedFeatures, featureOverrides),
+      postCount:
+        typeof verified?.postCount === "number" ? verified.postCount : null,
+    };
+  }
   /** @type {Awaited<ReturnType<typeof client.getCliManifest>>} */
   let manifest;
   try {

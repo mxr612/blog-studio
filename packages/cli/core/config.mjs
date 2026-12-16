@@ -9,20 +9,30 @@ import {
   extractManifestFeatures,
   findSiteByAlias,
   isLoopbackUrl,
+  isWechatSiteUrl,
   listSavedSites,
   normalizeBaseUrl,
   normalizePartialSiteFeatures,
   normalizeSiteAlias,
+  normalizeWechatConfig,
+  normalizeWechatSiteUrl,
+  normalizeWechatThemeId,
   parseSiteFeatureList,
   removeSiteConfig,
   renameSiteAlias,
   resolveEffectiveSiteFeatures,
   resolveSiteRef,
+  sanitizeWechatPublicMeta,
   SITE_FEATURE_KEYS,
+  SITE_PROVIDERS,
   siteDisplayName,
   siteHostLabel,
+  siteProviderOf,
   updateSiteFeatures,
   upsertSiteConfig,
+  WECHAT_SITE_FEATURES,
+  WECHAT_THEME_IDS,
+  WECHAT_THEMES,
 } from "./site-utils.mjs";
 
 export {
@@ -31,20 +41,30 @@ export {
   extractManifestFeatures,
   findSiteByAlias,
   isLoopbackUrl,
+  isWechatSiteUrl,
   listSavedSites,
   normalizeBaseUrl,
   normalizePartialSiteFeatures,
   normalizeSiteAlias,
+  normalizeWechatConfig,
+  normalizeWechatSiteUrl,
+  normalizeWechatThemeId,
   parseSiteFeatureList,
   removeSiteConfig,
   renameSiteAlias,
   resolveEffectiveSiteFeatures,
   resolveSiteRef,
+  sanitizeWechatPublicMeta,
   SITE_FEATURE_KEYS,
+  SITE_PROVIDERS,
   siteDisplayName,
   siteHostLabel,
+  siteProviderOf,
   updateSiteFeatures,
   upsertSiteConfig,
+  WECHAT_SITE_FEATURES,
+  WECHAT_THEME_IDS,
+  WECHAT_THEMES,
 };
 
 /** @typedef {import("./site-utils.mjs").SiteFeatureKey} SiteFeatureKey */
@@ -53,11 +73,13 @@ export {
 
 /**
  * @typedef {Object} SiteCredentials
+ * @property {"blog-studio" | "wechat"} [provider]
  * @property {string} [alias]
  * @property {string} [token]
  * @property {string} [cookie]
  * @property {string} [username]
  * @property {string} [updatedAt]
+ * @property {Record<string, any>} [wechat]
  * @property {PartialSiteFeatures} [features]
  * @property {PartialSiteFeatures} [detectedFeatures]
  */
@@ -75,11 +97,13 @@ export {
  * @property {string} [username]
  * @property {string} [password]
  * @property {string} [config]
+ * @property {Record<string, any>} [wechat]
  */
 
 /**
  * @typedef {Object} ResolvedConnection
  * @property {string} baseUrl
+ * @property {"blog-studio" | "wechat"} provider
  * @property {string | undefined} siteAlias
  * @property {SiteFeatures} siteFeatures
  * @property {PartialSiteFeatures | undefined} siteFeatureOverrides
@@ -88,6 +112,7 @@ export {
  * @property {string | undefined} cookie
  * @property {string | undefined} username
  * @property {string | undefined} password
+ * @property {Record<string, any> | undefined} wechat
  * @property {"flag" | "env" | "config" | "dotenv" | "none"} authSource
  * @property {string} configPath
  * @property {StoredCliConfig} stored
@@ -211,6 +236,21 @@ function normalizeStoredSiteEntry(rawCreds) {
   );
   if (detectedFeatures) cleaned.detectedFeatures = detectedFeatures;
   else delete cleaned.detectedFeatures;
+
+  let normalizedWechat;
+  try {
+    normalizedWechat = normalizeWechatConfig(credsObj.wechat);
+  } catch {
+    normalizedWechat = undefined;
+  }
+  if (credsObj.provider === "wechat" || normalizedWechat) {
+    cleaned.provider = "wechat";
+    if (normalizedWechat) cleaned.wechat = normalizedWechat;
+    else delete cleaned.wechat;
+  } else {
+    delete cleaned.provider;
+    delete cleaned.wechat;
+  }
 
   return cleaned;
 }
@@ -484,6 +524,14 @@ export async function resolveConnection({
         ),
         { code: "USAGE_ERROR", status: 400 },
       );
+    } else if (
+      allowEnvAuth &&
+      env.WECHAT_APP_ID?.trim() &&
+      env.WECHAT_APP_SECRET?.trim() &&
+      !env.POST_CLI_TOKEN?.trim() &&
+      !env.POST_CLI_PASSWORD
+    ) {
+      baseUrl = normalizeBaseUrl(`wechat://${env.WECHAT_APP_ID.trim()}`);
     } else {
       baseUrl = normalizeBaseUrl(
         `http://127.0.0.1:${dotEnv.APP_PORT?.trim() || "3000"}`,
@@ -509,19 +557,60 @@ export async function resolveConnection({
   const envUsername = env.POST_CLI_USERNAME?.trim();
   const envPassword = env.POST_CLI_PASSWORD;
   const siteConfig = stored.sites[baseUrl];
+  const provider = siteProviderOf(baseUrl, siteConfig);
   const siteAlias = siteConfig?.alias?.trim() || undefined;
   const siteFeatureOverrides = normalizePartialSiteFeatures(
     siteConfig?.features,
   );
-  const detectedSiteFeatures = normalizePartialSiteFeatures(
-    siteConfig?.detectedFeatures,
-  );
+  const detectedSiteFeatures =
+    normalizePartialSiteFeatures(siteConfig?.detectedFeatures) ??
+    (provider === "wechat" ? { ...WECHAT_SITE_FEATURES } : undefined);
   const siteFeatures = resolveEffectiveSiteFeatures(
     detectedSiteFeatures,
     siteFeatureOverrides,
   );
 
-  if (flagToken) {
+  /** @type {Record<string, any> | undefined} */
+  let wechat;
+
+  if (provider === "wechat") {
+    const storedWechat = normalizeWechatConfig(siteConfig?.wechat);
+    const flagWechat = normalizeWechatConfig(options.wechat);
+    const envAppId = allowEnvAuth ? env.WECHAT_APP_ID?.trim() : "";
+    const envAppSecret = allowEnvAuth ? env.WECHAT_APP_SECRET?.trim() : "";
+    const envProxyUrl = allowEnvAuth ? env.WECHAT_PROXY_URL?.trim() : "";
+    const envWechat =
+      envAppId || envAppSecret || envProxyUrl
+        ? normalizeWechatConfig({
+            authMode: "openapi",
+            ...(envAppId ? { appId: envAppId } : {}),
+            ...(envAppSecret ? { appSecret: envAppSecret } : {}),
+            ...(envProxyUrl ? { proxyUrl: envProxyUrl } : {}),
+          })
+        : undefined;
+
+    wechat = normalizeWechatConfig({
+      ...(storedWechat ?? {}),
+      ...(envWechat ?? {}),
+      ...(flagWechat ?? {}),
+    });
+
+    if (flagWechat && (flagWechat.appId && flagWechat.appSecret || flagWechat.webToken && flagWechat.webCookie)) {
+      authSource = "flag";
+    } else if (envAppId && envAppSecret) {
+      authSource = "env";
+    } else if (
+      storedWechat &&
+      ((storedWechat.authMode === "openapi" &&
+        storedWechat.appId &&
+        storedWechat.appSecret) ||
+        (storedWechat.authMode === "web" &&
+          storedWechat.webToken &&
+          storedWechat.webCookie))
+    ) {
+      authSource = "config";
+    }
+  } else if (flagToken) {
     token = flagToken;
     authSource = "flag";
   } else if (allowEnvAuth && envToken) {
@@ -564,6 +653,7 @@ export async function resolveConnection({
 
   return {
     baseUrl,
+    provider,
     siteAlias,
     siteFeatures,
     siteFeatureOverrides,
@@ -572,6 +662,7 @@ export async function resolveConnection({
     cookie,
     username,
     password,
+    wechat,
     authSource,
     configPath,
     stored,
@@ -625,7 +716,7 @@ export function accountWorkspaceKey(baseUrl, username) {
   const normalizedUrl = normalizeBaseUrl(baseUrl);
   const user = (username || "default").trim().toLowerCase() || "default";
   const hostSlug = normalizedUrl
-    .replace(/^https?:\/\//i, "")
+    .replace(/^(?:https?|wechat):\/\//i, "")
     .replace(/[^a-z0-9._-]+/gi, "-")
     .replace(/^-+|-+$/g, "")
     .toLowerCase();
