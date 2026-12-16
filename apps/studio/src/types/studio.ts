@@ -277,21 +277,13 @@ export interface StudioSiteEntry {
   authType: "bearer" | "cookie" | "none" | string;
   username: string | null;
   updatedAt: string | null;
-  isDefault: boolean;
   features: SiteFeatures;
   detectedFeatures: PartialSiteFeatures | null;
 }
 
 export interface StudioConfigView {
-  baseUrl: string;
-  siteAlias: string | null;
-  authSource: "flag" | "env" | "config" | "dotenv" | "none";
-  authType: "bearer" | "cookie" | "credentials" | "none";
-  username: string | null;
-  sessionExpired?: boolean;
   configPath: string;
   features: SiteFeatures;
-  detectedFeatures: PartialSiteFeatures | null;
   sites: StudioSiteEntry[];
   bridge: {
     running: boolean;
@@ -792,7 +784,6 @@ export interface StudioApi {
     username: string;
     password: string;
     alias?: string | null;
-    setDefault?: boolean;
   }) => Promise<{
     ok: boolean;
     siteUrl: string;
@@ -803,7 +794,6 @@ export interface StudioApi {
     url: string;
     token: string;
     alias?: string | null;
-    setDefault?: boolean;
   }) => Promise<{
     ok: boolean;
     siteUrl: string;
@@ -811,7 +801,6 @@ export interface StudioApi {
     config: StudioConfigView;
   }>;
   logout: (url?: string) => Promise<StudioConfigView>;
-  switchSite: (url: string) => Promise<StudioConfigView>;
   renameSite: (payload: {
     url: string;
     alias: string | null;
@@ -859,7 +848,6 @@ export interface StudioApi {
     remoteError: string | null;
     siteStatuses: StudioSiteStatus[];
     workspaceDir: string;
-    baseUrl: string;
   }>;
   getPost: (
     payload: string | { siteUrl?: string | null; id: string },

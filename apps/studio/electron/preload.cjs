@@ -82,7 +82,6 @@ contextBridge.exposeInMainWorld("studio", {
   loginWithToken: (payload) =>
     ipcRenderer.invoke("config:loginWithToken", payload),
   logout: (url) => ipcRenderer.invoke("config:logout", url),
-  switchSite: (url) => ipcRenderer.invoke("config:switchSite", url),
   renameSite: (payload) => ipcRenderer.invoke("config:renameSite", payload),
   testConnection: (url) => ipcRenderer.invoke("config:testConnection", url),
   getBridgeStatus: () => ipcRenderer.invoke("bridge:status"),

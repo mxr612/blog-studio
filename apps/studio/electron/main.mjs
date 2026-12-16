@@ -54,7 +54,6 @@ import {
   resolveEffectiveSiteFeatures,
   resolveAccountWorkspaceDir,
   resolveConnection,
-  resolveSiteRef,
   resolveWorkspaceDir,
   SITE_FEATURE_KEYS,
   siteDisplayName,
@@ -194,7 +193,6 @@ let configWatcher = null;
 /** @type {ReturnType<typeof setTimeout> | null} */
 let configWatchTimer = null;
 let lastConfigSnapshot = "";
-let lastActiveBaseUrl = "";
 let currentWorkspaceDir = "";
 /** @type {Record<string, unknown> | null} */
 let activeDraft = null;
@@ -215,7 +213,6 @@ const runtimeDetectedFeatures = new Map();
 const uploadedAssetUrlCacheBySite = new Map();
 /** @type {Set<string>} */
 const pendingCleanupAssetPaths = new Set();
-let sessionExpiredNotice = false;
 let draftSyncQueue = Promise.resolve();
 let postLinksQueue = Promise.resolve();
 let configWriteQueue = Promise.resolve();
@@ -492,7 +489,6 @@ function resolveStudioSiteFeatures(conn) {
 async function listAllStudioSites() {
   const configPath = defaultConfigPath(process.env);
   const stored = await readConfig(configPath);
-  const envConn = await resolveStudioConnection();
   const baseSites = listSavedSites(stored).map((site) => {
     const detected =
       runtimeDetectedFeatures.has(site.url)
@@ -505,7 +501,18 @@ async function listAllStudioSites() {
     };
   });
 
-  if (envConn.authSource === "env" && !loggedOutEnvUrls.has(envConn.baseUrl)) {
+  let envConn = null;
+  try {
+    envConn = await resolveStudioConnection();
+  } catch {
+    envConn = null;
+  }
+
+  if (
+    envConn &&
+    envConn.authSource === "env" &&
+    !loggedOutEnvUrls.has(envConn.baseUrl)
+  ) {
     const idx = baseSites.findIndex((s) => s.url === envConn.baseUrl);
     const detected =
       runtimeDetectedFeatures.get(envConn.baseUrl) ??
@@ -532,7 +539,6 @@ async function listAllStudioSites() {
         authType: envAuthType,
         username: envConn.username ?? null,
         updatedAt: null,
-        isDefault: stored.defaultUrl === envConn.baseUrl || baseSites.length === 0,
         features,
         featureOverrides: envConn.siteFeatureOverrides ?? null,
         detectedFeatures: detected,
@@ -683,9 +689,7 @@ async function invalidateExpiredAuthForSite(siteUrl) {
     }
   });
   loggedOutEnvUrls.add(normalizedUrl);
-  sessionExpiredNotice = true;
-  const { conn: nextConn, view, sites } = await loadConfigViewAndConn();
-  lastActiveBaseUrl = nextConn.baseUrl;
+  const { sites, view } = await loadConfigView();
   await syncAllWorkspaceWatchers(sites);
   updateWindowTitle(sites);
   notifyConfigChanged(view);
@@ -707,10 +711,6 @@ async function runAuthedForSite(siteUrl, fn) {
     }
     throw error;
   }
-}
-
-async function runAuthed(fn, overrideUrl) {
-  return runAuthedForSite(overrideUrl, fn);
 }
 
 function stopWorkspaceWatcherForDir(dir) {
@@ -1769,8 +1769,7 @@ function enrichPost(post) {
   };
 }
 
-function buildConfigView(conn, sitesList) {
-  const detectedFeatures = resolveStudioDetectedFeatures(conn);
+function buildConfigView(sitesList, configPath = defaultConfigPath(process.env)) {
   const authedSites = sitesList.filter((s) => s.authType !== "none");
   const features =
     authedSites.length > 0
@@ -1779,30 +1778,16 @@ function buildConfigView(conn, sitesList) {
           comments: authedSites.some((s) => s.features.comments),
           links: authedSites.some((s) => s.features.links),
         }
-      : resolveEffectiveSiteFeatures(detectedFeatures, null);
+      : resolveEffectiveSiteFeatures(null, null);
   return {
-    baseUrl: conn.baseUrl,
-    siteAlias: conn.siteAlias ?? null,
-    authSource: conn.authSource,
-    authType: conn.token
-      ? "bearer"
-      : conn.cookie
-        ? "cookie"
-        : conn.password
-          ? "credentials"
-          : "none",
-    username: conn.username ?? null,
-    sessionExpired: isAuthConnection(conn) ? false : sessionExpiredNotice,
-    configPath: conn.configPath,
+    configPath,
     features,
-    detectedFeatures,
     sites: sitesList.map((site) => ({
       url: site.url,
       alias: site.alias,
       authType: site.authType,
       username: site.username,
       updatedAt: site.updatedAt,
-      isDefault: site.isDefault,
       features: site.features,
       detectedFeatures: site.detectedFeatures,
     })),
@@ -1895,45 +1880,15 @@ function requestRendererAction(
   });
 }
 
-async function loadConfigViewAndConn() {
-  const [conn, sites] = await Promise.all([
-    resolveStudioConnection(),
-    listAllStudioSites(),
-  ]);
-  return { conn, sites, view: buildConfigView(conn, sites) };
-}
-
 async function loadConfigView() {
-  const { view } = await loadConfigViewAndConn();
-  return view;
-}
-
-async function performSiteSwitch(rawUrl) {
-  const targetUrl = normalizeBaseUrl(String(rawUrl));
   const configPath = defaultConfigPath(process.env);
-  await runWithConfigLock(async () => {
-    const current = await readConfig(configPath);
-    current.defaultUrl = targetUrl;
-    loggedOutEnvUrls.delete(targetUrl);
-    sessionExpiredNotice = false;
-    markSelfWrite(configPath);
-    await writeConfig(configPath, current);
-  });
-  const { conn, sites, view } = await loadConfigViewAndConn();
-  lastActiveBaseUrl = conn.baseUrl;
-  await syncAllWorkspaceWatchers(sites);
-  updateWindowTitle(sites);
-  notifyConfigChanged(view);
-  return { conn, view };
+  const sites = await listAllStudioSites();
+  return { sites, view: buildConfigView(sites, configPath) };
 }
 
 async function broadcastConfigChanged() {
   try {
-    const { conn, sites, view } = await loadConfigViewAndConn();
-    if (sites.some((s) => s.authType !== "none")) {
-      sessionExpiredNotice = false;
-    }
-    lastActiveBaseUrl = conn.baseUrl;
+    const { sites, view } = await loadConfigView();
     updateWindowTitle(sites);
     await syncAllWorkspaceWatchers(sites);
     const snapshot = JSON.stringify(view);
@@ -2239,7 +2194,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("config:get", async () => {
-    const view = await loadConfigView();
+    const { view } = await loadConfigView();
     lastConfigSnapshot = JSON.stringify(view);
     return view;
   });
@@ -2267,7 +2222,6 @@ function registerIpcHandlers() {
     credsPatch,
     hasAliasInput,
     normalizedAlias,
-    setDefault,
     verified,
   }) {
     await runWithConfigLock(async () => {
@@ -2283,7 +2237,6 @@ function registerIpcHandlers() {
         },
         {
           alias: hasAliasInput ? (normalizedAlias ?? "") : undefined,
-          setDefault,
         },
       );
       let nextConfig = upserted.config;
@@ -2297,13 +2250,11 @@ function registerIpcHandlers() {
       }
       runtimeDetectedFeatures.set(baseUrl, verified.detectedFeatures ?? null);
       loggedOutEnvUrls.delete(baseUrl);
-      sessionExpiredNotice = false;
       markSelfWrite(configPath);
       await writeConfig(configPath, nextConfig);
     });
 
-    const { conn, sites, view } = await loadConfigViewAndConn();
-    lastActiveBaseUrl = conn.baseUrl;
+    const { sites, view } = await loadConfigView();
     await syncAllWorkspaceWatchers(sites);
     updateWindowTitle(sites);
     notifyConfigChanged(view);
@@ -2344,7 +2295,6 @@ function registerIpcHandlers() {
       },
       hasAliasInput,
       normalizedAlias,
-      setDefault: input?.setDefault !== false,
       verified,
     });
   });
@@ -2378,7 +2328,6 @@ function registerIpcHandlers() {
       },
       hasAliasInput,
       normalizedAlias,
-      setDefault: input?.setDefault !== false,
       verified,
     });
   });
@@ -2386,46 +2335,37 @@ function registerIpcHandlers() {
   ipcMain.handle("config:logout", async (_event, rawUrl) => {
     const configPath = defaultConfigPath(process.env);
     const current = await readConfig(configPath);
-    const targetUrl = rawUrl
-      ? normalizeBaseUrl(String(rawUrl))
-      : current.defaultUrl || (await resolveStudioConnection()).baseUrl;
+    let targetUrl = "";
+    if (rawUrl) {
+      targetUrl = normalizeBaseUrl(String(rawUrl));
+    } else if (Object.keys(current.sites).length === 1) {
+      targetUrl = Object.keys(current.sites)[0];
+    } else if (Object.keys(current.sites).length === 0) {
+      try {
+        targetUrl = (await resolveStudioConnection()).baseUrl;
+      } catch {
+        targetUrl = "";
+      }
+    }
     if (targetUrl) {
       const { client, conn } = await getConnectionAndClient(targetUrl);
       if (conn.cookie) await client.logout().catch(() => {});
       await runWithConfigLock(async () => {
         const fresh = await readConfig(configPath);
-        let nextConfig;
-        if (Object.hasOwn(fresh.sites, targetUrl)) {
-          const removed = removeSiteConfig(fresh, targetUrl);
-          nextConfig = removed.config;
-        } else {
-          const nextDefault =
-            !fresh.defaultUrl || fresh.defaultUrl === targetUrl
-              ? Object.keys(fresh.sites)[0]
-              : fresh.defaultUrl;
-          nextConfig = {
-            ...(nextDefault ? { defaultUrl: nextDefault } : {}),
-            sites: { ...fresh.sites },
-          };
-        }
+        const nextConfig = Object.hasOwn(fresh.sites, targetUrl)
+          ? removeSiteConfig(fresh, targetUrl).config
+          : { sites: { ...fresh.sites } };
         loggedOutEnvUrls.add(targetUrl);
         runtimeDetectedFeatures.delete(targetUrl);
         uploadedAssetUrlCacheBySite.delete(targetUrl);
-        sessionExpiredNotice = false;
         markSelfWrite(configPath);
         await writeConfig(configPath, nextConfig);
       });
     }
-    const { conn, sites, view } = await loadConfigViewAndConn();
-    lastActiveBaseUrl = conn.baseUrl;
+    const { sites, view } = await loadConfigView();
     await syncAllWorkspaceWatchers(sites);
     updateWindowTitle(sites);
     notifyConfigChanged(view);
-    return view;
-  });
-
-  ipcMain.handle("config:switchSite", async (_event, rawUrl) => {
-    const { view } = await performSiteSwitch(rawUrl);
     return view;
   });
 
@@ -2439,7 +2379,7 @@ function registerIpcHandlers() {
       markSelfWrite(configPath);
       await writeConfig(configPath, renamed.config);
     });
-    const { sites, view } = await loadConfigViewAndConn();
+    const { sites, view } = await loadConfigView();
     updateWindowTitle(sites);
     notifyConfigChanged(view);
     return view;
@@ -2452,6 +2392,19 @@ function registerIpcHandlers() {
         targetUrl = normalizeBaseUrl(rawUrl);
       } catch {
         targetUrl = rawUrl.trim();
+      }
+    } else {
+      const current = await readConfig(defaultConfigPath(process.env));
+      if (Object.keys(current.sites).length > 1) {
+        return {
+          ok: false,
+          baseUrl: "",
+          authType: "none",
+          postCount: null,
+          features: resolveEffectiveSiteFeatures(null, null),
+          authRequired: true,
+          error: "请指定要测试的站点",
+        };
       }
     }
     try {
@@ -2479,7 +2432,7 @@ function registerIpcHandlers() {
                 }
               });
             }
-            const { sites, view } = await loadConfigViewAndConn();
+            const { sites, view } = await loadConfigView();
             await syncAllWorkspaceWatchers(sites);
             notifyConfigChanged(view);
           }
@@ -3219,8 +3172,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle("posts:list", async (_event, options) => {
     const localOnly = Boolean(options?.localOnly);
-    const [defaultConn, sites, localWorkspaceDir] = await Promise.all([
-      resolveStudioConnection(),
+    const [sites, localWorkspaceDir] = await Promise.all([
       listAllStudioSites(),
       getLocalWorkspaceDir(),
     ]);
@@ -4441,7 +4393,6 @@ function registerIpcHandlers() {
       remoteError: firstError,
       siteStatuses,
       workspaceDir: localWorkspaceDir,
-      baseUrl: defaultConn.baseUrl || "",
     };
   });
 
@@ -7752,42 +7703,18 @@ app.whenReady().then(async () => {
     env: process.env,
   }).catch(() => {});
 
-  const { conn: initialConn, sites: initialSites } = await loadConfigViewAndConn();
-  lastActiveBaseUrl = initialConn.baseUrl;
+  const { sites: initialSites } = await loadConfigView();
   await syncAllWorkspaceWatchers(initialSites);
   await startConfigWatcher();
 
   studioBridge = createStudioBridge({
     bridgeFilePath: defaultBridgeFilePath(process.env),
     getState: async () => {
-      const { conn, view } = await loadConfigViewAndConn();
+      const { view } = await loadConfigView();
       return {
-        baseUrl: conn.baseUrl,
-        siteAlias: conn.siteAlias ?? null,
-        username: conn.username ?? null,
         workspaceDir: currentWorkspaceDir,
         sites: view.sites,
         activeDraft,
-      };
-    },
-    switchSite: async (payload) => {
-      const ref =
-        typeof payload?.site === "string" && payload.site.trim()
-          ? payload.site.trim()
-          : typeof payload?.url === "string" && payload.url.trim()
-            ? payload.url.trim()
-            : "";
-      if (!ref) {
-        throw new ApiError("VALIDATION_ERROR", "site or url is required", 400);
-      }
-      const current = await readConfig(defaultConfigPath(process.env));
-      const resolved = resolveSiteRef(ref, current, { requireSaved: true });
-      const { conn } = await performSiteSwitch(resolved.url);
-      return {
-        baseUrl: conn.baseUrl,
-        siteAlias: conn.siteAlias ?? null,
-        username: conn.username ?? null,
-        workspaceDir: currentWorkspaceDir,
       };
     },
     applyDraftPatch: async (patch) => {

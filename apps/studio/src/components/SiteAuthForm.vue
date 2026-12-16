@@ -8,10 +8,7 @@
       {{ urlTitle || "连接站点" }}
     </h1>
 
-    <div v-if="sessionExpired && !errorMsg" class="rail-check-note error">
-      登录状态已失效，请重新登录。
-    </div>
-    <div v-else-if="errorMsg" class="rail-check-note error">
+    <div v-if="errorMsg" class="rail-check-note error">
       {{ errorMsg }}
     </div>
 
@@ -178,21 +175,17 @@ const props = withDefaults(
     initialUrl?: string;
     initialUsername?: string;
     startAtCredentials?: boolean;
-    sessionExpired?: boolean;
     showCancel?: boolean;
     urlTitle?: string;
     submitTitle?: string;
-    setDefault?: boolean;
   }>(),
   {
     initialUrl: "",
     initialUsername: "admin",
     startAtCredentials: false,
-    sessionExpired: false,
     showCancel: false,
     urlTitle: "连接站点",
     submitTitle: "登录账号",
-    setDefault: true,
   },
 );
 
@@ -313,13 +306,11 @@ async function submitLogin() {
         ? await window.studio.loginWithToken({
             url: connectedUrl.value,
             token: token.value.trim(),
-            setDefault: props.setDefault,
           })
         : await window.studio.loginWithPassword({
             url: connectedUrl.value,
             username: username.value.trim(),
             password: password.value,
-            setDefault: props.setDefault,
           });
     password.value = "";
     token.value = "";
