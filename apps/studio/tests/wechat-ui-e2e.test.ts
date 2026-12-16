@@ -35,6 +35,7 @@ import RailAccountMenu from "../src/components/RailAccountMenu.vue";
 import WechatPreviewModal from "../src/components/WechatPreviewModal.vue";
 import type { StudioConfigView, StudioSiteEntry } from "../src/types/studio";
 import { measureVisibleInkBounds } from "../src/utils/clipboard-visuals";
+import { renderStudioPostForWechat } from "../src/utils/wechat-preview";
 
 function makeRect(left: number, top: number, width: number, height: number): DOMRect {
   return {
@@ -353,5 +354,37 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     expect(getWechatQuota).not.toHaveBeenCalled();
 
     wrapper.unmount();
+  });
+
+  it("formats author-suppressed and multi-key Pandoc citations in renderStudioPostForWechat", async () => {
+    const bib = [
+      "@article{braun_using_2006,",
+      "  title = {Using thematic analysis in psychology},",
+      "  author = {Braun, Virginia and Clarke, Victoria},",
+      "  year = {2006},",
+      "  journal = {Qualitative Research in Psychology}",
+      "}",
+      "@book{braun_thematic_2021,",
+      "  title = {Thematic Analysis: A Practical Guide},",
+      "  author = {Braun, Virginia and Clarke, Victoria},",
+      "  year = {2021},",
+      "  publisher = {SAGE}",
+      "}",
+    ].join("\n");
+
+    const rendered = await renderStudioPostForWechat({
+      title: "RTA Test",
+      body: "Braun 与 Clarke [-@braun_thematic_2021] 回顾框架 [-@braun_using_2006; -@braun_thematic_2021]。",
+      bibliography: bib,
+      citationStyle: "apa",
+      theme: "lapis",
+      inlineLocalImages: false,
+    });
+
+    expect(rendered.html).toContain("(2021)");
+    expect(rendered.html).toContain("(2006, 2021)");
+    expect(rendered.html).not.toContain("[-@braun_thematic_2021]");
+    expect(rendered.html).toContain("参考文献");
+    expect(rendered.html).toContain("Braun");
   });
 });
