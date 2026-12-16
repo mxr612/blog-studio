@@ -29,6 +29,7 @@
           <SiteAuthForm
             :initial-url="initialUrl"
             :initial-username="initialUsername"
+            :initial-wechat-mode="initialWechatMode"
             :start-at-credentials="startAtCredentials"
             url-title=""
             submit-title=""
@@ -45,7 +46,7 @@
 <script setup lang="ts">
 import { X } from "lucide-vue-next";
 import { onBeforeUnmount, watch } from "vue";
-import type { StudioConfigView } from "../types/studio";
+import type { StudioConfigView, WechatAuthMode } from "../types/studio";
 import SiteAuthForm from "./SiteAuthForm.vue";
 
 const props = withDefaults(
@@ -53,11 +54,13 @@ const props = withDefaults(
     open: boolean;
     initialUrl?: string;
     initialUsername?: string;
+    initialWechatMode?: WechatAuthMode;
     startAtCredentials?: boolean;
   }>(),
   {
     initialUrl: "",
     initialUsername: "admin",
+    initialWechatMode: undefined,
     startAtCredentials: false,
   },
 );

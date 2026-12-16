@@ -232,6 +232,15 @@
     <template #topbar-right>
       <template v-if="hasActiveDoc">
         <button
+          class="btn btn-quiet btn-sm topbar-wechat-btn"
+          :class="{ active: wechatPreviewOpen }"
+          type="button"
+          title="微信排版预览与复制富文本"
+          @click="openWechatPreviewModal()"
+        >
+          <span>微信预览</span>
+        </button>
+        <button
           class="btn btn-quiet btn-sm topbar-mode-btn"
           :class="{ active: sourceMode }"
           type="button"
@@ -1033,6 +1042,7 @@
       <PublishModal
         :open="publishModalOpen"
         :post-title="publishModalTarget?.title ?? draft.title"
+        :initial-wechat-meta="publishModalTarget?.wechatMeta ?? draft.wechatMeta"
         :sites="config.sites"
         :site-statuses="siteStatuses"
         :selected-site-urls="publishModalTarget?.targetSites ?? []"
@@ -1058,6 +1068,28 @@
         @discard-draft="onPublishModalDiscardDraft"
         @revert-to-draft="onPublishModalRevertToDraft"
         @add-site="onAddSiteFromModal"
+        @open-wechat-preview="onOpenWechatPreviewFromPublish"
+      />
+
+      <WechatPreviewModal
+        :open="wechatPreviewOpen"
+        :title="wechatPreviewDoc.title"
+        :body="wechatPreviewDoc.body"
+        :bibliography="wechatPreviewDoc.bibliography"
+        :citation-style="wechatPreviewDoc.citationStyle"
+        :base-url="wechatPreviewDoc.baseUrl"
+        :local-file-path="wechatPreviewDoc.localFilePath"
+        :initial-wechat-meta="wechatPreviewDoc.wechatMeta"
+        :wechat-sites="authedWechatSites"
+        :site-bindings="wechatPreviewDoc.siteBindings"
+        :has-wechat-sites="hasWechatSites"
+        :syncing-draft="syncingWechatPreviewDraft"
+        :from-publish-modal="wechatPreviewFromPublish"
+        @close="closeWechatPreviewModal"
+        @update:wechat-meta="onWechatPreviewMetaChange"
+        @sync-draft="onSyncWechatDraftFromPreview"
+        @open-publish="onPublishFromWechatPreview"
+        @toast="(m, k) => emit('toast', m, k)"
       />
     </Teleport>
   </WorkspaceShell>
@@ -1075,7 +1107,11 @@ import {
   useId,
   watch,
 } from "vue";
-import { siteDisplayName } from "@mxr612/blog-cli/site-utils";
+import {
+  isWechatSiteUrl,
+  normalizeWechatThemeId,
+  siteDisplayName,
+} from "@mxr612/blog-cli/site-utils";
 import type {
   ActiveDraftMirror,
   AgentCommentThreadSummary,
@@ -1087,6 +1123,7 @@ import type {
   PostSiteBinding,
   PostStatus,
   PostTranslation,
+  PostWechatMeta,
   PublishMultiSiteResult,
   PublishTimeMode,
   SelectionAnchor,
@@ -1094,6 +1131,8 @@ import type {
   StudioPostItem,
   StudioSiteStatus,
   SyncState,
+  WechatPublishMode,
+  WechatThemeId,
   ZoteroCollectionBinding,
   ZoteroCollectionItem,
 } from "../types/studio";
@@ -1106,7 +1145,9 @@ import CrepeEditor, {
 import MarkdownSourceEditor from "./MarkdownSourceEditor.vue";
 import PublishModal from "./PublishModal.vue";
 import ReferencesPanel from "./ReferencesPanel.vue";
+import WechatPreviewModal from "./WechatPreviewModal.vue";
 import WorkspaceShell from "./WorkspaceShell.vue";
+import { renderStudioPostForWechat } from "../utils/wechat-preview";
 import {
   applyBridgeBodyPatch,
   applyMarkdownEditProposal,
@@ -1401,6 +1442,7 @@ interface PublishTarget {
   citationStyle: CitationStyle;
   hasUnpublishedDraft: boolean;
   localFilePath: string | null;
+  wechatMeta?: PostWechatMeta | null;
 }
 
 const sitePickerRef = ref<HTMLElement | null>(null);
@@ -1414,6 +1456,9 @@ const contextMenu = ref<{
 const publishModalOpen = ref(false);
 const publishModalTarget = ref<PublishTarget | null>(null);
 const publishModalResults = ref<PublishMultiSiteResult[] | null>(null);
+const wechatPreviewOpen = ref(false);
+const wechatPreviewFromPublish = ref(false);
+const syncingWechatPreviewDraft = ref(false);
 let addSiteSource: "picker" | "modal" | null = null;
 const nowMs = ref(Date.now());
 
@@ -1457,12 +1502,15 @@ let docSession = 0;
 let selectToken = 0;
 const pendingSelectKey = ref<string | null>(null);
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+const WECHAT_AUTO_SYNC_DEBOUNCE_MS = 20_000;
 let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let wechatAutoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectTimer: ReturnType<typeof setInterval> | null = null;
 let nowTimer: ReturnType<typeof setInterval> | null = null;
 let savePromise: Promise<void> | null = null;
 let savePendingAfterFlight = false;
 let syncDraftPromise: Promise<void> | null = null;
+let wechatSyncPromise: Promise<void> | null = null;
 
 const draft = reactive({
   id: "" as string,
@@ -1489,6 +1537,7 @@ const draft = reactive({
   draftUpdatedAt: null as string | null,
   publicPath: "",
   localFilePath: null as string | null,
+  wechatMeta: null as PostWechatMeta | null,
   dirty: false,
 });
 
@@ -1513,15 +1562,88 @@ const postCapableSites = computed(() =>
   props.config.sites.filter((s) => s.features?.posts !== false),
 );
 
-const activePrimarySiteUrl = computed(
-  () => draft.siteUrl || draft.siteBindings[0]?.siteUrl || "",
+const hasWechatSites = computed(() =>
+  props.config.sites.some(
+    (s) => isWechatSiteUrl(s.url) && s.authType !== "none",
+  ),
 );
 
-const singleUploadSiteUrl = computed(() =>
-  draft.siteBindings.length === 1 && draft.targetSites.length <= 1
-    ? draft.siteBindings[0]?.siteUrl || draft.siteUrl || null
-    : null,
+const authedWechatSites = computed(() =>
+  props.config.sites.filter(
+    (s) => isWechatSiteUrl(s.url) && s.authType !== "none",
+  ),
 );
+
+const activePrimarySiteUrl = computed(() => {
+  if (draft.siteUrl && !isWechatSiteUrl(draft.siteUrl)) {
+    return draft.siteUrl;
+  }
+  const nonWechatBinding = draft.siteBindings.find(
+    (b) => !isWechatSiteUrl(b.siteUrl),
+  );
+  return nonWechatBinding?.siteUrl || "";
+});
+
+const wechatPreviewDoc = computed(() => {
+  const t = publishModalTarget.value;
+  if (wechatPreviewFromPublish.value && t && !t.isActive) {
+    const originBlog =
+      (t.siteUrl && !isWechatSiteUrl(t.siteUrl) ? t.siteUrl : "") ||
+      t.siteBindings.find((b) => !isWechatSiteUrl(b.siteUrl))?.siteUrl ||
+      "";
+    return {
+      isActive: false,
+      docId: t.docId ?? null,
+      localFilePath: t.localFilePath ?? null,
+      title: t.title,
+      body: t.body,
+      bibliography: t.bibliography,
+      citationStyle: t.citationStyle,
+      baseUrl: originBlog,
+      siteBindings: t.siteBindings,
+      wechatMeta: t.wechatMeta ?? null,
+    };
+  }
+  return {
+    isActive: true,
+    docId: draft.docId || null,
+    localFilePath: draft.localFilePath,
+    title: draft.title,
+    body: draft.body,
+    bibliography: draft.bibliography,
+    citationStyle: draft.citationStyle,
+    baseUrl: activePrimarySiteUrl.value,
+    siteBindings: draft.siteBindings,
+    wechatMeta: draft.wechatMeta ?? null,
+  };
+});
+
+function resolveWechatThemeForSites(
+  meta: PostWechatMeta | null | undefined,
+  siteUrls: string[],
+): WechatThemeId {
+  if (meta?.theme) {
+    return normalizeWechatThemeId(meta.theme);
+  }
+  for (const url of siteUrls) {
+    if (!isWechatSiteUrl(url)) continue;
+    const site = props.config.sites.find((s) => s.url === url);
+    if (site?.wechat?.defaultTheme) {
+      return normalizeWechatThemeId(site.wechat.defaultTheme);
+    }
+  }
+  const fallbackSite = props.config.sites.find((s) => isWechatSiteUrl(s.url));
+  return normalizeWechatThemeId(fallbackSite?.wechat?.defaultTheme ?? "classic");
+}
+
+const singleUploadSiteUrl = computed(() => {
+  if (draft.siteBindings.length === 1 && draft.targetSites.length <= 1) {
+    const candidate = draft.siteBindings[0]?.siteUrl || draft.siteUrl || null;
+    if (candidate && isWechatSiteUrl(candidate)) return null;
+    return candidate;
+  }
+  return null;
+});
 
 const pendingTargetSites = computed(() => {
   const bound = new Set(draft.siteBindings.map((b) => b.siteUrl));
@@ -1611,6 +1733,9 @@ function boundSiteChipStatusText(b: PostSiteBinding): string {
   if (busySiteUrls[b.siteUrl] === "unbinding") return "解除中...";
   const state = boundSiteChipState(b);
   if (state.tone === "pending") return "待同步";
+  if (isWechatSiteUrl(b.siteUrl) && b.status === "draft") {
+    return b.syncState === "modified" ? "草稿箱 · 待同步" : "草稿箱";
+  }
   const base = statusLabel(b.status, b.publishedAt);
   if (isLiveStatus(b.status) && state.dashed) return `${base} · 草稿`;
   return base;
@@ -1863,6 +1988,10 @@ function clearTimers() {
   if (autoSyncTimer) {
     clearTimeout(autoSyncTimer);
     autoSyncTimer = null;
+  }
+  if (wechatAutoSyncTimer) {
+    clearTimeout(wechatAutoSyncTimer);
+    wechatAutoSyncTimer = null;
   }
   syncPending.value = false;
 }
@@ -2327,6 +2456,8 @@ function resetEditorState() {
   publishModalOpen.value = false;
   publishModalTarget.value = null;
   publishModalResults.value = null;
+  wechatPreviewOpen.value = false;
+  wechatPreviewFromPublish.value = false;
   savePendingAfterFlight = false;
   docSession += 1;
   selectToken += 1;
@@ -2368,7 +2499,10 @@ function resetEditorState() {
   draft.draftUpdatedAt = null;
   draft.publicPath = "";
   draft.localFilePath = null;
+  draft.wechatMeta = null;
   draft.dirty = false;
+  wechatPreviewOpen.value = false;
+  wechatPreviewFromPublish.value = false;
 }
 
 function shortFilename(filePath: string) {
@@ -3213,6 +3347,8 @@ function loadDraftFromItem(
   publishModalOpen.value = false;
   publishModalTarget.value = null;
   publishModalResults.value = null;
+  wechatPreviewOpen.value = false;
+  wechatPreviewFromPublish.value = false;
   savePendingAfterFlight = false;
   hasActiveDoc.value = true;
   activeKey.value = item.key;
@@ -3270,6 +3406,7 @@ function loadDraftFromItem(
   draft.draftUpdatedAt = item.draftUpdatedAt ?? staged?.updatedAt ?? null;
   draft.publicPath = item.publicPath ?? bindings[0]?.publicPath ?? "";
   draft.localFilePath = item.localFilePath ?? null;
+  draft.wechatMeta = item.wechatMeta ?? null;
   draft.dirty = false;
   externalNotice.value = null;
   citationStats.value = {
@@ -3330,6 +3467,67 @@ function scheduleAutoSync() {
     autoSyncTimer = null;
     void syncCurrentDraft();
   }, 1200);
+}
+
+function getEligibleWechatAutoSyncSiteUrls(): string[] {
+  if (!hasActiveDoc.value || !draft.title.trim()) return [];
+  const sitesByUrl = new Map(props.config.sites.map((s) => [s.url, s]));
+  const out: string[] = [];
+  for (const b of draft.siteBindings) {
+    if (!isWechatSiteUrl(b.siteUrl)) continue;
+    if (/^(?:pub:|pub-pending:|mass:)/.test(String(b.postId ?? ""))) {
+      continue;
+    }
+    const kind =
+      b.remoteKind ?? (b.status === "published" ? "published" : "draft");
+    if (kind !== "draft") continue;
+    const site = sitesByUrl.get(b.siteUrl);
+    if (!site || site.authType === "none") continue;
+    if (site.wechat?.autoSyncDraft === false) continue;
+    out.push(b.siteUrl);
+  }
+  return out;
+}
+
+function captureActiveWechatSyncSnapshot() {
+  const siteUrls = getEligibleWechatAutoSyncSiteUrls();
+  if (siteUrls.length === 0) return null;
+  return {
+    session: docSession,
+    docId: draft.docId || null,
+    localFilePath: draft.localFilePath,
+    title: draft.title.trim(),
+    summary: draft.summary,
+    body: draft.body,
+    bibliography: draft.bibliography,
+    citationStyle: draft.citationStyle,
+    wechatMeta: draft.wechatMeta ? { ...draft.wechatMeta } : null,
+    existingBindings: draft.siteBindings.map((b) => ({ ...b })),
+    originSiteUrl: activePrimarySiteUrl.value || draft.siteUrl || null,
+    siteUrls,
+  };
+}
+
+function scheduleWechatAutoSync() {
+  if (wechatAutoSyncTimer) clearTimeout(wechatAutoSyncTimer);
+  const eligibleUrls = getEligibleWechatAutoSyncSiteUrls();
+  if (!hasActiveDoc.value || eligibleUrls.length === 0) {
+    return;
+  }
+  wechatAutoSyncTimer = setTimeout(() => {
+    wechatAutoSyncTimer = null;
+    void syncWechatDraftsNow({ silent: true });
+  }, WECHAT_AUTO_SYNC_DEBOUNCE_MS);
+}
+
+function flushPendingWechatAutoSyncOnSwitch() {
+  if (!wechatAutoSyncTimer) return;
+  clearTimeout(wechatAutoSyncTimer);
+  wechatAutoSyncTimer = null;
+  const snapshot = captureActiveWechatSyncSnapshot();
+  if (snapshot) {
+    void syncWechatDraftsNow({ silent: true, snapshot });
+  }
 }
 
 function markDirty() {
@@ -3470,6 +3668,7 @@ function buildActivePublishTarget(): PublishTarget {
     citationStyle: draft.citationStyle,
     hasUnpublishedDraft: draft.hasUnpublishedDraft,
     localFilePath: draft.localFilePath,
+    wechatMeta: draft.wechatMeta ? { ...draft.wechatMeta } : null,
   };
 }
 
@@ -3523,6 +3722,28 @@ async function bindSiteToDraft(siteUrl: string) {
       await flushAutoSave();
       if (!hasActiveDoc.value || docSession !== docSessionSnap) return;
 
+      let wechatPayload:
+        | { html: string; plainText?: string; meta?: PostWechatMeta | null }
+        | undefined;
+      if (isWechatSiteUrl(siteUrl)) {
+        const rendered = await renderStudioPostForWechat({
+          title: draft.title.trim(),
+          body: draft.body,
+          bibliography: draft.bibliography,
+          citationStyle: draft.citationStyle,
+          baseUrl: activePrimarySiteUrl.value || null,
+          theme: resolveWechatThemeForSites(draft.wechatMeta, [siteUrl]),
+          footnoteLinks: draft.wechatMeta?.footnoteLinks ?? true,
+          includeTitleHeading: false,
+          inlineLocalImages: false,
+        });
+        wechatPayload = {
+          html: rendered.html,
+          plainText: rendered.plainText,
+          meta: draft.wechatMeta ?? null,
+        };
+      }
+
       const res = await window.studio.bindPostSite({
         docId: draft.docId || null,
         localFilePath: draft.localFilePath,
@@ -3544,6 +3765,7 @@ async function bindSiteToDraft(siteUrl: string) {
           updatedAt: b.updatedAt,
         })),
         originSiteUrl: draft.siteUrl || null,
+        ...(wechatPayload ? { wechatPayload } : {}),
       });
 
       if (!hasActiveDoc.value || docSession !== docSessionSnap) return;
@@ -3935,6 +4157,7 @@ async function resolvePublishTarget(
         ),
         hasUnpublishedDraft: isLiveStatus(localStatus),
         localFilePath: item.localFilePath,
+        wechatMeta: item.wechatMeta ?? null,
       };
     } catch {
       // Fallback to item snapshot
@@ -3988,6 +4211,7 @@ async function resolvePublishTarget(
             isLiveStatus(fresh.status) && (staged || fresh.hasDraft),
           ),
           localFilePath: item.localFilePath,
+          wechatMeta: fresh.wechatMeta ?? item.wechatMeta ?? null,
         };
       }
     } catch {
@@ -4028,6 +4252,7 @@ async function resolvePublishTarget(
       siteBindings: item.siteBindings,
     }),
     localFilePath: item.localFilePath,
+    wechatMeta: item.wechatMeta ?? null,
   };
 }
 
@@ -4063,6 +4288,235 @@ function closePublishModal() {
   publishModalOpen.value = false;
   publishModalTarget.value = null;
   publishModalResults.value = null;
+  wechatPreviewOpen.value = false;
+  wechatPreviewFromPublish.value = false;
+}
+
+function openWechatPreviewModal() {
+  if (!hasActiveDoc.value) return;
+  syncLiveEditor();
+  wechatPreviewFromPublish.value = false;
+  wechatPreviewOpen.value = true;
+}
+
+function closeWechatPreviewModal() {
+  wechatPreviewOpen.value = false;
+  if (wechatPreviewFromPublish.value && !publishModalOpen.value) {
+    wechatPreviewFromPublish.value = false;
+    publishModalTarget.value = null;
+  }
+}
+
+function persistWechatMetaForDoc(
+  docId: string | null,
+  localFilePath: string | null,
+  nextMeta: PostWechatMeta,
+) {
+  for (let i = 0; i < posts.value.length; i += 1) {
+    const p = posts.value[i];
+    if (!p) continue;
+    if (
+      (docId && p.docId === docId) ||
+      (localFilePath && p.localFilePath === localFilePath)
+    ) {
+      posts.value[i] = { ...p, wechatMeta: nextMeta };
+    }
+  }
+  if (docId || localFilePath) {
+    void window.studio
+      .saveWechatPostMeta({
+        docId: docId || null,
+        localFilePath,
+        wechatMeta: nextMeta,
+      })
+      .catch(() => {});
+  }
+}
+
+function onWechatPreviewMetaChange(nextMeta: PostWechatMeta) {
+  const previewDoc = wechatPreviewDoc.value;
+  if (previewDoc.isActive) {
+    if (!hasActiveDoc.value) return;
+    draft.wechatMeta = nextMeta;
+    if (publishModalTarget.value?.isActive) {
+      publishModalTarget.value = {
+        ...publishModalTarget.value,
+        wechatMeta: nextMeta,
+      };
+    }
+    persistWechatMetaForDoc(
+      draft.docId || null,
+      draft.localFilePath,
+      nextMeta,
+    );
+    scheduleWechatAutoSync();
+    return;
+  }
+  if (publishModalTarget.value) {
+    publishModalTarget.value = {
+      ...publishModalTarget.value,
+      wechatMeta: nextMeta,
+    };
+    persistWechatMetaForDoc(
+      publishModalTarget.value.docId ?? null,
+      publishModalTarget.value.localFilePath,
+      nextMeta,
+    );
+  }
+}
+
+function onOpenWechatPreviewFromPublish() {
+  wechatPreviewFromPublish.value = true;
+  publishModalOpen.value = false;
+  wechatPreviewOpen.value = true;
+}
+
+function onPublishFromWechatPreview(meta: PostWechatMeta) {
+  onWechatPreviewMetaChange(meta);
+  if (wechatPreviewFromPublish.value && publishModalTarget.value) {
+    wechatPreviewOpen.value = false;
+    wechatPreviewFromPublish.value = false;
+    publishModalResults.value = null;
+    publishModalOpen.value = true;
+    return;
+  }
+  wechatPreviewOpen.value = false;
+  wechatPreviewFromPublish.value = false;
+  void openPublishModal();
+}
+
+async function onSyncWechatDraftFromPreview(payload: {
+  siteUrl: string;
+  wechatMeta: PostWechatMeta;
+}) {
+  if (syncingWechatPreviewDraft.value || pushingRemote.value) return;
+  const previewDoc = wechatPreviewDoc.value;
+  onWechatPreviewMetaChange(payload.wechatMeta);
+
+  const isTargetingActive = previewDoc.isActive;
+  const target = isTargetingActive
+    ? hasActiveDoc.value
+      ? buildActivePublishTarget()
+      : null
+    : publishModalTarget.value;
+  if (!target || !validateTargetForPublish(target)) return;
+
+  syncingWechatPreviewDraft.value = true;
+  const sessionAtStart = docSession;
+  try {
+    if (isTargetingActive) {
+      await waitForPendingSiteOps();
+      await flushAutoSave();
+      if (docSession !== sessionAtStart || !hasActiveDoc.value) return;
+    }
+    const liveTarget = isTargetingActive ? buildActivePublishTarget() : target;
+    if (!validateTargetForPublish(liveTarget)) return;
+
+    const originBlogUrl =
+      (liveTarget.siteUrl && !isWechatSiteUrl(liveTarget.siteUrl)
+        ? liveTarget.siteUrl
+        : "") ||
+      liveTarget.siteBindings.find((b) => !isWechatSiteUrl(b.siteUrl))
+        ?.siteUrl ||
+      activePrimarySiteUrl.value ||
+      null;
+    const rendered = await renderStudioPostForWechat({
+      title: liveTarget.title.trim(),
+      body: liveTarget.body,
+      bibliography: liveTarget.bibliography,
+      citationStyle: liveTarget.citationStyle,
+      baseUrl: originBlogUrl,
+      theme: resolveWechatThemeForSites(payload.wechatMeta, [payload.siteUrl]),
+      footnoteLinks:
+        typeof payload.wechatMeta.footnoteLinks === "boolean"
+          ? payload.wechatMeta.footnoteLinks
+          : true,
+      includeTitleHeading: false,
+      inlineLocalImages: false,
+    });
+
+    const res = await window.studio.publishMulti({
+      docId: liveTarget.docId || null,
+      localFilePath: liveTarget.localFilePath,
+      title: liveTarget.title.trim(),
+      summary: liveTarget.summary,
+      body: liveTarget.body,
+      status: liveTarget.status === "hidden" ? "hidden" : "published",
+      tags: [...liveTarget.tags],
+      timeMode: "now",
+      publishedAt: null,
+      bibliography: liveTarget.bibliography,
+      citationStyle: liveTarget.citationStyle,
+      siteUrls: [payload.siteUrl],
+      existingBindings: liveTarget.siteBindings.map((b) => ({
+        siteUrl: b.siteUrl,
+        postId: b.postId,
+        publishedAt: b.publishedAt,
+      })),
+      originSiteUrl: liveTarget.siteUrl || null,
+      wechatPayload: {
+        html: rendered.html,
+        plainText: rendered.plainText,
+        meta: payload.wechatMeta,
+        publishMode: "draft",
+      },
+    });
+
+    const r = res.results.find((item) => item.siteUrl === payload.siteUrl);
+    if (r?.ok) {
+      updateSiteReachability(payload.siteUrl, true);
+    } else if (r && !r.authInvalid) {
+      updateSiteReachability(payload.siteUrl, false, r.error ?? null);
+    }
+
+    if (isTargetingActive && hasActiveDoc.value && docSession === sessionAtStart) {
+      draft.docId = res.docId || draft.docId;
+      draft.localFilePath = res.localFilePath || draft.localFilePath;
+      if (res.siteBindings.length > 0) {
+        draft.siteBindings = res.siteBindings.map((b) => ({ ...b }));
+      }
+      draft.targetSites = resolveEffectiveTargetSites({
+        targetSites: res.targetSites,
+        siteBindings: draft.siteBindings,
+        siteUrl: res.post?.siteUrl ?? draft.siteUrl,
+      });
+    }
+    if (publishModalTarget.value) {
+      publishModalTarget.value = {
+        ...publishModalTarget.value,
+        docId: res.docId || publishModalTarget.value.docId,
+        localFilePath: res.localFilePath || publishModalTarget.value.localFilePath,
+        targetSites: res.targetSites,
+        siteBindings: res.siteBindings,
+      };
+    }
+
+    await refreshList(true, true);
+
+    if (r && !r.ok) {
+      emit(
+        "toast",
+        r.permissionDenied
+          ? "个人未认证号无官方 API 草稿权限，请改用「扫码登录」接入"
+          : r.error || "同步草稿箱失败",
+        "error",
+      );
+    } else {
+      const site = props.config.sites.find((s) => s.url === payload.siteUrl);
+      emit(
+        "toast",
+        site?.wechat?.autoSyncDraft !== false
+          ? "已同步到公众号草稿箱，后续修改将自动同步"
+          : "已同步到公众号草稿箱",
+      );
+    }
+  } catch (err) {
+    if (!isAuthError(err)) {
+      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    }
+  } finally {
+    syncingWechatPreviewDraft.value = false;
+  }
 }
 
 async function onPublishModalSubmit(payload: {
@@ -4070,6 +4524,8 @@ async function onPublishModalSubmit(payload: {
   status: "published" | "hidden";
   timeMode: PublishTimeMode;
   publishedAt: string | null;
+  wechatPublishMode?: WechatPublishMode;
+  wechatSendIgnoreReprint?: boolean;
 }) {
   if (pushingRemote.value) return;
   const target = publishModalTarget.value?.isActive
@@ -4112,6 +4568,48 @@ async function onPublishModalSubmit(payload: {
 
     const sentSeq = editSeq;
     const sentBody = liveTarget.body;
+    const hasWechatSelected = payload.siteUrls.some((u) => isWechatSiteUrl(u));
+    let wechatPayload:
+      | {
+          html: string;
+          plainText?: string;
+          meta?: PostWechatMeta | null;
+          publishMode?: WechatPublishMode;
+          sendIgnoreReprint?: boolean;
+        }
+      | undefined;
+    if (hasWechatSelected) {
+      const effectiveWechatMeta = liveTarget.wechatMeta ?? null;
+      const renderedWechat = await renderStudioPostForWechat({
+        title: liveTarget.title.trim(),
+        body: sentBody,
+        bibliography: liveTarget.bibliography,
+        citationStyle: liveTarget.citationStyle,
+        baseUrl: activePrimarySiteUrl.value || null,
+        theme: resolveWechatThemeForSites(effectiveWechatMeta, payload.siteUrls),
+        footnoteLinks:
+          typeof effectiveWechatMeta?.footnoteLinks === "boolean"
+            ? effectiveWechatMeta.footnoteLinks
+            : true,
+        includeTitleHeading: false,
+        inlineLocalImages: false,
+      });
+      wechatPayload = {
+        html: renderedWechat.html,
+        plainText: renderedWechat.plainText,
+        meta: effectiveWechatMeta,
+        ...(payload.wechatPublishMode
+          ? { publishMode: payload.wechatPublishMode }
+          : {}),
+        ...(typeof payload.wechatSendIgnoreReprint === "boolean"
+          ? { sendIgnoreReprint: payload.wechatSendIgnoreReprint }
+          : {}),
+      };
+      if (isTargetingActive) {
+        draft.wechatMeta = effectiveWechatMeta;
+      }
+    }
+
     const res = await window.studio.publishMulti({
       docId: liveTarget.docId || null,
       localFilePath: liveTarget.localFilePath,
@@ -4131,6 +4629,7 @@ async function onPublishModalSubmit(payload: {
         publishedAt: b.publishedAt,
       })),
       originSiteUrl: liveTarget.siteUrl || null,
+      ...(wechatPayload ? { wechatPayload } : {}),
     });
 
     if (!prevPostId && res.post?.id && (prevLocalPath || liveTarget.localFilePath)) {
@@ -4260,10 +4759,36 @@ async function onPublishModalSubmit(payload: {
       publishModalTarget.value = null;
       publishModalResults.value = null;
       const suffix = editedMeanwhile ? "（处理期间的新修改已保留为草稿）" : "";
-      if (okCount > 1) {
+      const allWechatOnly = payload.siteUrls.every((u) => isWechatSiteUrl(u));
+      const anyWechatSelected = payload.siteUrls.some((u) => isWechatSiteUrl(u));
+      if (allWechatOnly) {
+        const wechatPublishes = res.results
+          .filter((r) => r.ok && r.wechatPublish)
+          .map((r) => r.wechatPublish!);
+        if (wechatPublishes.some((wp) => wp.mode === "mass")) {
+          emit("toast", `已提交微信公众号群发推送任务${suffix}`);
+        } else if (wechatPublishes.some((wp) => wp.mode === "freepublish")) {
+          const allReady = wechatPublishes.some(
+            (wp) => wp.publishState === "published",
+          );
+          emit(
+            "toast",
+            (allReady
+              ? "已直接发表到微信公众号主页"
+              : "已提交微信公众号直接发表（微信审核中，不推送粉丝）") + suffix,
+          );
+        } else {
+          emit(
+            "toast",
+            (okCount > 1
+              ? `已同步到 ${okCount} 个公众号草稿箱`
+              : "已同步到微信公众号草稿箱") + suffix,
+          );
+        }
+      } else if (okCount > 1) {
         emit(
           "toast",
-          `${payload.status === "hidden" ? "已隐藏发布" : "已发布/更新"}到 ${okCount} 个站点${suffix}`,
+          `${anyWechatSelected ? "已发布并同步到" : payload.status === "hidden" ? "已隐藏发布到" : "已发布/更新到"} ${okCount} 个站点${suffix}`,
         );
       } else {
         const isScheduled =
@@ -4280,10 +4805,13 @@ async function onPublishModalSubmit(payload: {
         );
       }
     } else {
+      const hasPermissionDenied = failResults.some((r) => r.permissionDenied);
       const msg =
         okCount > 0
           ? `${okCount} 个站点成功，${failResults.length} 个站点失败`
-          : failResults[0]?.error || "发布失败";
+          : hasPermissionDenied
+            ? "个人未认证号无官方 API 草稿权限，请改用「扫码登录」接入"
+            : failResults[0]?.error || "发布失败";
       emit("toast", msg, "error");
     }
 
@@ -4693,7 +5221,8 @@ async function selectPost(item: StudioPostItem) {
   try {
     await flushAutoSave();
     if (token !== selectToken) return;
-    if (hasUnsyncedLocalFile(item)) {
+    flushPendingWechatAutoSyncOnSwitch();
+    if (hasUnsyncedLocalFile(item) || item.metadataOnly) {
       const next = await fetchItemForEditing(item);
       // A later click (or a reset) superseded this one while we were waiting.
       if (token !== selectToken) return;
@@ -4865,6 +5394,7 @@ async function createNewDraft() {
   pendingSelectKey.value = null;
   await flushAutoSave();
   if (token !== selectToken) return;
+  flushPendingWechatAutoSyncOnSwitch();
   const stamp = Date.now();
   loadDraftFromItem({
     key: `new:${stamp}`,
@@ -4991,6 +5521,9 @@ async function runSingleAutoSave() {
         )
       ) {
         scheduleAutoSync();
+      }
+      if (editSeq === seqAtStart) {
+        scheduleWechatAutoSync();
       }
     } else if (savedHistoryKey !== snap.historyKey) {
       migrateHistory(
@@ -5343,6 +5876,123 @@ async function syncCurrentDraft() {
   return syncDraftPromise;
 }
 
+async function syncWechatDraftsNow(opts?: {
+  silent?: boolean;
+  force?: boolean;
+  snapshot?: ReturnType<typeof captureActiveWechatSyncSnapshot>;
+}) {
+  if (typeof window.studio?.syncWechatDrafts !== "function") return;
+  if (pushingRemote.value) return;
+  if (wechatSyncPromise) {
+    return wechatSyncPromise;
+  }
+  if (!opts?.snapshot) {
+    await waitForPendingSiteOps();
+    await flushAutoSave();
+  }
+  const snap = opts?.snapshot ?? captureActiveWechatSyncSnapshot();
+  if (
+    !snap ||
+    !snap.title ||
+    (!snap.docId && !snap.localFilePath && snap.existingBindings.length === 0)
+  ) {
+    return;
+  }
+  if (wechatAutoSyncTimer) {
+    clearTimeout(wechatAutoSyncTimer);
+    wechatAutoSyncTimer = null;
+  }
+
+  const run = (async () => {
+    try {
+      const rendered = await renderStudioPostForWechat({
+        title: snap.title,
+        body: snap.body,
+        bibliography: snap.bibliography,
+        citationStyle: snap.citationStyle,
+        baseUrl: snap.originSiteUrl,
+        theme: resolveWechatThemeForSites(snap.wechatMeta, snap.siteUrls),
+        footnoteLinks:
+          typeof snap.wechatMeta?.footnoteLinks === "boolean"
+            ? snap.wechatMeta.footnoteLinks
+            : true,
+        includeTitleHeading: false,
+        inlineLocalImages: false,
+      });
+      const res = await window.studio.syncWechatDrafts({
+        docId: snap.docId,
+        localFilePath: snap.localFilePath,
+        title: snap.title,
+        summary: snap.summary,
+        body: snap.body,
+        bibliography: snap.bibliography,
+        citationStyle: snap.citationStyle,
+        siteUrls: snap.siteUrls,
+        existingBindings: snap.existingBindings.map((b) => ({
+          siteUrl: b.siteUrl,
+          postId: b.postId,
+          slug: b.slug,
+          status: b.status,
+          publishedAt: b.publishedAt,
+          publicPath: b.publicPath,
+          updatedAt: b.updatedAt,
+        })),
+        originSiteUrl: snap.originSiteUrl,
+        wechatPayload: {
+          html: rendered.html,
+          plainText: rendered.plainText,
+          meta: snap.wechatMeta,
+          publishMode: "draft",
+        },
+        force: Boolean(opts?.force),
+      });
+
+      for (const r of res.results) {
+        if (r.skipped) continue;
+        if (r.ok) {
+          updateSiteReachability(r.siteUrl, true);
+        } else if (!r.authInvalid) {
+          updateSiteReachability(r.siteUrl, false, r.error ?? null);
+        }
+      }
+
+      const syncedCount = res.results.filter((r) => r.ok && !r.skipped).length;
+      if (syncedCount > 0) {
+        if (
+          hasActiveDoc.value &&
+          docSession === snap.session &&
+          res.siteBindings.length > 0
+        ) {
+          draft.siteBindings = res.siteBindings.map((b) => ({ ...b }));
+        }
+        void refreshList(true, true);
+      }
+
+      if (!opts?.silent) {
+        const failed = res.results.filter((r) => !r.ok);
+        if (failed.length > 0) {
+          const errMsg = failed[0]?.permissionDenied
+            ? "个人未认证号无官方 API 草稿权限，请改用「扫码登录」接入"
+            : failed[0]?.error || "公众号草稿同步失败";
+          emit("toast", errMsg, "error");
+        }
+      }
+    } catch (err) {
+      if (!opts?.silent && !isAuthError(err)) {
+        emit(
+          "toast",
+          err instanceof Error ? err.message : String(err),
+          "error",
+        );
+      }
+    } finally {
+      wechatSyncPromise = null;
+    }
+  })();
+  wechatSyncPromise = run;
+  return run;
+}
+
 async function flushAndSyncNow() {
   await waitForPendingSiteOps();
   await flushAutoSave();
@@ -5367,6 +6017,9 @@ async function flushAndSyncNow() {
     })
   ) {
     await syncCurrentDraft();
+  }
+  if (getEligibleWechatAutoSyncSiteUrls().length > 0) {
+    await syncWechatDraftsNow({ silent: false });
   }
   await refreshList(true, true);
 }
@@ -5847,7 +6500,16 @@ function openSitePostUrl(
   publicPath?: string | null,
 ) {
   closeContextMenu();
-  if (!publicPath || !siteUrl) return;
+  if (publicPath && /^https?:\/\//i.test(publicPath.trim())) {
+    void window.studio.openExternal(publicPath.trim());
+    return;
+  }
+  if (!siteUrl) return;
+  if (isWechatSiteUrl(siteUrl)) {
+    void window.studio.openExternal("https://mp.weixin.qq.com/");
+    return;
+  }
+  if (!publicPath) return;
   void window.studio.openExternal(
     `${siteUrl.replace(/\/+$/, "")}${publicPath}`,
   );
@@ -5858,8 +6520,15 @@ async function copySitePostUrl(
   publicPath?: string | null,
 ) {
   closeContextMenu();
-  if (!publicPath || !siteUrl) return;
-  const fullUrl = `${siteUrl.replace(/\/+$/, "")}${publicPath}`;
+  if (!publicPath && !siteUrl) return;
+  let fullUrl = "";
+  if (publicPath && /^https?:\/\//i.test(publicPath.trim())) {
+    fullUrl = publicPath.trim();
+  } else if (siteUrl && publicPath && !isWechatSiteUrl(siteUrl)) {
+    fullUrl = `${siteUrl.replace(/\/+$/, "")}${publicPath}`;
+  } else {
+    return;
+  }
   try {
     await navigator.clipboard.writeText(fullUrl);
     emit("toast", "链接已复制");
@@ -6142,6 +6811,7 @@ function onGlobalKeyDown(event: KeyboardEvent) {
     if (
       !hasActiveDoc.value ||
       publishModalOpen.value ||
+      wechatPreviewOpen.value ||
       historyPreviewEntry.value
     ) {
       return;

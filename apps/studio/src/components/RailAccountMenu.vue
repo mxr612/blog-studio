@@ -135,6 +135,16 @@
                       <span class="rail-site-name truncate">
                         {{ siteDisplayName(site.url, site.alias) }}
                       </span>
+                      <span
+                        v-if="isWechatSiteUrl(site.url)"
+                        class="badge badge-wechat-site"
+                      >
+                        {{
+                          site.wechat?.authMode === "web"
+                            ? "公众号 · 扫码"
+                            : "公众号 · API"
+                        }}
+                      </span>
                       <Pencil
                         class="rail-site-edit-icon"
                         :size="11"
@@ -149,15 +159,147 @@
                     </div>
                   </div>
                 </div>
-                <button
+                <div
                   v-if="editingSiteUrl !== site.url"
-                  class="btn btn-quiet btn-xs"
-                  type="button"
-                  :disabled="removingUrl === site.url"
-                  @click="logoutSite(site.url)"
+                  class="field-row"
+                  style="gap: 4px; flex-shrink: 0"
                 >
-                  {{ removingUrl === site.url ? "移除中..." : "移除" }}
-                </button>
+                  <button
+                    v-if="isWechatSiteUrl(site.url)"
+                    class="btn btn-quiet btn-xs"
+                    type="button"
+                    @click="toggleWechatSettings(site)"
+                  >
+                    {{ wechatSettingsUrl === site.url ? "收起" : "默认设置" }}
+                  </button>
+                  <button
+                    class="btn btn-quiet btn-xs"
+                    type="button"
+                    :disabled="removingUrl === site.url"
+                    @click="logoutSite(site.url)"
+                  >
+                    {{ removingUrl === site.url ? "移除中..." : "移除" }}
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="
+                  isWechatSiteUrl(site.url) && wechatSettingsUrl === site.url
+                "
+                class="rail-wechat-settings"
+              >
+                <div class="field-row">
+                  <div class="field-group" style="flex: 1">
+                    <label class="field-label">默认作者</label>
+                    <input
+                      v-model="wechatSettingsForm.defaultAuthor"
+                      class="field-input field-input-sm"
+                      maxlength="16"
+                      placeholder="最多 16 字"
+                      :disabled="savingWechatSettings"
+                    />
+                  </div>
+                  <div class="field-group" style="flex: 1">
+                    <label class="field-label">默认主题</label>
+                    <select
+                      v-model="wechatSettingsForm.defaultTheme"
+                      class="field-input field-input-sm"
+                      :disabled="savingWechatSettings"
+                    >
+                      <option
+                        v-for="t in WECHAT_THEMES"
+                        :key="t.id"
+                        :value="t.id"
+                      >
+                        {{ t.label }}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+                <div
+                  v-if="site.wechat?.authMode === 'openapi'"
+                  class="field-group"
+                >
+                  <div class="field-label-row">
+                    <label class="field-label">代理地址 (可选)</label>
+                    <div class="field-link-group">
+                      <button
+                        v-if="validWechatSettingsProxyUrl"
+                        class="field-link-btn"
+                        type="button"
+                        title="在浏览器中打开当前填写的代理地址"
+                        @click="openExternalHttpUrl(validWechatSettingsProxyUrl)"
+                      >
+                        <span>访问</span>
+                        <ArrowUpRight :size="11" aria-hidden="true" />
+                      </button>
+                      <button
+                        class="field-link-btn"
+                        type="button"
+                        title="打开微信开发者平台配置 API IP 白名单"
+                        @click="openExternalHttpUrl(WECHAT_DEV_PLATFORM_URL)"
+                      >
+                        <span>配置白名单</span>
+                        <ArrowUpRight :size="11" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    v-model="wechatSettingsForm.proxyUrl"
+                    class="field-input field-input-sm"
+                    placeholder="https://relay.example.com"
+                    :disabled="savingWechatSettings"
+                  />
+                </div>
+                <div class="rail-wechat-checks">
+                  <label class="rail-wechat-check-item">
+                    <input
+                      v-model="wechatSettingsForm.autoSyncDraft"
+                      type="checkbox"
+                      :disabled="savingWechatSettings"
+                    />
+                    <span>自动同步已绑定草稿（20秒防抖）</span>
+                  </label>
+                  <label class="rail-wechat-check-item">
+                    <input
+                      v-model="wechatSettingsForm.needOpenComment"
+                      type="checkbox"
+                      :disabled="savingWechatSettings"
+                    />
+                    <span>默认开启留言</span>
+                  </label>
+                  <label class="rail-wechat-check-item">
+                    <input
+                      v-model="wechatSettingsForm.onlyFansCanComment"
+                      type="checkbox"
+                      :disabled="
+                        savingWechatSettings ||
+                        !wechatSettingsForm.needOpenComment
+                      "
+                    />
+                    <span>仅粉丝可留言</span>
+                  </label>
+                </div>
+                <div class="field-row" style="justify-content: space-between">
+                  <button
+                    class="field-link-btn"
+                    type="button"
+                    title="在浏览器中打开微信公众平台官网"
+                    @click="openExternalHttpUrl(WECHAT_MP_CONSOLE_URL)"
+                  >
+                    <span>公众平台后台</span>
+                    <ArrowUpRight :size="11" aria-hidden="true" />
+                  </button>
+                  <button
+                    class="btn btn-primary btn-xs"
+                    type="button"
+                    :disabled="savingWechatSettings"
+                    @click="saveWechatSettings(site)"
+                  >
+                    {{ savingWechatSettings ? "保存中..." : "保存设置" }}
+                  </button>
+                </div>
               </div>
 
               <div
@@ -301,7 +443,7 @@
 </template>
 
 <script setup lang="ts">
-import { Check, Moon, Pencil, Sun, SunMoon, X } from "lucide-vue-next";
+import { ArrowUpRight, Check, Moon, Pencil, Sun, SunMoon, X } from "lucide-vue-next";
 import {
   computed,
   nextTick,
@@ -312,9 +454,11 @@ import {
   watch,
 } from "vue";
 import {
+  isWechatSiteUrl,
   normalizeSiteAlias,
   siteDisplayName,
   siteHostLabel,
+  WECHAT_THEMES,
 } from "@mxr612/blog-cli/site-utils";
 import type {
   AgentSettingsView,
@@ -322,7 +466,14 @@ import type {
   StudioConfigView,
   StudioSiteEntry,
   ThemePreference,
+  WechatThemeId,
 } from "../types/studio";
+import {
+  normalizeExternalHttpUrl,
+  openExternalHttpUrl,
+  WECHAT_DEV_PLATFORM_URL,
+  WECHAT_MP_CONSOLE_URL,
+} from "../utils/external-links";
 
 type SiteConnectionStatus = {
   state: "checking" | "connected" | "offline" | "needs-auth";
@@ -356,6 +507,19 @@ const renameError = ref("");
 const renamingUrl = ref<string | null>(null);
 const isRenameComposing = ref(false);
 const renameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
+const wechatSettingsUrl = ref<string | null>(null);
+const savingWechatSettings = ref(false);
+const wechatSettingsForm = reactive({
+  defaultAuthor: "",
+  defaultTheme: "classic" as WechatThemeId,
+  proxyUrl: "",
+  needOpenComment: false,
+  onlyFansCanComment: false,
+  autoSyncDraft: true,
+});
+const validWechatSettingsProxyUrl = computed(() =>
+  normalizeExternalHttpUrl(wechatSettingsForm.proxyUrl),
+);
 const installing = ref(false);
 const installStatus = ref<InstallStatusView | null>(null);
 
@@ -476,8 +640,18 @@ function siteStatusLabel(site: StudioSiteEntry): string {
 function siteSubtitle(site: StudioSiteEntry): string {
   const state = getSiteState(site);
   const parts: string[] = [];
-  if (site.alias) parts.push(siteHostLabel(site.url));
-  if (site.username) parts.push(site.username);
+  if (isWechatSiteUrl(site.url)) {
+    const idLabel = site.wechat?.accountId || site.wechat?.appId || siteHostLabel(site.url);
+    if (site.wechat?.accountName && site.alias && site.alias !== site.wechat.accountName) {
+      parts.push(site.wechat.accountName);
+    }
+    if (idLabel && idLabel !== siteDisplayName(site.url, site.alias)) {
+      parts.push(idLabel);
+    }
+  } else {
+    if (site.alias) parts.push(siteHostLabel(site.url));
+    if (site.username) parts.push(site.username);
+  }
   if (
     state.state === "connected" &&
     state.postCount !== null &&
@@ -498,6 +672,7 @@ function clearCloseTimer() {
 function closePopover() {
   clearCloseTimer();
   cancelRename();
+  wechatSettingsUrl.value = null;
   emit("update:pinned", false);
   hovered.value = false;
 }
@@ -508,11 +683,56 @@ function onMouseEnter() {
 }
 
 function onMouseLeave() {
-  if (editingSiteUrl.value !== null) return;
+  if (editingSiteUrl.value !== null || wechatSettingsUrl.value !== null) return;
   clearCloseTimer();
   closeTimer = setTimeout(() => {
     hovered.value = false;
   }, 180);
+}
+
+function toggleWechatSettings(site: StudioSiteEntry) {
+  if (wechatSettingsUrl.value === site.url) {
+    wechatSettingsUrl.value = null;
+    return;
+  }
+  clearCloseTimer();
+  emit("update:pinned", true);
+  wechatSettingsUrl.value = site.url;
+  wechatSettingsForm.defaultAuthor = site.wechat?.defaultAuthor ?? "";
+  wechatSettingsForm.defaultTheme = site.wechat?.defaultTheme ?? "classic";
+  wechatSettingsForm.proxyUrl = site.wechat?.proxyUrl ?? "";
+  wechatSettingsForm.needOpenComment = Boolean(site.wechat?.needOpenComment);
+  wechatSettingsForm.onlyFansCanComment = Boolean(
+    site.wechat?.onlyFansCanComment,
+  );
+  wechatSettingsForm.autoSyncDraft = site.wechat?.autoSyncDraft !== false;
+}
+
+async function saveWechatSettings(site: StudioSiteEntry) {
+  if (savingWechatSettings.value) return;
+  savingWechatSettings.value = true;
+  try {
+    const res = await window.studio.updateWechatSite({
+      siteUrl: site.url,
+      defaultAuthor: wechatSettingsForm.defaultAuthor.trim(),
+      defaultTheme: wechatSettingsForm.defaultTheme,
+      ...(site.wechat?.authMode === "openapi"
+        ? { proxyUrl: wechatSettingsForm.proxyUrl.trim() }
+        : {}),
+      needOpenComment: wechatSettingsForm.needOpenComment,
+      onlyFansCanComment:
+        wechatSettingsForm.needOpenComment &&
+        wechatSettingsForm.onlyFansCanComment,
+      autoSyncDraft: wechatSettingsForm.autoSyncDraft,
+    });
+    emit("updated", res.config);
+    wechatSettingsUrl.value = null;
+    emit("toast", "已保存公众号默认设置");
+  } catch (err) {
+    emit("toast", err instanceof Error ? err.message : String(err), "error");
+  } finally {
+    savingWechatSettings.value = false;
+  }
 }
 
 function togglePinned() {
