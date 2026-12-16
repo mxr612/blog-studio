@@ -46,7 +46,6 @@ import {
   resolveEffectiveSiteFeatures,
   resolveSiteRef,
   SITE_FEATURE_KEYS,
-  switchDefaultSite,
   updateSiteFeatures,
   upsertSiteConfig,
   writeConfig,
@@ -187,7 +186,6 @@ export const CLI_SCHEMA = {
         "--password-stdin",
         "--no-save",
         "--no-verify",
-        "--no-default",
       ],
     },
     logout: {
@@ -203,10 +201,10 @@ export const CLI_SCHEMA = {
     },
     sites: {
       summary:
-        "List, inspect, add, switch, alias, configure modules, or remove saved sites",
+        "List, inspect, add, alias, configure modules, or remove saved sites",
       aliases: ["site"],
       args: [
-        "<list|current|use|alias|features|remove|add>",
+        "<list|current|alias|features|remove|add>",
         "[ref]",
         "[alias]",
       ],
@@ -225,7 +223,6 @@ export const CLI_SCHEMA = {
         "--password-stdin",
         "--no-save",
         "--no-verify",
-        "--no-default",
         "--dry-run",
         "--json",
       ],
@@ -469,8 +466,8 @@ export const CLI_SCHEMA = {
     },
     studio: {
       summary:
-        "Inspect, patch, refresh, switch site, or open Desktop Studio via its loopback bridge",
-      args: ["<status|current|patch|refresh|open|switch>", "[site]"],
+        "Inspect, patch, refresh, or open Desktop Studio via its loopback bridge",
+      args: ["<status|current|patch|refresh|open>"],
       options: [
         "--site",
         "--url",
@@ -638,10 +635,10 @@ Usage:
   ${CLI_NAME} <command> [arguments] [options]
 
 Commands:
-  login                         Save cookie or Bearer token for a site (--alias, --no-default)
+  login                         Save cookie or Bearer token for a site (--alias)
   logout [site]                 Remove saved credentials (--all clears all sites)
   whoami | status               Check active site, auth source, and connectivity
-  sites <subcmd>                Manage saved sites (list|current|use|alias|features|remove|add)
+  sites <subcmd>                Manage saved sites (list|current|alias|features|remove|add)
   list | ls                     List posts (--status draft,published, --has-draft, --tag, --search)
   get <ref>                     Inspect post by id, Base58 slug/URL, or prefix (--draft shows staged)
   create                        Create a post (--title/--body, --from <file>, --stdin-json)
@@ -660,7 +657,7 @@ Commands:
   comments <subcmd>             Moderate comments (list/approve/reject/spam/pending/rules)
   links <subcmd>                Manage friend links (list/create/update/delete)
   backup <subcmd>               Manage scheduled S3 backups (status/list/run/download/delete/restore)
-  studio <subcmd>               Interact with Desktop Studio (status/current/patch/refresh/open/switch)
+  studio <subcmd>               Interact with Desktop Studio (status/current/patch/refresh/open)
   skill <path|print|install>    Inspect or install bundled SKILL.md for AI harnesses
   cli <subcmd>                  Check status/updates, symlink CLI, or upgrade (status|check|install|upgrade)
   upgrade                       Download, verify, and upgrade CLI & Skill from target site
@@ -725,7 +722,6 @@ const BOOLEAN_FLAGS = new Set([
   "confirm",
   "clear",
   "reset",
-  "no-default",
 ]);
 
 const VALUE_FLAGS = new Set([
@@ -2202,7 +2198,6 @@ export async function runCli(argv, io = {}) {
       );
       const save = readToggleFlag(flags, "save", "no-save", true);
       const verify = readToggleFlag(flags, "verify", "no-verify", true);
-      const setDefault = !flags["no-default"];
       const hasAliasFlag = typeof flags.alias === "string";
       /** @type {string | undefined} */
       let validatedAlias;
@@ -2240,7 +2235,6 @@ export async function runCli(argv, io = {}) {
           effectiveFeatures = verified.features;
         }
         let savedAlias = validatedAlias ?? conn.siteAlias;
-        let isDefault = conn.stored.defaultUrl === conn.baseUrl;
         if (save) {
           const next = await readConfig(conn.configPath);
           let upserted;
@@ -2255,7 +2249,6 @@ export async function runCli(argv, io = {}) {
               },
               {
                 alias: hasAliasFlag ? (validatedAlias ?? "") : undefined,
-                setDefault,
               },
             );
           } catch (error) {
@@ -2263,13 +2256,11 @@ export async function runCli(argv, io = {}) {
           }
           await writeConfig(conn.configPath, upserted.config);
           savedAlias = upserted.alias ?? undefined;
-          isDefault = upserted.isDefault;
         }
         const out = {
           ok: true,
           baseUrl: conn.baseUrl,
           ...(savedAlias ? { alias: savedAlias } : {}),
-          isDefault,
           authType: "bearer",
           saved: save,
           verified: verify,
@@ -2335,7 +2326,6 @@ export async function runCli(argv, io = {}) {
         }
       }
       let savedAlias = validatedAlias ?? conn.siteAlias;
-      let isDefault = conn.stored.defaultUrl === conn.baseUrl;
       if (save) {
         const next = await readConfig(conn.configPath);
         let upserted;
@@ -2351,7 +2341,6 @@ export async function runCli(argv, io = {}) {
             },
             {
               alias: hasAliasFlag ? (validatedAlias ?? "") : undefined,
-              setDefault,
             },
           );
         } catch (error) {
@@ -2359,13 +2348,11 @@ export async function runCli(argv, io = {}) {
         }
         await writeConfig(conn.configPath, upserted.config);
         savedAlias = upserted.alias ?? undefined;
-        isDefault = upserted.isDefault;
       }
       const out = {
         ok: true,
         baseUrl: conn.baseUrl,
         ...(savedAlias ? { alias: savedAlias } : {}),
-        isDefault,
         authType: "cookie",
         username,
         saved: save,
@@ -2400,24 +2387,42 @@ export async function runCli(argv, io = {}) {
           400,
         );
       }
+      if (clearAll) {
+        const configPath = resolveCliConfigPath();
+        const stored = await readConfig(configPath);
+        const siteEntries = Object.entries(stored.sites ?? {});
+        for (const [siteUrl, creds] of siteEntries) {
+          if (creds?.cookie) {
+            await createPostsClient({
+              baseUrl: siteUrl,
+              cookie: creds.cookie,
+              fetchImpl,
+            })
+              .logout()
+              .catch(() => {});
+          }
+        }
+        await writeConfig(configPath, { sites: {} });
+        const out = {
+          ok: true,
+          clearedAll: true,
+          removedCount: siteEntries.length,
+        };
+        if (jsonMode) emitJson(out);
+        else stdout("Cleared all saved credentials.\n");
+        return 0;
+      }
       const conn = await loadConnection(targetPos ? { site: targetPos } : {});
       const client = makeClient(conn);
       if (conn.cookie) await client.logout();
 
       const next = await readConfig(conn.configPath);
-      if (clearAll) {
-        await writeConfig(conn.configPath, { sites: {} });
-      } else if (Object.hasOwn(next.sites, conn.baseUrl)) {
+      if (Object.hasOwn(next.sites, conn.baseUrl)) {
         const removed = removeSiteConfig(next, conn.baseUrl);
         await writeConfig(conn.configPath, removed.config);
       } else {
-        const updatedSites = { ...next.sites };
-        const remainingKeys = Object.keys(updatedSites);
-        const nextDefault =
-          next.defaultUrl === conn.baseUrl ? remainingKeys[0] : next.defaultUrl;
         await writeConfig(conn.configPath, {
-          ...(nextDefault ? { defaultUrl: nextDefault } : {}),
-          sites: updatedSites,
+          sites: { ...next.sites },
         });
       }
 
@@ -2425,14 +2430,12 @@ export async function runCli(argv, io = {}) {
         ok: true,
         baseUrl: conn.baseUrl,
         ...(conn.siteAlias ? { alias: conn.siteAlias } : {}),
-        clearedAll: clearAll,
+        clearedAll: false,
       };
       if (jsonMode) emitJson(out);
       else {
         stdout(
-          clearAll
-            ? "Cleared all saved credentials.\n"
-            : `Signed out of ${conn.baseUrl}${conn.siteAlias ? ` (${conn.siteAlias})` : ""}.\n`,
+          `Signed out of ${conn.baseUrl}${conn.siteAlias ? ` (${conn.siteAlias})` : ""}.\n`,
         );
       }
       return 0;
@@ -2505,7 +2508,6 @@ export async function runCli(argv, io = {}) {
         ![
           "list",
           "current",
-          "use",
           "alias",
           "features",
           "remove",
@@ -2514,7 +2516,7 @@ export async function runCli(argv, io = {}) {
       ) {
         throw new ApiError(
           "USAGE_ERROR",
-          `Usage: ${CLI_NAME} sites <list|current|use|alias|features|remove|add>`,
+          `Usage: ${CLI_NAME} sites <list|current|alias|features|remove|add>`,
           400,
         );
       }
@@ -2544,7 +2546,6 @@ export async function runCli(argv, io = {}) {
           authSource: conn.authSource,
           authType: client.authType(),
           username: conn.username ?? null,
-          isDefault: conn.stored.defaultUrl === conn.baseUrl,
           features: conn.siteFeatures,
           featureOverrides: conn.siteFeatureOverrides ?? null,
           detectedFeatures: conn.detectedSiteFeatures ?? null,
@@ -2554,7 +2555,7 @@ export async function runCli(argv, io = {}) {
         if (jsonMode) emitJson(out);
         else {
           stdout(
-            `Site:      ${out.baseUrl}${out.alias ? ` (${out.alias})` : ""}\nDefault:   ${out.isDefault ? "yes" : "no"}\nAuth:      ${out.authType} (via ${out.authSource})${out.username ? ` as ${out.username}` : ""}\nModules:   ${formatEnabledFeatures(out.features)}\nWorkspace: ${out.workspaceDir}\n`,
+            `Site:      ${out.baseUrl}${out.alias ? ` (${out.alias})` : ""}\nAuth:      ${out.authType} (via ${out.authSource})${out.username ? ` as ${out.username}` : ""}\nModules:   ${formatEnabledFeatures(out.features)}\nWorkspace: ${out.workspaceDir}\n`,
           );
         }
         return 0;
@@ -2562,8 +2563,17 @@ export async function runCli(argv, io = {}) {
 
       if (sub === "list") {
         const stored = await readConfig(configPath);
-        const activeConn = await loadConnection();
         const rawList = listSavedSites(stored);
+        const hasExplicitTarget = Boolean(
+          (typeof flags.site === "string" && flags.site.trim()) ||
+            (typeof flags.url === "string" && flags.url.trim()) ||
+            env.POST_CLI_SITE?.trim() ||
+            env.POST_CLI_URL?.trim(),
+        );
+        const selectedUrl =
+          hasExplicitTarget || rawList.length === 1
+            ? (await loadConnection()).baseUrl
+            : null;
         const verify = Boolean(flags.verify);
         const enrichedSites = await Promise.all(
           rawList.map(async (item) => {
@@ -2580,7 +2590,6 @@ export async function runCli(argv, io = {}) {
             if (!verify) {
               return {
                 ...item,
-                isActive: item.url === activeConn.baseUrl,
                 workspaceDir,
               };
             }
@@ -2605,7 +2614,6 @@ export async function runCli(argv, io = {}) {
                 features: verified.features,
                 detectedFeatures:
                   verified.detectedFeatures ?? item.detectedFeatures,
-                isActive: item.url === activeConn.baseUrl,
                 workspaceDir,
                 reachable: true,
                 authenticated: true,
@@ -2624,7 +2632,6 @@ export async function runCli(argv, io = {}) {
                 );
               return {
                 ...item,
-                isActive: item.url === activeConn.baseUrl,
                 workspaceDir,
                 reachable,
                 authenticated,
@@ -2636,9 +2643,6 @@ export async function runCli(argv, io = {}) {
         );
         const out = {
           ok: true,
-          defaultUrl: stored.defaultUrl ?? null,
-          activeUrl: activeConn.baseUrl,
-          activeAlias: activeConn.siteAlias ?? null,
           configPath,
           sites: enrichedSites,
         };
@@ -2649,7 +2653,7 @@ export async function runCli(argv, io = {}) {
           );
         } else {
           for (const item of enrichedSites) {
-            const marker = item.isDefault ? "*" : item.isActive ? ">" : " ";
+            const marker = selectedUrl && item.url === selectedUrl ? ">" : " ";
             const aliasCol = (item.alias ?? "-").padEnd(14);
             const authCol =
               item.authType === "cookie" && item.username
@@ -2668,55 +2672,6 @@ export async function runCli(argv, io = {}) {
               `${marker} ${aliasCol}  ${item.url}  ${authCol}${modCol}${verifyCol}\n`,
             );
           }
-        }
-        return 0;
-      }
-
-      if (sub === "use") {
-        const ref = positionals[1];
-        if (!ref) {
-          throw new ApiError(
-            "USAGE_ERROR",
-            `Usage: ${CLI_NAME} sites use <alias|url|host>`,
-            400,
-          );
-        }
-        const stored = await readConfig(configPath);
-        let switched;
-        try {
-          switched = switchDefaultSite(stored, ref);
-        } catch (error) {
-          throw toApiError(error, "NOT_FOUND");
-        }
-        if (dryRun) {
-          const preview = {
-            ok: true,
-            dryRun: true,
-            action: "sites-use",
-            baseUrl: switched.url,
-            alias: switched.alias,
-            previousDefaultUrl: switched.previousDefaultUrl,
-          };
-          if (jsonMode) emitJson(preview);
-          else {
-            stdout(
-              `[dry-run] Would switch default site to ${switched.url}${switched.alias ? ` (${switched.alias})` : ""}.\n`,
-            );
-          }
-          return 0;
-        }
-        await writeConfig(configPath, switched.config);
-        const out = {
-          ok: true,
-          baseUrl: switched.url,
-          alias: switched.alias,
-          previousDefaultUrl: switched.previousDefaultUrl,
-        };
-        if (jsonMode) emitJson(out);
-        else {
-          stdout(
-            `Switched default site to ${switched.url}${switched.alias ? ` (${switched.alias})` : ""}.\n`,
-          );
         }
         return 0;
       }
@@ -2989,7 +2944,6 @@ export async function runCli(argv, io = {}) {
           action: "sites-remove",
           removedUrl: removed.removedUrl,
           removedAlias: removed.removedAlias,
-          nextDefaultUrl: removed.nextDefaultUrl,
         };
         if (jsonMode) emitJson(preview);
         else {
@@ -3011,19 +2965,18 @@ export async function runCli(argv, io = {}) {
         ok: true,
         removedUrl: removed.removedUrl,
         removedAlias: removed.removedAlias,
-        nextDefaultUrl: removed.nextDefaultUrl,
       };
       if (jsonMode) emitJson(out);
       else {
         stdout(
-          `Removed ${removed.removedUrl}${removed.removedAlias ? ` (${removed.removedAlias})` : ""}.${removed.nextDefaultUrl ? ` Default is now ${removed.nextDefaultUrl}.` : ""}\n`,
+          `Removed ${removed.removedUrl}${removed.removedAlias ? ` (${removed.removedAlias})` : ""}.\n`,
         );
       }
       return 0;
     }
 
     // ------------------------------------------------------------------
-    // studio <status|current|patch|refresh|open|switch>
+    // studio <status|current|patch|refresh|open>
     // ------------------------------------------------------------------
     if (command === "studio") {
       const sub = positionals[0];
@@ -3033,13 +2986,11 @@ export async function runCli(argv, io = {}) {
           : undefined;
       if (
         !sub ||
-        !["status", "current", "patch", "refresh", "open", "switch"].includes(
-          sub,
-        )
+        !["status", "current", "patch", "refresh", "open"].includes(sub)
       ) {
         throw new ApiError(
           "USAGE_ERROR",
-          `Usage: ${CLI_NAME} studio <status|current|patch|refresh|open|switch>`,
+          `Usage: ${CLI_NAME} studio <status|current|patch|refresh|open>`,
           400,
         );
       }
@@ -3087,7 +3038,7 @@ export async function runCli(argv, io = {}) {
           if (siteUrls.size > 0 && !siteUrls.has(targetConn.baseUrl)) {
             throw new ApiError(
               "CONFLICT",
-              `Desktop Studio is currently open on ${normalizedBridgeUrl}, not ${targetConn.baseUrl}. Run "${CLI_NAME} studio switch ${targetConn.siteAlias ?? targetConn.baseUrl}" first.`,
+              `Desktop Studio does not have ${targetConn.baseUrl} connected.`,
               409,
             );
           }
@@ -3134,76 +3085,18 @@ export async function runCli(argv, io = {}) {
         if (normalizedBridgeUrl && normalizedBridgeUrl !== targetConn.baseUrl) {
           throw new ApiError(
             "CONFLICT",
-            `Desktop Studio is currently open on ${normalizedBridgeUrl}, not ${targetConn.baseUrl}. Run "${CLI_NAME} studio switch ${targetConn.siteAlias ?? targetConn.baseUrl}" first.`,
+            `Desktop Studio is currently open on ${normalizedBridgeUrl}, not ${targetConn.baseUrl}.`,
             409,
           );
         }
       };
 
-      if (sub === "switch") {
-        const ref =
-          positionals[1] ||
-          (typeof flags.site === "string" ? flags.site : undefined) ||
-          (typeof flags.url === "string" ? flags.url : undefined);
-        if (!ref) {
-          throw new ApiError(
-            "USAGE_ERROR",
-            `Usage: ${CLI_NAME} studio switch <site>`,
-            400,
-          );
-        }
-        const stored = await readConfig(resolveCliConfigPath());
-        let resolved;
-        try {
-          resolved = resolveSiteRef(ref, stored, { requireSaved: true });
-        } catch (error) {
-          throw toApiError(error, "NOT_FOUND");
-        }
-        const alias = resolved.creds?.alias?.trim() || null;
-        if (dryRun) {
-          const preview = {
-            ok: true,
-            dryRun: true,
-            action: "studio-switch",
-            baseUrl: resolved.url,
-            ...(alias ? { alias } : {}),
-          };
-          if (jsonMode) emitJson(preview);
-          else {
-            stdout(
-              `[dry-run] Would switch Desktop Studio to ${resolved.url}${alias ? ` (${alias})` : ""}.\n`,
-            );
-          }
-          return 0;
-        }
-        const res = await callStudioBridge("/site/switch", {
-          method: "POST",
-          body: { url: resolved.url, site: ref },
-          bridgeFilePath,
-          fetchImpl,
-        });
-        if (jsonMode) emitJson(res);
-        else {
-          stdout(
-            `Switched Desktop Studio to ${resolved.url}${alias ? ` (${alias})` : ""}.\n`,
-          );
-        }
-        return 0;
-      }
-
       if (sub === "open") {
-        const hasExplicitSite =
-          typeof flags.site === "string" || typeof flags.url === "string";
-        const targetConn = hasExplicitSite ? await loadConnection() : null;
         if (dryRun) {
           const preview = {
             ok: true,
             dryRun: true,
             action: "studio-open",
-            ...(targetConn ? { baseUrl: targetConn.baseUrl } : {}),
-            ...(targetConn?.siteAlias
-              ? { siteAlias: targetConn.siteAlias }
-              : {}),
           };
           if (jsonMode) emitJson(preview);
           else stdout("[dry-run] Would focus or launch Desktop Studio.\n");
@@ -3213,20 +3106,6 @@ export async function runCli(argv, io = {}) {
         let focusedLive = false;
         if (bridgeInfo) {
           try {
-            if (targetConn) {
-              await callStudioBridge("/site/switch", {
-                method: "POST",
-                body: {
-                  url: targetConn.baseUrl,
-                  site:
-                    typeof flags.site === "string"
-                      ? flags.site
-                      : targetConn.baseUrl,
-                },
-                bridgeFilePath,
-                fetchImpl,
-              });
-            }
             await callStudioBridge("/focus", {
               method: "POST",
               bridgeFilePath,
@@ -3249,34 +3128,11 @@ export async function runCli(argv, io = {}) {
               ok: true,
               action: "focused",
               running: true,
-              ...(targetConn
-                ? {
-                    switched: true,
-                    baseUrl: targetConn.baseUrl,
-                    ...(targetConn.siteAlias
-                      ? { siteAlias: targetConn.siteAlias }
-                      : {}),
-                  }
-                : {}),
             });
           } else {
-            stdout(
-              targetConn
-                ? `Switched Desktop Studio to ${targetConn.baseUrl} and focused window.\n`
-                : "Focused running Desktop Studio.\n",
-            );
+            stdout("Focused running Desktop Studio.\n");
           }
           return 0;
-        }
-        if (
-          targetConn &&
-          Object.hasOwn(targetConn.stored.sites, targetConn.baseUrl)
-        ) {
-          const switched = switchDefaultSite(
-            targetConn.stored,
-            targetConn.baseUrl,
-          );
-          await writeConfig(targetConn.configPath, switched.config);
         }
         const launched = await launchStudio({ assetsRoot, homeDir });
         if (jsonMode) {
@@ -3284,7 +3140,6 @@ export async function runCli(argv, io = {}) {
             ok: true,
             action: "launched",
             running: false,
-            ...(targetConn ? { baseUrl: targetConn.baseUrl } : {}),
             ...launched,
           });
         } else {
@@ -3303,6 +3158,18 @@ export async function runCli(argv, io = {}) {
             state && typeof state === "object"
               ? /** @type {Record<string, unknown>} */ (state)
               : null;
+          const sitesList =
+            stateObj && Array.isArray(stateObj.sites) ? stateObj.sites : [];
+          const formattedSites = sitesList
+            .map((entry) => {
+              if (!entry || typeof entry !== "object") return "";
+              const rec = /** @type {Record<string, unknown>} */ (entry);
+              const u = typeof rec.url === "string" ? rec.url.trim() : "";
+              const a = typeof rec.alias === "string" ? rec.alias.trim() : "";
+              if (!u) return "";
+              return a ? `${a} (${u})` : u;
+            })
+            .filter(Boolean);
           const siteUrl =
             stateObj && typeof stateObj.baseUrl === "string"
               ? stateObj.baseUrl
@@ -3311,9 +3178,12 @@ export async function runCli(argv, io = {}) {
             stateObj && typeof stateObj.siteAlias === "string"
               ? stateObj.siteAlias
               : "";
-          const siteLine = siteUrl
-            ? `Studio site: ${siteUrl}${siteAlias ? ` (${siteAlias})` : ""}\n`
-            : "";
+          const siteLine =
+            formattedSites.length > 0
+              ? `Studio sites (${formattedSites.length}): ${formattedSites.join(", ")}\n`
+              : siteUrl
+                ? `Studio site: ${siteUrl}${siteAlias ? ` (${siteAlias})` : ""}\n`
+                : "";
           const active = /** @type {Record<string, unknown> | null} */ (
             stateObj && "activeDraft" in stateObj ? stateObj.activeDraft : null
           );

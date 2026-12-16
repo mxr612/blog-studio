@@ -148,7 +148,7 @@ describe("Local Studio Bridge", () => {
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("handles POST /site/switch when configured and returns 404 when omitted", async () => {
+  it("returns 404 for removed POST /site/switch route", async () => {
     const dir = await makeTempDir();
     const bridgeNoSwitch = createStudioBridge({
       bridgeFilePath: path.join(dir, "no-switch.json"),
@@ -167,93 +167,6 @@ describe("Local Studio Bridge", () => {
       ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
     } finally {
       await bridgeNoSwitch.close();
-    }
-
-    let currentUrl = "https://site-a.example.com";
-    const bridgeWithSwitch = createStudioBridge({
-      bridgeFilePath: path.join(dir, "with-switch.json"),
-      getState: () => ({ baseUrl: currentUrl }),
-      applyDraftPatch: () => ({}),
-      triggerRefresh: () => {},
-      switchSite: (payload) => {
-        currentUrl = String(payload.url ?? payload.site ?? "");
-        return { baseUrl: currentUrl, siteAlias: "staging" };
-      },
-    });
-    await bridgeWithSwitch.start();
-    try {
-      const switched = await callStudioBridge<{
-        ok: boolean;
-        baseUrl: string;
-        siteAlias: string;
-      }>("/site/switch", {
-        method: "POST",
-        body: { url: "https://site-b.example.com", site: "staging" },
-        bridgeFilePath: bridgeWithSwitch.bridgeFilePath,
-      });
-      expect(switched).toEqual({
-        ok: true,
-        baseUrl: "https://site-b.example.com",
-        siteAlias: "staging",
-      });
-      const state = await callStudioBridge<{ baseUrl: string }>("/state", {
-        bridgeFilePath: bridgeWithSwitch.bridgeFilePath,
-      });
-      expect(state.baseUrl).toBe("https://site-b.example.com");
-    } finally {
-      await bridgeWithSwitch.close();
-    }
-  });
-
-  it("preserves tagged error status and code on POST /site/switch (e.g. resolveSiteRef NOT_FOUND)", async () => {
-    const dir = await makeTempDir();
-    const bridge = createStudioBridge({
-      bridgeFilePath: path.join(dir, "switch-err.json"),
-      getState: () => ({ baseUrl: "https://site-a.example.com" }),
-      applyDraftPatch: () => ({}),
-      triggerRefresh: () => {},
-      switchSite: (payload) => {
-        const ref = String(payload?.site ?? payload?.url ?? "");
-        return resolveSiteRef(
-          ref,
-          {
-            defaultUrl: "https://site-a.example.com",
-            sites: {
-              "https://site-a.example.com": { alias: "a", token: "tok" },
-            },
-          },
-          { requireSaved: true },
-        );
-      },
-    });
-    const info = await bridge.start();
-    try {
-      const rawRes = await fetch(`http://127.0.0.1:${info.port}/site/switch`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${info.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ site: "missing-site" }),
-      });
-      expect(rawRes.status).toBe(404);
-      const rawBody = (await rawRes.json()) as {
-        ok: boolean;
-        code?: string;
-        error?: string;
-      };
-      expect(rawBody.ok).toBe(false);
-      expect(rawBody.code).toBe("NOT_FOUND");
-
-      await expect(
-        callStudioBridge("/site/switch", {
-          method: "POST",
-          body: { site: "missing-site" },
-          bridgeFilePath: bridge.bridgeFilePath,
-        }),
-      ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
-    } finally {
-      await bridge.close();
     }
   });
 });

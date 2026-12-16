@@ -2985,7 +2985,7 @@ describe("CLI commands integration", () => {
     ).toBe(4);
   });
 
-  it("manages multiple saved sites, aliases, per-site workspaces, --site/-s targeting, and studio switch/guards", async () => {
+  it("manages multiple saved sites, aliases, per-site workspaces, --site/-s targeting, and multi-site guards", async () => {
     const dir = await makeTempDir();
     const cfg = path.join(dir, "config.json");
     const bridgeFile = path.join(dir, "studio-bridge.json");
@@ -3018,7 +3018,7 @@ describe("CLI commands integration", () => {
       ],
     });
 
-    let activeBridgeSite = siteAUrl;
+    let activeDraftSite = siteAUrl;
     let bridgeAlive = true;
     let studioFocused = 0;
 
@@ -3035,18 +3035,16 @@ describe("CLI commands integration", () => {
           return new Response(
             JSON.stringify({
               ok: true,
-              baseUrl: activeBridgeSite,
-              siteAlias: activeBridgeSite === siteAUrl ? "prod" : "staging",
-              activeDraft: { title: "Draft", status: "draft" },
+              sites: [
+                { url: siteAUrl, alias: "prod" },
+                { url: siteBUrl, alias: "staging" },
+              ],
+              activeDraft: {
+                title: "Draft",
+                status: "draft",
+                siteUrl: activeDraftSite,
+              },
             }),
-            { status: 200 },
-          );
-        }
-        if (u.pathname === "/site/switch") {
-          const body = JSON.parse(String(init.body ?? "{}"));
-          activeBridgeSite = body.url;
-          return new Response(
-            JSON.stringify({ ok: true, baseUrl: activeBridgeSite }),
             { status: 200 },
           );
         }
@@ -3067,7 +3065,7 @@ describe("CLI commands integration", () => {
       return new Response("not found", { status: 404 });
     };
 
-    // 1. Login site A as prod (becomes default), then site B with --no-default
+    // 1. Login site A as prod (sole site -> auto-targets), then add site B as staging (equal peer)
     const loginA = await execCli(
       [
         "login",
@@ -3088,7 +3086,6 @@ describe("CLI commands integration", () => {
       ok: true,
       baseUrl: siteAUrl,
       alias: "prod",
-      isDefault: true,
     });
 
     // Duplicate alias fails before calling network login
@@ -3117,7 +3114,6 @@ describe("CLI commands integration", () => {
         siteBUrl,
         "--alias",
         "staging",
-        "--no-default",
         "--token",
         siteBToken,
         "--config",
@@ -3131,29 +3127,45 @@ describe("CLI commands integration", () => {
       ok: true,
       baseUrl: siteBUrl,
       alias: "staging",
-      isDefault: false,
     });
 
-    // 2. sites list & sites list --verify
+    // Omitting --site when 2+ sites are configured must fail cleanly instead of guessing a default site
+    const omittedList = await execCli(["list", "--config", cfg, "--json"], {
+      cwd: dir,
+      env: {},
+      fetchImpl: multiFetch,
+    });
+    expect(omittedList.code).toBe(2);
+    expect(JSON.parse(omittedList.err).error).toMatchObject({
+      code: "USAGE_ERROR",
+      message: expect.stringContaining("Multiple sites are configured"),
+    });
+
+    const omittedWhoami = await execCli(["whoami", "--config", cfg, "--json"], {
+      cwd: dir,
+      env: {},
+      fetchImpl: multiFetch,
+    });
+    expect(omittedWhoami.code).toBe(2);
+    expect(JSON.parse(omittedWhoami.err).error.code).toBe("USAGE_ERROR");
+
+    // 2. sites list succeeds without --site even when 2+ sites exist
     const listRes = await execCli(
       ["sites", "list", "--config", cfg, "--json"],
       { cwd: dir, env: {}, fetchImpl: multiFetch },
     );
     expect(listRes.code).toBe(0);
     const listJson = JSON.parse(listRes.out);
-    expect(listJson.defaultUrl).toBe(siteAUrl);
+    expect("defaultUrl" in listJson).toBe(false);
     expect(listJson.sites).toHaveLength(2);
     expect(listJson.sites[0]).toMatchObject({
       url: siteAUrl,
       alias: "prod",
-      isDefault: true,
-      isActive: true,
     });
+    expect("isDefault" in listJson.sites[0]).toBe(false);
     expect(listJson.sites[1]).toMatchObject({
       url: siteBUrl,
       alias: "staging",
-      isDefault: false,
-      isActive: false,
     });
 
     // Add an unreachable third site and verify `sites list --verify` reports per-site status
@@ -3165,7 +3177,6 @@ describe("CLI commands integration", () => {
         "--alias",
         "offline",
         "--no-verify",
-        "--no-default",
         "--token",
         "tok-off",
         "--config",
@@ -3205,7 +3216,7 @@ describe("CLI commands integration", () => {
       "https://offline.example.com",
     );
 
-    // 3. Target site B via --site, -s, and POST_CLI_SITE without changing default
+    // 3. Target site B via --site, -s, and POST_CLI_SITE
     const listB = await execCli(
       ["list", "--site", "staging", "--config", cfg, "--json"],
       { cwd: dir, env: {}, fetchImpl: multiFetch },
@@ -3232,8 +3243,8 @@ describe("CLI commands integration", () => {
     expect(JSON.parse(currentEnv.out)).toMatchObject({
       baseUrl: siteBUrl,
       alias: "staging",
-      isDefault: false,
     });
+    expect("isDefault" in JSON.parse(currentEnv.out)).toBe(false);
 
     // 4. Multi-site pull isolates files with identical slugs into separate site folders
     const pullA = await execCli(
@@ -3252,17 +3263,12 @@ describe("CLI commands integration", () => {
     expect(await readFile(fileA, "utf8")).toContain("Site A Article");
     expect(await readFile(fileB, "utf8")).toContain("Site B Article");
 
-    // 5. sites use & sites alias & --clear
-    const useB = await execCli(
+    // 5. sites alias & --clear (and `sites use` removed)
+    const removedUse = await execCli(
       ["sites", "use", "staging", "--config", cfg, "--json"],
       { cwd: dir, env: {}, fetchImpl: multiFetch },
     );
-    expect(useB.code).toBe(0);
-    expect(JSON.parse(useB.out)).toMatchObject({
-      ok: true,
-      baseUrl: siteBUrl,
-      previousDefaultUrl: siteAUrl,
-    });
+    expect(removedUse.code).toBe(2);
 
     const renameCn = await execCli(
       ["sites", "alias", "staging", "心尺官网", "--config", cfg, "--json"],
@@ -3298,20 +3304,19 @@ describe("CLI commands integration", () => {
     expect(clearAlias.code).toBe(0);
     expect(JSON.parse(clearAlias.out).alias).toBeNull();
 
-    // Restore alias so we can test studio switch & logout by alias
     await execCli(
       ["sites", "alias", siteBUrl, "staging", "--config", cfg, "--json"],
       { cwd: dir, env: {}, fetchImpl: multiFetch },
     );
 
-    // 6. Studio bridge multi-site guards, switch, and open --site
+    // 6. Studio bridge active-draft site guards and focus/open
     await writeFile(
       bridgeFile,
       JSON.stringify({ port: 46666, token: "bridge-tok" }),
       "utf8",
     );
 
-    // Bridge is currently on siteA; patching with --site staging must fail with CONFLICT (exit 2)
+    // activeDraft belongs to siteA; patching with --site staging must fail with CONFLICT (exit 2)
     const mismatchPatch = await execCli(
       [
         "studio",
@@ -3331,23 +3336,8 @@ describe("CLI commands integration", () => {
     expect(mismatchPatch.code).toBe(2);
     expect(JSON.parse(mismatchPatch.err).error.code).toBe("CONFLICT");
 
-    const switchRes = await execCli(
-      [
-        "studio",
-        "switch",
-        "staging",
-        "--config",
-        cfg,
-        "--bridge-file",
-        bridgeFile,
-        "--json",
-      ],
-      { cwd: dir, env: {}, fetchImpl: multiFetch },
-    );
-    expect(switchRes.code).toBe(0);
-    expect(activeBridgeSite).toBe(siteBUrl);
-
-    // Now patching with --site staging succeeds
+    // Once activeDraft belongs to siteB, patching with --site staging succeeds
+    activeDraftSite = siteBUrl;
     const matchPatch = await execCli(
       [
         "studio",
@@ -3366,13 +3356,11 @@ describe("CLI commands integration", () => {
     );
     expect(matchPatch.code).toBe(0);
 
-    // `studio open --site prod` switches live bridge and focuses window
-    const openProd = await execCli(
+    // `studio open` focuses live bridge without switching site
+    const focusLive = await execCli(
       [
         "studio",
         "open",
-        "--site",
-        "prod",
         "--config",
         cfg,
         "--bridge-file",
@@ -3381,24 +3369,21 @@ describe("CLI commands integration", () => {
       ],
       { cwd: dir, env: {}, fetchImpl: multiFetch },
     );
-    expect(openProd.code).toBe(0);
-    expect(JSON.parse(openProd.out)).toMatchObject({
+    expect(focusLive.code).toBe(0);
+    expect(JSON.parse(focusLive.out)).toEqual({
       ok: true,
       action: "focused",
-      switched: true,
-      baseUrl: siteAUrl,
+      running: true,
     });
-    expect(activeBridgeSite).toBe(siteAUrl);
     expect(studioFocused).toBe(1);
 
-    // Offline `studio open --site staging` updates defaultUrl before launching
+    // Offline `studio open` launches Studio cleanly without writing defaultUrl to config.json
     bridgeAlive = false;
+    const cfgBeforeOpen = await readFile(cfg, "utf8");
     const offlineOpen = await execCli(
       [
         "studio",
         "open",
-        "--site",
-        "staging",
         "--config",
         cfg,
         "--bridge-file",
@@ -3419,10 +3404,11 @@ describe("CLI commands integration", () => {
     expect(JSON.parse(offlineOpen.out)).toMatchObject({
       ok: true,
       action: "launched",
-      baseUrl: siteBUrl,
+      running: false,
     });
+    expect(await readFile(cfg, "utf8")).toBe(cfgBeforeOpen);
 
-    // Positional logout removes staging and restores default to prod
+    // 7. Positional logout removes staging, leaving sole site prod which then auto-targets
     const logoutStaging = await execCli(
       ["logout", "staging", "--config", cfg, "--json"],
       { cwd: dir, env: {}, fetchImpl: multiFetch },
@@ -3434,11 +3420,41 @@ describe("CLI commands integration", () => {
       alias: "staging",
       clearedAll: false,
     });
-    const afterLogoutList = await execCli(
-      ["sites", "list", "--config", cfg, "--json"],
+    const soleWhoami = await execCli(["whoami", "--config", cfg, "--json"], {
+      cwd: dir,
+      env: {},
+      fetchImpl: multiFetch,
+    });
+    expect(soleWhoami.code).toBe(0);
+    expect(JSON.parse(soleWhoami.out).baseUrl).toBe(siteAUrl);
+
+    // Re-add staging then test `logout --all` works directly with 2 sites
+    await execCli(
+      [
+        "login",
+        "--url",
+        siteBUrl,
+        "--alias",
+        "staging",
+        "--token",
+        siteBToken,
+        "--config",
+        cfg,
+        "--json",
+      ],
       { cwd: dir, env: {}, fetchImpl: multiFetch },
     );
-    expect(JSON.parse(afterLogoutList.out).defaultUrl).toBe(siteAUrl);
+    const logoutAll = await execCli(
+      ["logout", "--all", "--config", cfg, "--json"],
+      { cwd: dir, env: {}, fetchImpl: multiFetch },
+    );
+    expect(logoutAll.code).toBe(0);
+    expect(JSON.parse(logoutAll.out)).toMatchObject({
+      ok: true,
+      clearedAll: true,
+      removedCount: 2,
+    });
+    expect(JSON.parse(await readFile(cfg, "utf8"))).toEqual({ sites: {} });
   });
 
   it("auto-detects manifest.features, guards disabled modules, and manages local overrides via sites features", async () => {
@@ -3606,6 +3622,7 @@ describe("CLI commands integration", () => {
       features: { posts: true, comments: false, links: true },
     });
 
+    // Now that 2 sites are saved, pass --site blog explicitly
     const blockedComments = await execCli(
       ["comments", "list", "--site", "blog", "--config", cfg, "--json"],
       { cwd: dir, env: {}, fetchImpl: customFetch },
@@ -3969,6 +3986,7 @@ describe("CLI commands integration", () => {
     const oldUpdatedAt = "2026-12-08T20:12:19.091Z";
 
     await mkdir(path.dirname(cfgPath), { recursive: true });
+    // Read legacy config containing defaultUrl; sliding cookie refresh works and drops defaultUrl on writeback
     await writeFile(
       cfgPath,
       JSON.stringify(
@@ -4025,6 +4043,7 @@ describe("CLI commands integration", () => {
       comments: true,
       links: false,
     });
+    expect("defaultUrl" in saved).toBe(false);
     expect(saved.sites[siteUrl].updatedAt).not.toBe(oldUpdatedAt);
   });
 
@@ -4060,7 +4079,6 @@ describe("CLI commands integration", () => {
       cfgPath,
       JSON.stringify(
         {
-          defaultUrl: siteUrl,
           sites: {
             [siteUrl]: {
               token: apiToken,
@@ -4255,7 +4273,6 @@ describe("CLI commands integration", () => {
       cfgPath,
       JSON.stringify(
         {
-          defaultUrl: siteA,
           sites: {
             [siteA]: { token: "tok-a", alias: "a" },
             [siteB]: { token: "tok-b", alias: "b" },
@@ -4376,7 +4393,6 @@ describe("CLI commands integration", () => {
       cfgPath,
       JSON.stringify(
         {
-          defaultUrl: siteAUrl,
           sites: {
             [siteAUrl]: { token: "tok-a", alias: "primary" },
             [siteBUrl]: { token: "tok-b", alias: "secondary" },
@@ -4399,7 +4415,6 @@ describe("CLI commands integration", () => {
         return new Response(
           JSON.stringify({
             ok: true,
-            baseUrl: siteAUrl,
             sites: [{ url: siteAUrl }, { url: siteBUrl }],
             activeDraft: {
               title: "Unified Doc",
