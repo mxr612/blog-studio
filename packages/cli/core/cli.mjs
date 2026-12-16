@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import {
   chmod,
   mkdir,
+  readdir,
   readFile,
   stat,
   unlink,
@@ -1459,22 +1460,166 @@ async function processLocalImages(markdownBody, baseDir, client, opts = {}) {
 }
 
 /**
+ * Check whether `targetPath` is strictly inside `baseDir`.
+ * @param {string} baseDir
+ * @param {string} targetPath
+ * @returns {boolean}
+ */
+function isPathInsideDir(baseDir, targetPath) {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return Boolean(rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * Derive a filesystem-safe filename stem from a post's slug or title.
+ * @param {PostRecord} post
+ * @returns {string}
+ */
+function sanitizePullSlugBase(post) {
+  return (
+    (post.slug || postTitleSlug(post.title || "post"))
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "post"
+  );
+}
+
+/**
  * Build a safe file name for `pull`.
  * @param {PostRecord} post
  * @param {Set<string>} usedNames
  * @returns {string}
  */
 function pickPullFilename(post, usedNames) {
-  const baseSlug =
-    (post.slug || postTitleSlug(post.title || "post"))
-      .replace(/[^a-zA-Z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "post";
+  const baseSlug = sanitizePullSlugBase(post);
   let candidate = `${baseSlug}.md`;
   if (usedNames.has(candidate) && post.id) {
     candidate = `${baseSlug}-${post.id.slice(-6)}.md`;
   }
+  let counter = 2;
+  while (usedNames.has(candidate)) {
+    candidate = `${baseSlug}-${counter}.md`;
+    counter += 1;
+  }
   usedNames.add(candidate);
   return candidate;
+}
+
+/**
+ * Load canonical local file paths from Studio's `post-links.json` for a site.
+ * @param {{ postLinksPath: string, siteBaseUrl: string, dir: string, allowOutsideDir: boolean }} params
+ * @returns {Promise<Map<string, string>>}
+ */
+async function loadLinkedPostPathsForSite({
+  postLinksPath,
+  siteBaseUrl,
+  dir,
+  allowOutsideDir,
+}) {
+  /** @type {Map<string, string>} */
+  const map = new Map();
+  if (!postLinksPath) return map;
+  let raw;
+  try {
+    raw = await readFile(postLinksPath, "utf8");
+  } catch {
+    return map;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return map;
+  }
+  const targetSite = normalizeBaseUrl(siteBaseUrl);
+  for (const rec of Object.values(parsed?.records ?? {})) {
+    if (!rec || typeof rec !== "object") continue;
+    const localFilePath =
+      typeof rec.localFilePath === "string" ? rec.localFilePath.trim() : "";
+    if (!localFilePath) continue;
+    for (const [rawSite, binding] of Object.entries(rec.bindings ?? {})) {
+      let normalizedSite;
+      try {
+        normalizedSite = normalizeBaseUrl(rawSite);
+      } catch {
+        continue;
+      }
+      if (
+        normalizedSite === targetSite &&
+        typeof binding?.postId === "string" &&
+        binding.postId.trim()
+      ) {
+        const resolved = path.resolve(localFilePath);
+        if (allowOutsideDir || isPathInsideDir(dir, resolved)) {
+          map.set(binding.postId.trim(), resolved);
+        }
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * Index existing `.md` files in a pull directory by frontmatter `id` and filename.
+ * @param {string} dir
+ * @returns {Promise<{ existingById: Map<string, Array<{ filePath: string, filename: string, mtimeMs: number }>>, existingFileIdByName: Map<string, string | null> }>}
+ */
+async function scanExistingPullDir(dir) {
+  /** @type {Map<string, Array<{ filePath: string, filename: string, mtimeMs: number }>>} */
+  const existingById = new Map();
+  /** @type {Map<string, string | null>} */
+  const existingFileIdByName = new Map();
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error)?.code === "ENOENT") {
+      return { existingById, existingFileIdByName };
+    }
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const fullPath = path.join(dir, entry.name);
+    let extractedId = null;
+    let mtimeMs = 0;
+    try {
+      const [raw, st] = await Promise.all([
+        readFile(fullPath, "utf8"),
+        stat(fullPath),
+      ]);
+      mtimeMs = st.mtimeMs;
+      const parsed = extractPostFromMarkdown(raw);
+      if (typeof parsed?.id === "string" && parsed.id.trim()) {
+        extractedId = parsed.id.trim();
+      }
+    } catch {
+      extractedId = null;
+    }
+    existingFileIdByName.set(entry.name, extractedId);
+    if (extractedId) {
+      const list = existingById.get(extractedId) ?? [];
+      list.push({ filePath: fullPath, filename: entry.name, mtimeMs });
+      existingById.set(extractedId, list);
+    }
+  }
+  return { existingById, existingFileIdByName };
+}
+
+/**
+ * Choose the preferred existing local file when multiple files share a `postId`.
+ * @param {Array<{ filePath: string, filename: string, mtimeMs: number }>} candidates
+ * @param {string} expectedSlugFilename
+ * @returns {{ filePath: string, filename: string, mtimeMs: number }}
+ */
+function pickExistingMatchById(candidates, expectedSlugFilename) {
+  const sorted = [...candidates].sort((a, b) => {
+    const aSlug = a.filename === expectedSlugFilename ? 1 : 0;
+    const bSlug = b.filename === expectedSlugFilename ? 1 : 0;
+    if (bSlug !== aSlug) return bSlug - aSlug;
+    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    return a.filename.localeCompare(b.filename);
+  });
+  return sorted[0];
 }
 
 /**
@@ -4452,6 +4597,13 @@ export async function runCli(argv, io = {}) {
         );
       }
       const dir = await resolveCliPostDir(conn);
+      const hasExplicitDir = Boolean(
+        typeof flags.dir === "string" && flags.dir.trim(),
+      );
+      const hasWorkspaceOverride = Boolean(env.POST_CLI_WORKSPACE?.trim());
+      const postLinksPath = env.POST_CLI_POST_LINKS?.trim()
+        ? path.resolve(cwd, env.POST_CLI_POST_LINKS.trim())
+        : path.join(path.dirname(resolveCliConfigPath()), "post-links.json");
       const statusSet = parsePostStatusFilter(
         typeof flags.status === "string" ? flags.status : undefined,
       );
@@ -4466,6 +4618,15 @@ export async function runCli(argv, io = {}) {
       if (!dryRun) {
         await mkdir(dir, { recursive: true });
       }
+
+      const linkedPathByPostId = await loadLinkedPostPathsForSite({
+        postLinksPath,
+        siteBaseUrl: conn.baseUrl,
+        dir,
+        allowOutsideDir: !hasExplicitDir && !hasWorkspaceOverride,
+      });
+      const { existingById, existingFileIdByName } =
+        await scanExistingPullDir(dir);
 
       const usedNames = new Set();
       /** @type {{ id?: string, slug?: string, file: string, bibFile?: string }[]} */
@@ -4494,8 +4655,38 @@ export async function runCli(argv, io = {}) {
 
       for (const post of targets) {
         const effective = flags.draft ? overlayDraft(post) : unpackCitations(post);
-        const filename = pickPullFilename(effective, usedNames);
-        const filePath = path.join(dir, filename);
+        const postId =
+          typeof effective.id === "string" && effective.id.trim()
+            ? effective.id.trim()
+            : null;
+        const expectedSlugFilename = `${sanitizePullSlugBase(effective)}.md`;
+        /** @type {string} */
+        let filePath;
+        if (postId && linkedPathByPostId.has(postId)) {
+          filePath = /** @type {string} */ (linkedPathByPostId.get(postId));
+          if (path.resolve(path.dirname(filePath)) === path.resolve(dir)) {
+            usedNames.add(path.basename(filePath));
+          }
+        } else if (postId && existingById.has(postId)) {
+          const matched = pickExistingMatchById(
+            /** @type {Array<{ filePath: string, filename: string, mtimeMs: number }>} */ (
+              existingById.get(postId)
+            ),
+            expectedSlugFilename,
+          );
+          filePath = matched.filePath;
+          usedNames.add(matched.filename);
+        } else {
+          const reservedNames = new Set(usedNames);
+          for (const [name, fileId] of existingFileIdByName.entries()) {
+            if (!fileId || fileId !== postId) {
+              reservedNames.add(name);
+            }
+          }
+          const filename = pickPullFilename(effective, reservedNames);
+          usedNames.add(filename);
+          filePath = path.join(dir, filename);
+        }
         const exists = await stat(filePath)
           .then(() => true)
           .catch(() => false);
@@ -4511,6 +4702,7 @@ export async function runCli(argv, io = {}) {
         /** @type {string | undefined} */
         let bibFile;
         if (!dryRun) {
+          await mkdir(path.dirname(filePath), { recursive: true });
           bibFile = await writePostWithSidecarBib(filePath, effective);
         } else if (
           typeof effective.bibliography === "string" &&
