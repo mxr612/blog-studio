@@ -2335,4 +2335,246 @@ describe("App offline and multi-site mount flows", () => {
       "psychoscales.com",
     );
   });
+
+  it("reloads clean open editor content when remote fast-forwards on refresh", async () => {
+    const siteA = makeSite("https://mxr612.io", {
+      alias: "mxr612.io",
+      isDefault: true,
+    });
+    const initialItem: StudioPostItem = {
+      id: "post-reload-1",
+      docId: "doc_reload_1",
+      siteUrl: siteA.url,
+      targetSites: [siteA.url],
+      siteBindings: [
+        {
+          siteUrl: siteA.url,
+          siteAlias: "mxr612.io",
+          siteName: "mxr612.io",
+          postId: "post-reload-1",
+          slug: "travel-notes",
+          status: "published",
+          publishedAt: "2026-12-09T10:00:00.000Z",
+          updatedAt: "2026-12-09T10:00:00.000Z",
+          publicPath: "/blog/travel-notes",
+          hasDraft: false,
+          draftUpdatedAt: null,
+          syncState: "synced",
+        },
+      ],
+      slug: "travel-notes",
+      title: "川西游记（旧标题）",
+      summary: "旧摘要",
+      body: "旧正文 ![img](https://old.example.com/1.jpg)\n",
+      status: "published",
+      tags: ["travel"],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: "2026-12-09T10:00:00.000Z",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+      translationStatus: "missing",
+      publicPath: "/blog/travel-notes",
+      key: "doc:doc_reload_1",
+      localFilePath: "/tmp/posts/local/travel-notes.md",
+      localFilename: "travel-notes.md",
+      syncState: "synced",
+    };
+    const updatedItem: StudioPostItem = {
+      ...initialItem,
+      title: "川西游记（已迁移图床）",
+      summary: "新摘要",
+      body: "新正文 ![img](/uploads/1.webp)\n",
+      tags: ["travel", "migrated"],
+      status: "hidden",
+      updatedAt: "2026-12-10T10:00:00.000Z",
+      siteBindings: [
+        {
+          ...initialItem.siteBindings[0]!,
+          status: "hidden",
+          updatedAt: "2026-12-10T10:00:00.000Z",
+          syncState: "synced",
+        },
+      ],
+    };
+
+    let currentItem = initialItem;
+    const bridgeRefreshCallbacks: Array<() => void> = [];
+    const listPosts = vi.fn().mockImplementation(async () => ({
+      items: [currentItem],
+      localOnly: false,
+      remoteOk: true,
+      authenticated: true,
+      remoteError: null,
+      siteStatuses: [
+        {
+          url: siteA.url,
+          alias: "mxr612.io",
+          name: "mxr612.io",
+          authenticated: true,
+          remoteOk: true,
+          remoteError: null,
+          postsEnabled: true,
+        },
+      ],
+      workspaceDir: "/tmp/posts/local",
+      baseUrl: siteA.url,
+    }));
+
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([siteA])),
+      listPosts,
+      onBridgeRefresh: (cb) => {
+        bridgeRefreshCallbacks.push(cb);
+        return () => {};
+      },
+    });
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const publishedPill = activeWrapper
+      .findAll(".filter-pills .pill-btn")
+      .find((b) => b.text().trim() === "已发布");
+    await publishedPill!.trigger("click");
+    await flushPromises();
+
+    await activeWrapper.find(".post-item").trigger("click");
+    await flushPromises();
+
+    expect(
+      activeWrapper.find<HTMLTextAreaElement>(".doc-title-input").element.value,
+    ).toBe("川西游记（旧标题）");
+    expect(
+      activeWrapper.find<HTMLTextAreaElement>(".mock-crepe-editor").element
+        .value,
+    ).toBe("旧正文 ![img](https://old.example.com/1.jpg)\n");
+
+    currentItem = updatedItem;
+    for (const cb of bridgeRefreshCallbacks) cb();
+    await flushPromises();
+
+    expect(
+      activeWrapper.find<HTMLTextAreaElement>(".doc-title-input").element.value,
+    ).toBe("川西游记（已迁移图床）");
+    expect(
+      activeWrapper.find<HTMLTextAreaElement>(".mock-crepe-editor").element
+        .value,
+    ).toBe("新正文 ![img](/uploads/1.webp)\n");
+  });
+
+  it("does not overwrite dirty open editor content when remote updates arrive on refresh", async () => {
+    const siteA = makeSite("https://mxr612.io", {
+      alias: "mxr612.io",
+      isDefault: true,
+    });
+    const initialItem: StudioPostItem = {
+      id: "post-dirty-1",
+      docId: "doc_dirty_1",
+      siteUrl: siteA.url,
+      targetSites: [siteA.url],
+      siteBindings: [
+        {
+          siteUrl: siteA.url,
+          siteAlias: "mxr612.io",
+          siteName: "mxr612.io",
+          postId: "post-dirty-1",
+          slug: "dirty-guard",
+          status: "published",
+          publishedAt: "2026-12-09T10:00:00.000Z",
+          updatedAt: "2026-12-09T10:00:00.000Z",
+          publicPath: "/blog/dirty-guard",
+          hasDraft: false,
+          draftUpdatedAt: null,
+          syncState: "synced",
+        },
+      ],
+      slug: "dirty-guard",
+      title: "本地脏状态保护测试",
+      summary: "",
+      body: "初始正文\n",
+      status: "published",
+      tags: [],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: "2026-12-09T10:00:00.000Z",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+      translationStatus: "missing",
+      publicPath: "/blog/dirty-guard",
+      key: "doc:doc_dirty_1",
+      localFilePath: "/tmp/posts/local/dirty-guard.md",
+      localFilename: "dirty-guard.md",
+      syncState: "synced",
+    };
+
+    let currentItem = initialItem;
+    const bridgeRefreshCallbacks: Array<() => void> = [];
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([siteA])),
+      listPosts: vi.fn().mockImplementation(async () => ({
+        items: [currentItem],
+        localOnly: false,
+        remoteOk: true,
+        authenticated: true,
+        remoteError: null,
+        siteStatuses: [
+          {
+            url: siteA.url,
+            alias: "mxr612.io",
+            name: "mxr612.io",
+            authenticated: true,
+            remoteOk: true,
+            remoteError: null,
+            postsEnabled: true,
+          },
+        ],
+        workspaceDir: "/tmp/posts/local",
+        baseUrl: siteA.url,
+      })),
+      onBridgeRefresh: (cb) => {
+        bridgeRefreshCallbacks.push(cb);
+        return () => {};
+      },
+    });
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const publishedPill = activeWrapper
+      .findAll(".filter-pills .pill-btn")
+      .find((b) => b.text().trim() === "已发布");
+    await publishedPill!.trigger("click");
+    await flushPromises();
+
+    await activeWrapper.find(".post-item").trigger("click");
+    await flushPromises();
+
+    const editor = activeWrapper.find<HTMLTextAreaElement>(".mock-crepe-editor");
+    await editor.setValue("本地未保存的新段落");
+    await flushPromises();
+
+    currentItem = {
+      ...initialItem,
+      title: "远程修改的标题",
+      body: "远程修改的正文\n",
+      updatedAt: "2026-12-10T10:00:00.000Z",
+    };
+    for (const cb of bridgeRefreshCallbacks) cb();
+    await flushPromises();
+
+    expect(
+      activeWrapper.find<HTMLTextAreaElement>(".doc-title-input").element.value,
+    ).toBe("本地脏状态保护测试");
+    expect(
+      activeWrapper.find<HTMLTextAreaElement>(".mock-crepe-editor").element
+        .value,
+    ).toBe("本地未保存的新段落");
+  });
 });
