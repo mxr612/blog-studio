@@ -312,6 +312,17 @@
     </div>
 
     <template v-else>
+      <EditorFindBar
+        v-if="findOpen"
+        ref="findBarRef"
+        v-model="findQuery"
+        v-model:case-sensitive="findCaseSensitive"
+        :total="findTotal"
+        :active-index="findActiveIndex"
+        @next="stepFindMatch(1)"
+        @prev="stepFindMatch(-1)"
+        @close="closeFindBar"
+      />
       <div class="document-scroll" :class="{ 'with-agent-margin': showOpenAgentMargin }">
         <div
           ref="documentStageRef"
@@ -608,6 +619,7 @@
                   ? PENDING_SELECTION_ANCHOR_ID
                   : activeAgentCommentId
               "
+              @ready="onCrepeReady"
               @update:model-value="onCrepeUpdate"
               @headings="headings = $event"
               @citation-stats="onCitationStats"
@@ -1142,12 +1154,14 @@ import CrepeEditor, {
   type CitationStatsPayload,
   type HeadingItem,
 } from "./CrepeEditor.vue";
+import EditorFindBar from "./EditorFindBar.vue";
 import MarkdownSourceEditor from "./MarkdownSourceEditor.vue";
 import PublishModal from "./PublishModal.vue";
 import ReferencesPanel from "./ReferencesPanel.vue";
 import WechatPreviewModal from "./WechatPreviewModal.vue";
 import WorkspaceShell from "./WorkspaceShell.vue";
 import { renderStudioPostForWechat } from "../utils/wechat-preview";
+import { wrapMatchIndex } from "../utils/editor-find";
 import {
   applyBridgeBodyPatch,
   applyMarkdownEditProposal,
@@ -1422,6 +1436,12 @@ const sourceEditorRef = ref<InstanceType<typeof MarkdownSourceEditor> | null>(
   null,
 );
 const sourceMode = ref(false);
+const findBarRef = ref<InstanceType<typeof EditorFindBar> | null>(null);
+const findOpen = ref(false);
+const findQuery = ref("");
+const findCaseSensitive = ref(false);
+const findTotal = ref(0);
+const findActiveIndex = ref(-1);
 const tagInput = ref("");
 
 interface PublishTarget {
@@ -1485,7 +1505,10 @@ async function waitForPendingSiteOps() {
 
 const hasActiveDoc = ref(false);
 watch(hasActiveDoc, (open) => {
-  if (!open) sidebarMode.value = "posts";
+  if (!open) {
+    sidebarMode.value = "posts";
+    closeFindBar(false);
+  }
 });
 const docVersion = ref(0);
 const activeKey = ref("");
@@ -3601,6 +3624,120 @@ function toggleSourceMode() {
     void nextTick().then(scheduleMeasureCommentAnchors);
   }
 }
+
+function syncFindMatches(scrollToActive: boolean) {
+  if (!findOpen.value || !hasActiveDoc.value) {
+    crepeRef.value?.clearFindState?.();
+    sourceEditorRef.value?.clearFindState?.();
+    findTotal.value = 0;
+    findActiveIndex.value = -1;
+    return;
+  }
+  const activeIdx = findActiveIndex.value < 0 ? 0 : findActiveIndex.value;
+  const res = sourceMode.value
+    ? sourceEditorRef.value?.setFindState?.({
+        query: findQuery.value,
+        caseSensitive: findCaseSensitive.value,
+        activeIndex: activeIdx,
+        scrollToActive,
+      })
+    : crepeRef.value?.setFindState?.({
+        query: findQuery.value,
+        caseSensitive: findCaseSensitive.value,
+        activeIndex: activeIdx,
+        scrollToActive,
+      });
+  findTotal.value = res?.total ?? 0;
+  findActiveIndex.value = res?.activeIndex ?? -1;
+}
+
+function onCrepeReady() {
+  if (findOpen.value) {
+    syncFindMatches(false);
+  }
+}
+
+function openFindBar() {
+  if (
+    !hasActiveDoc.value ||
+    publishModalOpen.value ||
+    wechatPreviewOpen.value ||
+    historyPreviewEntry.value
+  ) {
+    return;
+  }
+  const selected = (
+    sourceMode.value
+      ? sourceEditorRef.value?.getSelectedText?.()
+      : crepeRef.value?.getSelectedText?.()
+  )?.trim();
+  if (selected && !selected.includes("\n") && selected.length <= 120) {
+    findQuery.value = selected;
+    findActiveIndex.value = 0;
+  }
+  findOpen.value = true;
+  void nextTick().then(() => {
+    findBarRef.value?.focusAndSelect();
+    syncFindMatches(true);
+  });
+}
+
+function stepFindMatch(delta: number) {
+  if (!findOpen.value) return;
+  if (findTotal.value <= 0) {
+    syncFindMatches(true);
+    return;
+  }
+  findActiveIndex.value = wrapMatchIndex(
+    findActiveIndex.value,
+    findTotal.value,
+    delta,
+  );
+  syncFindMatches(true);
+}
+
+function closeFindBar(restoreEditorFocus = true) {
+  if (!findOpen.value) return;
+  findOpen.value = false;
+  findTotal.value = 0;
+  findActiveIndex.value = -1;
+  crepeRef.value?.clearFindState?.();
+  sourceEditorRef.value?.clearFindState?.();
+  if (restoreEditorFocus) {
+    void nextTick().then(() => {
+      if (sourceMode.value) {
+        sourceEditorRef.value?.focus?.();
+      } else {
+        crepeRef.value?.focus?.();
+      }
+    });
+  }
+}
+
+watch([findQuery, findCaseSensitive], () => {
+  if (!findOpen.value) return;
+  findActiveIndex.value = 0;
+  syncFindMatches(true);
+});
+
+watch(
+  () => draft.body,
+  () => {
+    if (!findOpen.value) return;
+    void nextTick(() => syncFindMatches(false));
+  },
+);
+
+watch(sourceMode, () => {
+  if (!findOpen.value) return;
+  void nextTick(() => syncFindMatches(false));
+});
+
+watch(activeKey, () => {
+  if (findOpen.value) {
+    closeFindBar(false);
+  }
+});
 
 function commitTagInput() {
   const raw = tagInput.value;
@@ -6806,6 +6943,34 @@ function onGlobalKeyDown(event: KeyboardEvent) {
     (event.metaKey || event.ctrlKey) &&
     !event.altKey &&
     !event.shiftKey &&
+    event.key.toLowerCase() === "f"
+  ) {
+    if (
+      !hasActiveDoc.value ||
+      publishModalOpen.value ||
+      wechatPreviewOpen.value ||
+      historyPreviewEntry.value
+    ) {
+      return;
+    }
+    event.preventDefault();
+    openFindBar();
+    return;
+  }
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    event.key.toLowerCase() === "g" &&
+    findOpen.value
+  ) {
+    event.preventDefault();
+    stepFindMatch(event.shiftKey ? -1 : 1);
+    return;
+  }
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
     event.key === "/"
   ) {
     if (
@@ -6827,6 +6992,10 @@ function onGlobalKeyDown(event: KeyboardEvent) {
   if (event.key !== "Escape") return;
   if (historyPreviewEntry.value) {
     historyPreviewEntry.value = null;
+    return;
+  }
+  if (findOpen.value) {
+    closeFindBar();
     return;
   }
   if (referencesOpen.value) {
@@ -7060,6 +7229,8 @@ onMounted(() => {
       else if (cmd === "save-local") void flushAndSyncNow();
       else if (cmd === "push-remote" && hasActiveDoc.value) {
         void openPublishModal();
+      } else if (cmd === "find" && hasActiveDoc.value) {
+        openFindBar();
       }
     }),
     typeof window.studio?.onEnrichmentUpdated === "function"

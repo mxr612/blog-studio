@@ -113,7 +113,11 @@ import { trailingConfig } from "@milkdown/kit/plugin/trailing";
 import { editorViewCtx, parserCtx } from "@milkdown/kit/core";
 import type { Node as ProseNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import {
+  Decoration,
+  DecorationSet,
+  type EditorView,
+} from "@milkdown/kit/prose/view";
 import { $prose, replaceAll } from "@milkdown/kit/utils";
 import {
   computed,
@@ -143,6 +147,11 @@ import {
   type CommentAnchorUpdate,
   type CommentHighlightInput,
 } from "../editor/comment-anchor-feature";
+import {
+  findTextMatchesInProseDoc,
+  type EditorFindResult,
+  type ProseFindMatch,
+} from "../utils/editor-find";
 import type { CitationStyle, SelectionAnchor } from "../types/studio";
 import {
   HTML_EMBED_LANGUAGE,
@@ -197,6 +206,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
+  ready: [];
   headings: [items: HeadingItem[]];
   "citation-stats": [payload: CitationStatsPayload];
   "image-uploaded": [
@@ -269,6 +279,96 @@ const editOnlyTrailingPlugin = $prose(() => {
       const paragraph = newState.schema.nodes.paragraph?.create();
       if (!paragraph) return null;
       return newState.tr.insert(newState.doc.content.size, paragraph);
+    },
+  });
+});
+
+interface FindHighlightPluginState {
+  query: string;
+  caseSensitive: boolean;
+  activeIndex: number;
+  matches: ProseFindMatch[];
+  decorations: DecorationSet;
+}
+
+const STUDIO_FIND_META = "STUDIO_FIND_UPDATE";
+const STUDIO_FIND_PLUGIN_KEY = new PluginKey<FindHighlightPluginState>(
+  "STUDIO_FIND_HIGHLIGHT",
+);
+
+function buildFindDecorations(
+  doc: ProseNode,
+  matches: ProseFindMatch[],
+  activeIndex: number,
+): DecorationSet {
+  if (matches.length === 0) return DecorationSet.empty;
+  const decos = matches.map((match, idx) =>
+    Decoration.inline(match.from, match.to, {
+      class:
+        idx === activeIndex
+          ? "studio-find-match is-active"
+          : "studio-find-match",
+    }),
+  );
+  return DecorationSet.create(doc, decos);
+}
+
+const findHighlightPlugin = $prose(() => {
+  return new Plugin<FindHighlightPluginState>({
+    key: STUDIO_FIND_PLUGIN_KEY,
+    state: {
+      init: () => ({
+        query: "",
+        caseSensitive: false,
+        activeIndex: -1,
+        matches: [],
+        decorations: DecorationSet.empty,
+      }),
+      apply: (tr, prev, _oldState, newState) => {
+        const meta = tr.getMeta(STUDIO_FIND_META) as
+          | { query: string; caseSensitive: boolean; activeIndex: number }
+          | undefined;
+        if (meta) {
+          const query = meta.query;
+          const caseSensitive = Boolean(meta.caseSensitive);
+          const matches = query
+            ? findTextMatchesInProseDoc(newState.doc, query, { caseSensitive })
+            : [];
+          const activeIndex =
+            matches.length === 0
+              ? -1
+              : (((meta.activeIndex % matches.length) + matches.length) %
+                  matches.length);
+          return {
+            query,
+            caseSensitive,
+            activeIndex,
+            matches,
+            decorations: buildFindDecorations(newState.doc, matches, activeIndex),
+          };
+        }
+        if (tr.docChanged && prev.query) {
+          const matches = findTextMatchesInProseDoc(newState.doc, prev.query, {
+            caseSensitive: prev.caseSensitive,
+          });
+          const activeIndex =
+            matches.length === 0
+              ? -1
+              : Math.min(Math.max(0, prev.activeIndex), matches.length - 1);
+          return {
+            query: prev.query,
+            caseSensitive: prev.caseSensitive,
+            activeIndex,
+            matches,
+            decorations: buildFindDecorations(newState.doc, matches, activeIndex),
+          };
+        }
+        return prev;
+      },
+    },
+    props: {
+      decorations: (state) =>
+        STUDIO_FIND_PLUGIN_KEY.getState(state)?.decorations ?? null,
     },
   });
 });
@@ -605,6 +705,7 @@ function swapContent(): boolean {
     props.commentAnchors ?? [],
     props.activeCommentId ?? null,
   );
+  emit("ready");
   return true;
 }
 
@@ -908,7 +1009,8 @@ async function mountEditor() {
         });
       })
       .use(userEditTrackerPlugin)
-      .use(editOnlyTrailingPlugin);
+      .use(editOnlyTrailingPlugin)
+      .use(findHighlightPlugin);
   });
 
   instance.on((listener) => {
@@ -946,6 +1048,7 @@ async function mountEditor() {
     props.commentAnchors ?? [],
     props.activeCommentId ?? null,
   );
+  emit("ready");
 }
 
 watch(
@@ -1120,6 +1223,99 @@ function patchMarkdownInPlace(
   return { ok: true, markdown: serialized };
 }
 
+function scrollElementIntoEditorView(
+  target: HTMLElement,
+  viewDom: HTMLElement,
+) {
+  const scrollEl = findScrollParent(viewDom);
+  if (!scrollEl) {
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    return;
+  }
+  const targetRect = target.getBoundingClientRect();
+  const scrollRect = scrollEl.getBoundingClientRect();
+  if (
+    targetRect.top >= scrollRect.top + 64 &&
+    targetRect.bottom <= scrollRect.bottom - 48
+  ) {
+    return;
+  }
+  const topInScroll = targetRect.top - scrollRect.top + scrollEl.scrollTop;
+  const desiredTop = Math.max(
+    0,
+    Math.round(topInScroll - scrollEl.clientHeight * 0.35),
+  );
+  scrollEl.scrollTo({ top: desiredTop, behavior: "smooth" });
+}
+
+function setFindState(params: {
+  query: string;
+  caseSensitive: boolean;
+  activeIndex: number;
+  scrollToActive?: boolean;
+}): EditorFindResult {
+  const view = liveView();
+  if (!view) return { total: 0, activeIndex: -1 };
+  view.dispatch(
+    view.state.tr
+      .setMeta(STUDIO_FIND_META, {
+        query: params.query,
+        caseSensitive: params.caseSensitive,
+        activeIndex: params.activeIndex,
+      })
+      .setMeta("addToHistory", false),
+  );
+  const pluginState = STUDIO_FIND_PLUGIN_KEY.getState(view.state);
+  const total = pluginState?.matches.length ?? 0;
+  const activeIndex = pluginState?.activeIndex ?? -1;
+  if (params.scrollToActive && activeIndex >= 0) {
+    const activeMatch = pluginState?.matches[activeIndex];
+    const activeEl = view.dom.querySelector<HTMLElement>(
+      ".studio-find-match.is-active",
+    );
+    if (activeEl) {
+      scrollElementIntoEditorView(activeEl, view.dom);
+    } else if (activeMatch) {
+      try {
+        const resolved = view.domAtPos(activeMatch.from);
+        const targetEl =
+          resolved.node instanceof HTMLElement
+            ? resolved.node
+            : resolved.node.parentElement;
+        if (targetEl) {
+          scrollElementIntoEditorView(targetEl, view.dom);
+        }
+      } catch {
+        // Position outside mounted DOM subtree
+      }
+    }
+  }
+  return { total, activeIndex };
+}
+
+function clearFindState() {
+  setFindState({
+    query: "",
+    caseSensitive: false,
+    activeIndex: -1,
+    scrollToActive: false,
+  });
+}
+
+function getSelectedText(): string {
+  const view = liveView();
+  if (!view || view.state.selection.empty) return "";
+  return view.state.doc.textBetween(
+    view.state.selection.from,
+    view.state.selection.to,
+    " ",
+  );
+}
+
+function focus() {
+  liveView()?.focus();
+}
+
 defineExpose({
   takePendingMarkdown,
   patchMarkdownInPlace,
@@ -1133,5 +1329,9 @@ defineExpose({
     citationActions?.flushActiveEdit();
     insertCitationAtSelection(crepe.editor, key);
   },
+  setFindState,
+  clearFindState,
+  getSelectedText,
+  focus,
 });
 </script>

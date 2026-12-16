@@ -2101,6 +2101,12 @@ function registerAppMenu() {
         { role: "copy" },
         { role: "paste" },
         { role: "selectAll" },
+        { type: "separator" },
+        {
+          label: "Find...",
+          accelerator: "CmdOrCtrl+F",
+          click: () => sendCmd("find"),
+        },
       ],
     },
     {
