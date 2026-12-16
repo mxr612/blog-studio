@@ -43,6 +43,7 @@ vi.mock("../src/components/CrepeEditor.vue", () => ({
       return () =>
         h("textarea", {
           class: "mock-crepe-editor",
+          "data-base-url": props.baseUrl,
           value: props.modelValue,
           onInput: (e: Event) => {
             emit("update:modelValue", (e.target as HTMLTextAreaElement).value);
@@ -64,7 +65,6 @@ function makeSite(
     authType: "cookie",
     username: "admin",
     updatedAt: null,
-    isDefault: false,
     features: { posts: true, comments: true, links: true },
     detectedFeatures: { posts: true, comments: true, links: true },
     ...overrides,
@@ -73,14 +73,8 @@ function makeSite(
 
 function makeConfig(sites: StudioSiteEntry[]): StudioConfigView {
   return {
-    baseUrl: sites[0]?.url ?? "",
-    siteAlias: sites[0]?.alias ?? null,
-    authSource: sites.length > 0 ? "config" : "none",
-    authType: sites.length > 0 ? "cookie" : "none",
-    username: sites.length > 0 ? "admin" : null,
     configPath: "/tmp/blog-studio-test/config.json",
     features: { posts: true, comments: true, links: true },
-    detectedFeatures: null,
     sites,
     bridge: { running: false, bridgeFilePath: "" },
   };
@@ -100,7 +94,6 @@ function makeStudioMock(overrides: Partial<StudioApi> = {}): StudioApi {
     loginWithPassword: vi.fn(),
     loginWithToken: vi.fn(),
     logout: vi.fn(),
-    switchSite: vi.fn(),
     renameSite: vi.fn(),
     testConnection: vi.fn().mockResolvedValue({
       ok: true,
@@ -155,7 +148,6 @@ function makeStudioMock(overrides: Partial<StudioApi> = {}): StudioApi {
       remoteError: null,
       siteStatuses: [],
       workspaceDir: "/tmp/posts/local",
-      baseUrl: "",
     }),
     getPost: vi.fn().mockResolvedValue(null),
     publishMulti: vi.fn(),
@@ -352,7 +344,7 @@ describe("App offline and multi-site mount flows", () => {
   });
 
   it("prefetches comments and links at startup and refreshes them when their tab is shown", async () => {
-    const site = makeSite("https://blog.example.com", { isDefault: true });
+    const site = makeSite("https://blog.example.com");
     const listComments = vi.fn().mockResolvedValue({
       items: [],
       total: 0,
@@ -389,7 +381,7 @@ describe("App offline and multi-site mount flows", () => {
   });
 
   it("loads local and cached drafts when all saved sites are unreachable and edits offline", async () => {
-    const offlineSite = makeSite("http://127.0.0.1:3000", { isDefault: true });
+    const offlineSite = makeSite("http://127.0.0.1:3000");
     const cachedDraft: StudioPostItem = {
       id: "remote-draft-1",
       docId: null,
@@ -455,7 +447,6 @@ describe("App offline and multi-site mount flows", () => {
             },
           ],
       workspaceDir: "/tmp/posts/local",
-      baseUrl: "http://127.0.0.1:3000",
     }));
 
     window.studio = makeStudioMock({
@@ -512,7 +503,6 @@ describe("App offline and multi-site mount flows", () => {
   it("shows offline site indicators while pre-selecting online sites in PublishModal", async () => {
     const onlineSite = makeSite("https://online.example.com", {
       alias: "在线主站",
-      isDefault: true,
     });
     const offlineSite = makeSite("http://127.0.0.1:3000", { alias: "本地开发" });
 
@@ -564,7 +554,6 @@ describe("App offline and multi-site mount flows", () => {
           },
         ],
         workspaceDir: "/tmp/posts/local",
-        baseUrl: "https://online.example.com",
       }),
     });
 
@@ -601,7 +590,6 @@ describe("App offline and multi-site mount flows", () => {
   it("syncs bound site as remote draft, deletes remote draft on unbind without confirm, and never shows 待发布", async () => {
     const siteA = makeSite("https://alpha.example.com", {
       alias: "Alpha",
-      isDefault: true,
     });
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
 
@@ -658,7 +646,6 @@ describe("App offline and multi-site mount flows", () => {
           },
         ],
         workspaceDir: "/tmp/posts/local",
-        baseUrl: "https://alpha.example.com",
       }),
       saveLocalFile: vi.fn().mockResolvedValue({
         filePath: "/tmp/posts/local/synced-draft.md",
@@ -724,7 +711,6 @@ describe("App offline and multi-site mount flows", () => {
   it("shows 待同步 when binding an offline site and cancels cleanly via ×", async () => {
     const offlineSite = makeSite("http://127.0.0.1:3000", {
       alias: "本地离线",
-      isDefault: true,
     });
     const bindPostSite = vi.fn().mockResolvedValue({
       ok: false,
@@ -766,7 +752,6 @@ describe("App offline and multi-site mount flows", () => {
           },
         ],
         workspaceDir: "/tmp/posts/local",
-        baseUrl: "http://127.0.0.1:3000",
       }),
       bindPostSite,
       unbindPostSite,
@@ -812,7 +797,6 @@ describe("App offline and multi-site mount flows", () => {
   it("preserves docId and existingBindings when publishing a bound draft without creating a duplicate", async () => {
     const siteA = makeSite("https://alpha.example.com", {
       alias: "Alpha",
-      isDefault: true,
     });
     const boundBinding = {
       siteUrl: "https://alpha.example.com",
@@ -906,7 +890,6 @@ describe("App offline and multi-site mount flows", () => {
           },
         ],
         workspaceDir: "/tmp/posts/local",
-        baseUrl: "https://alpha.example.com",
       }),
       bindPostSite,
       saveLocalFile,
@@ -994,7 +977,6 @@ describe("App offline and multi-site mount flows", () => {
   it("encodes per-site draft/pending/published/hidden chip states and filters published+draft items under 草稿", async () => {
     const siteA = makeSite("https://alpha.example.com", {
       alias: "Alpha",
-      isDefault: true,
     });
     const siteB = makeSite("https://beta.example.com", { alias: "Beta" });
     const siteC = makeSite("https://gamma.example.com", { alias: "Gamma" });
@@ -1115,7 +1097,6 @@ describe("App offline and multi-site mount flows", () => {
           postsEnabled: true,
         })),
         workspaceDir: "/tmp/posts/local",
-        baseUrl: siteA.url,
       }),
       readLocalFile: vi.fn().mockResolvedValue({
         filePath: "/tmp/posts/local/mixed-post.md",
@@ -1269,7 +1250,6 @@ describe("App offline and multi-site mount flows", () => {
           postsEnabled: true,
         })),
         workspaceDir: "/tmp/posts/local",
-        baseUrl: siteA.url,
       }),
       readLocalFile: vi.fn().mockResolvedValue({
         filePath: "/tmp/posts/local/taste-in-ai.md",
@@ -1436,7 +1416,6 @@ describe("App offline and multi-site mount flows", () => {
             },
           ],
           workspaceDir: "/tmp/posts/local",
-          baseUrl: siteA.url,
         }),
         readLocalFile: vi.fn().mockResolvedValue({
           filePath: "/tmp/posts/local/taste-in-ai.md",
@@ -1551,7 +1530,6 @@ describe("App offline and multi-site mount flows", () => {
     try {
       const siteA = makeSite("https://mxr612.io", {
         alias: "mxr612.io",
-        isDefault: true,
       });
       const publishedItem: StudioPostItem = {
         id: "post-mxr-1",
@@ -1620,7 +1598,6 @@ describe("App offline and multi-site mount flows", () => {
             },
           ],
           workspaceDir: "/tmp/posts/local",
-          baseUrl: siteA.url,
         }),
         readLocalFile: vi.fn().mockResolvedValue({
           filePath: "/tmp/posts/local/online-post.md",
@@ -1727,7 +1704,6 @@ describe("App offline and multi-site mount flows", () => {
   it("shows 同步中 without yellow 待同步 while bindPostSite is in flight, then switches to 草稿 on success", async () => {
     const siteA = makeSite("https://mxr612.io", {
       alias: "mxr612.io",
-      isDefault: true,
     });
     let resolveBind!: (value: unknown) => void;
     const bindPostSite = vi.fn().mockImplementation(
@@ -1757,7 +1733,6 @@ describe("App offline and multi-site mount flows", () => {
           },
         ],
         workspaceDir: "/tmp/posts/local",
-        baseUrl: siteA.url,
       }),
       bindPostSite,
     });
@@ -1826,7 +1801,6 @@ describe("App offline and multi-site mount flows", () => {
   it("renders summary editor before body, auto-saves summary-only drafts, and syncs/publishes edited summary", async () => {
     const siteA = makeSite("https://mxr612.io", {
       alias: "mxr612.io",
-      isDefault: true,
     });
     const saveLocalFile = vi.fn().mockResolvedValue({
       filePath: "/tmp/posts/local/summary-post.md",
@@ -1972,7 +1946,6 @@ describe("App offline and multi-site mount flows", () => {
           },
         ],
         workspaceDir: "/tmp/posts/local",
-        baseUrl: siteA.url,
       }),
       saveLocalFile,
       saveDraftMulti,
@@ -2077,7 +2050,7 @@ describe("App offline and multi-site mount flows", () => {
   });
 
   it("updates active draft and list item summary when enrichment regenerates a previous AI summary without overwriting author edits", async () => {
-    const siteA = makeSite("https://mxr612.io", { isDefault: true });
+    const siteA = makeSite("https://mxr612.io");
     let enrichmentCallback: ((ev: any) => void) | null = null;
 
     const scheduledPost: StudioPostItem = {
@@ -2141,7 +2114,6 @@ describe("App offline and multi-site mount flows", () => {
           },
         ],
         workspaceDir: "/tmp/posts/local",
-        baseUrl: siteA.url,
       }),
       onEnrichmentUpdated: vi.fn((cb) => {
         enrichmentCallback = cb;
@@ -2279,7 +2251,6 @@ describe("App offline and multi-site mount flows", () => {
       url: siteUrl,
       username: "admin",
       password: "secret-pw",
-      setDefault: true,
     });
 
     // 2. Click saved site name in RailAccountMenu to rename with Chinese + IME guard
@@ -2339,7 +2310,6 @@ describe("App offline and multi-site mount flows", () => {
   it("reloads clean open editor content when remote fast-forwards on refresh", async () => {
     const siteA = makeSite("https://mxr612.io", {
       alias: "mxr612.io",
-      isDefault: true,
     });
     const initialItem: StudioPostItem = {
       id: "post-reload-1",
@@ -2417,7 +2387,6 @@ describe("App offline and multi-site mount flows", () => {
         },
       ],
       workspaceDir: "/tmp/posts/local",
-      baseUrl: siteA.url,
     }));
 
     window.studio = makeStudioMock({
@@ -2469,7 +2438,6 @@ describe("App offline and multi-site mount flows", () => {
   it("does not overwrite dirty open editor content when remote updates arrive on refresh", async () => {
     const siteA = makeSite("https://mxr612.io", {
       alias: "mxr612.io",
-      isDefault: true,
     });
     const initialItem: StudioPostItem = {
       id: "post-dirty-1",
@@ -2532,7 +2500,6 @@ describe("App offline and multi-site mount flows", () => {
           },
         ],
         workspaceDir: "/tmp/posts/local",
-        baseUrl: siteA.url,
       })),
       onBridgeRefresh: (cb) => {
         bridgeRefreshCallbacks.push(cb);
@@ -2576,5 +2543,153 @@ describe("App offline and multi-site mount flows", () => {
       activeWrapper.find<HTMLTextAreaElement>(".mock-crepe-editor").element
         .value,
     ).toBe("本地未保存的新段落");
+  });
+
+  it("mounts 2+ configured sites in unified workspace without defaultUrl or active-site config.baseUrl and resolves editor baseUrl per post", async () => {
+    const siteA = makeSite("https://alpha.example.com", { alias: "Alpha" });
+    const siteB = makeSite("https://beta.example.com", { alias: "Beta" });
+    const postA: StudioPostItem = {
+      id: "post-a-1",
+      docId: "doc_alpha_1",
+      siteUrl: siteA.url,
+      targetSites: [siteA.url],
+      siteBindings: [
+        {
+          siteUrl: siteA.url,
+          siteAlias: "Alpha",
+          siteName: "Alpha",
+          postId: "post-a-1",
+          slug: "alpha-story",
+          status: "published",
+          publishedAt: "2026-12-10T10:00:00.000Z",
+          updatedAt: "2026-12-10T10:00:00.000Z",
+          publicPath: "/blog/alpha-story",
+          hasDraft: false,
+          draftUpdatedAt: null,
+          syncState: "synced",
+        },
+      ],
+      slug: "alpha-story",
+      title: "Alpha 站点文章",
+      summary: "",
+      body: "![img](/uploads/a.webp)\n",
+      status: "published",
+      tags: [],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:00:00.000Z",
+      translationStatus: "missing",
+      publicPath: "/blog/alpha-story",
+      key: "doc:doc_alpha_1",
+      localFilePath: "/tmp/posts/local/alpha-story.md",
+      localFilename: "alpha-story.md",
+      syncState: "synced",
+    };
+    const postB: StudioPostItem = {
+      id: "post-b-1",
+      docId: "doc_beta_1",
+      siteUrl: siteB.url,
+      targetSites: [siteB.url],
+      siteBindings: [
+        {
+          siteUrl: siteB.url,
+          siteAlias: "Beta",
+          siteName: "Beta",
+          postId: "post-b-1",
+          slug: "beta-story",
+          status: "published",
+          publishedAt: "2026-12-11T10:00:00.000Z",
+          updatedAt: "2026-12-11T10:00:00.000Z",
+          publicPath: "/blog/beta-story",
+          hasDraft: false,
+          draftUpdatedAt: null,
+          syncState: "synced",
+        },
+      ],
+      slug: "beta-story",
+      title: "Beta 站点文章",
+      summary: "",
+      body: "![img](/uploads/b.webp)\n",
+      status: "published",
+      tags: [],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: "2026-12-11T10:00:00.000Z",
+      updatedAt: "2026-12-11T10:00:00.000Z",
+      translationStatus: "missing",
+      publicPath: "/blog/beta-story",
+      key: "doc:doc_beta_1",
+      localFilePath: "/tmp/posts/local/beta-story.md",
+      localFilename: "beta-story.md",
+      syncState: "synced",
+    };
+
+    const config = makeConfig([siteA, siteB]);
+    expect("baseUrl" in config).toBe(false);
+    expect("isDefault" in config.sites[0]!).toBe(false);
+
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(config),
+      testConnection: vi.fn().mockImplementation(async (url?: string) => ({
+        ok: true,
+        baseUrl: url ?? "",
+        authType: "cookie",
+        postCount: 1,
+        features: { posts: true, comments: true, links: true },
+      })),
+      listPosts: vi.fn().mockResolvedValue({
+        items: [postA, postB],
+        localOnly: false,
+        remoteOk: true,
+        authenticated: true,
+        remoteError: null,
+        siteStatuses: [siteA, siteB].map((s) => ({
+          url: s.url,
+          alias: s.alias,
+          name: s.alias ?? s.url,
+          authenticated: true,
+          remoteOk: true,
+          remoteError: null,
+          postsEnabled: true,
+        })),
+        workspaceDir: "/tmp/posts/local",
+      }),
+    });
+    expect("switchSite" in window.studio).toBe(false);
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    expect(activeWrapper.find(".rail-trigger-host").text()).toBe("2/2");
+
+    const publishedPill = activeWrapper
+      .findAll(".filter-pills .pill-btn")
+      .find((b) => b.text().trim() === "已发布");
+    await publishedPill!.trigger("click");
+    await flushPromises();
+
+    const items = activeWrapper.findAll(".post-item");
+    expect(items).toHaveLength(2);
+    const alphaItem = items.find((i) => i.text().includes("Alpha 站点文章"));
+    const betaItem = items.find((i) => i.text().includes("Beta 站点文章"));
+    expect(alphaItem).toBeDefined();
+    expect(betaItem).toBeDefined();
+
+    await alphaItem!.trigger("click");
+    await flushPromises();
+    expect(
+      activeWrapper.find(".mock-crepe-editor").attributes("data-base-url"),
+    ).toBe(siteA.url);
+
+    await betaItem!.trigger("click");
+    await flushPromises();
+    expect(
+      activeWrapper.find(".mock-crepe-editor").attributes("data-base-url"),
+    ).toBe(siteB.url);
   });
 });

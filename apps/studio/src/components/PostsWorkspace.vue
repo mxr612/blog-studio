@@ -1174,7 +1174,6 @@ const browserOnline = ref(
   typeof navigator === "undefined" ? true : navigator.onLine,
 );
 const isOffline = computed(() => !remoteOk.value || !browserOnline.value);
-const baseUrl = ref(props.config.baseUrl);
 const search = ref("");
 const statusFilter = ref<PostStatus | null>("draft");
 
@@ -1515,7 +1514,7 @@ const postCapableSites = computed(() =>
 );
 
 const activePrimarySiteUrl = computed(
-  () => draft.siteUrl || draft.siteBindings[0]?.siteUrl || baseUrl.value || "",
+  () => draft.siteUrl || draft.siteBindings[0]?.siteUrl || "",
 );
 
 const singleUploadSiteUrl = computed(() =>
@@ -4524,7 +4523,6 @@ async function refreshList(
     if (seq !== listSeq) {
       return;
     }
-    baseUrl.value = res.baseUrl;
     if (!res.localOnly) {
       siteStatuses.value = res.siteStatuses ?? [];
       remoteOk.value = res.remoteOk;
@@ -5880,7 +5878,6 @@ const sitesWatchSignature = computed(() =>
 );
 
 watch(sitesWatchSignature, () => {
-  baseUrl.value = props.config.baseUrl;
   void refreshList(true, true);
 });
 

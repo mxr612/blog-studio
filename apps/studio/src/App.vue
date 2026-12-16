@@ -243,7 +243,7 @@ function onSiteAuthenticated(
 ) {
   addSiteModalOpen.value = false;
   onConfigUpdated(next);
-  const addedUrl = siteUrl || next.baseUrl || null;
+  const addedUrl = siteUrl || null;
   if (addedUrl) {
     recentlyAddedSiteUrl.value = addedUrl;
     recentlyAddedSiteSeq.value += 1;
@@ -252,8 +252,8 @@ function onSiteAuthenticated(
     ? next.sites.find((site) => site.url === addedUrl)
     : null;
   const label = addedUrl
-    ? siteDisplayName(addedUrl, matchedSite?.alias ?? next.siteAlias)
-    : siteDisplayName(next.baseUrl, next.siteAlias);
+    ? siteDisplayName(addedUrl, matchedSite?.alias ?? null)
+    : "站点";
   const countSuffix = typeof postCount === "number" ? `（${postCount} 篇）` : "";
   showToast(`已连接 ${label}${countSuffix}`);
 }
@@ -328,14 +328,8 @@ onMounted(async () => {
     onConfigUpdated(await window.studio.getConfig());
   } catch (err) {
     onConfigUpdated({
-      baseUrl: "",
-      siteAlias: null,
-      authSource: "none",
-      authType: "none",
-      username: null,
       configPath: "",
       features: { posts: true, comments: false, links: false },
-      detectedFeatures: null,
       sites: [],
       bridge: { running: false, bridgeFilePath: "" },
     });
