@@ -11,7 +11,9 @@ import { CLI_NAME } from "./brand.mjs";
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
-export const SITE_ALIAS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+export const SITE_ALIAS_MAX_LENGTH = 40;
+
+export const SITE_ALIAS_PATTERN = /^[^\p{Cc}\s-][^\p{Cc}]*$/u;
 
 /** @type {readonly ["posts", "comments", "links"]} */
 export const SITE_FEATURE_KEYS = Object.freeze(["posts", "comments", "links"]);
@@ -82,23 +84,60 @@ export function isLoopbackUrl(raw) {
 }
 
 /**
- * Normalize and validate an optional site alias.
+ * Normalize and validate an optional site alias (supports Chinese and Unicode).
  * Returns `undefined` when nullish or blank.
  * @param {unknown} raw
  * @returns {string | undefined}
  */
 export function normalizeSiteAlias(raw) {
   if (raw == null) return undefined;
-  const trimmed = String(raw).trim();
-  if (!trimmed) return undefined;
-  if (!SITE_ALIAS_PATTERN.test(trimmed)) {
+  const rawStr = String(raw);
+  if (/[\u0000-\u001f\u007f\p{Cc}]/u.test(rawStr)) {
     throw taggedError(
-      `Invalid site alias "${trimmed}": use 1-40 letters, digits, ".", "_", or "-" starting with a letter or digit`,
+      "Invalid site alias: control characters and line breaks are not allowed",
       "VALIDATION_ERROR",
       400,
     );
   }
-  return trimmed;
+  const normalized = rawStr.trim().replace(/\s+/g, " ").normalize("NFC");
+  if (!normalized) return undefined;
+  if (normalized.startsWith("-")) {
+    throw taggedError(
+      `Invalid site alias "${normalized}": cannot start with "-"`,
+      "VALIDATION_ERROR",
+      400,
+    );
+  }
+  if (normalized.includes("://")) {
+    throw taggedError(
+      `Invalid site alias "${normalized}": cannot contain "://"`,
+      "VALIDATION_ERROR",
+      400,
+    );
+  }
+  if ([...normalized].length > SITE_ALIAS_MAX_LENGTH) {
+    throw taggedError(
+      `Invalid site alias "${normalized}": must be at most ${SITE_ALIAS_MAX_LENGTH} characters`,
+      "VALIDATION_ERROR",
+      400,
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Normalize a site alias into a canonical case- and Unicode-folded comparison key.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function aliasLookupKey(value) {
+  return typeof value === "string"
+    ? value
+        .trim()
+        .replace(/\s+/g, " ")
+        .normalize("NFC")
+        .toLocaleLowerCase()
+    : "";
 }
 
 /**
@@ -137,11 +176,10 @@ export function siteDisplayName(url, alias) {
  * @returns {{ url: string, creds: SiteCredentials } | null}
  */
 export function findSiteByAlias(sites, alias) {
-  const needle = typeof alias === "string" ? alias.trim().toLowerCase() : "";
+  const needle = aliasLookupKey(alias);
   if (!needle || !sites || typeof sites !== "object") return null;
   for (const [url, creds] of Object.entries(sites)) {
-    const current =
-      typeof creds?.alias === "string" ? creds.alias.trim().toLowerCase() : "";
+    const current = aliasLookupKey(creds?.alias);
     if (current && current === needle) {
       return { url, creds };
     }
@@ -166,11 +204,10 @@ export function assertUniqueAlias(sites, alias, excludeUrl) {
       excluded = excludeUrl.trim();
     }
   }
-  const needle = normalized.toLowerCase();
+  const needle = aliasLookupKey(normalized);
   for (const [url, creds] of Object.entries(sites)) {
     if (excluded && url === excluded) continue;
-    const current =
-      typeof creds?.alias === "string" ? creds.alias.trim().toLowerCase() : "";
+    const current = aliasLookupKey(creds?.alias);
     if (current && current === needle) {
       throw taggedError(
         `Site alias "${normalized}" is already assigned to ${url}`,

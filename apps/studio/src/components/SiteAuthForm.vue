@@ -28,17 +28,6 @@
       />
     </div>
 
-    <div class="field-group">
-      <label class="field-label" :for="`${formId}-alias`">站点别名（可选）</label>
-      <input
-        :id="`${formId}-alias`"
-        v-model="aliasInput"
-        class="field-input"
-        placeholder="例如 prod、staging，可用于 CLI --site"
-        :disabled="probing"
-      />
-    </div>
-
     <div class="site-auth-actions">
       <button
         v-if="showCancel"
@@ -75,7 +64,6 @@
       <div class="field-row" style="gap: 8px; min-width: 0; flex: 1">
         <span class="rail-status-dot ok" aria-hidden="true" />
         <span class="truncate" style="font-size: 13px">{{ connectedUrl }}</span>
-        <span v-if="aliasInput.trim()" class="badge">{{ aliasInput.trim() }}</span>
       </div>
       <button
         class="btn btn-quiet btn-sm"
@@ -110,17 +98,6 @@
 
     <div v-if="errorMsg" class="rail-check-note error">
       {{ errorMsg }}
-    </div>
-
-    <div class="field-group">
-      <label class="field-label" :for="`${formId}-alias-step2`">站点别名（可选）</label>
-      <input
-        :id="`${formId}-alias-step2`"
-        v-model="aliasInput"
-        class="field-input"
-        placeholder="例如 prod、staging，留空则不设置"
-        :disabled="loggingIn"
-      />
     </div>
 
     <template v-if="authMode === 'password'">
@@ -192,7 +169,6 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { normalizeSiteAlias } from "@mxr612/blog-cli/site-utils";
 import type { StudioConfigView } from "../types/studio";
 
 let formSeq = 0;
@@ -200,7 +176,6 @@ let formSeq = 0;
 const props = withDefaults(
   defineProps<{
     initialUrl?: string;
-    initialAlias?: string;
     initialUsername?: string;
     startAtCredentials?: boolean;
     sessionExpired?: boolean;
@@ -211,7 +186,6 @@ const props = withDefaults(
   }>(),
   {
     initialUrl: "",
-    initialAlias: "",
     initialUsername: "admin",
     startAtCredentials: false,
     sessionExpired: false,
@@ -236,7 +210,6 @@ const siteUrl = ref(props.initialUrl);
 const connectedUrl = ref(
   props.startAtCredentials && props.initialUrl ? props.initialUrl : "",
 );
-const aliasInput = ref(props.initialAlias);
 const username = ref(props.initialUsername || "admin");
 const password = ref("");
 const token = ref("");
@@ -249,14 +222,12 @@ const tokenInputRef = ref<HTMLInputElement | null>(null);
 watch(
   () => [
     props.initialUrl,
-    props.initialAlias,
     props.initialUsername,
     props.startAtCredentials,
   ],
-  ([nextUrl, nextAlias, nextUser, nextStart]) => {
+  ([nextUrl, nextUser, nextStart]) => {
     if (probing.value || loggingIn.value) return;
     siteUrl.value = String(nextUrl ?? "");
-    aliasInput.value = String(nextAlias ?? "");
     username.value = String(nextUser ?? "") || "admin";
     password.value = "";
     token.value = "";
@@ -294,12 +265,6 @@ async function connectSite() {
   const url = siteUrl.value.trim();
   if (probing.value || !url) return;
   errorMsg.value = "";
-  try {
-    normalizeSiteAlias(aliasInput.value);
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
-    return;
-  }
   probing.value = true;
   try {
     const res = await window.studio.probeSite(url);
@@ -341,20 +306,6 @@ function mapAuthError(err: unknown): string {
 async function submitLogin() {
   if (!canSubmitLogin.value) return;
   errorMsg.value = "";
-  let normalizedAlias: string | undefined;
-  try {
-    normalizedAlias = normalizeSiteAlias(aliasInput.value);
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
-    return;
-  }
-
-  const aliasPatch = normalizedAlias
-    ? normalizedAlias
-    : props.initialAlias
-      ? ""
-      : undefined;
-
   loggingIn.value = true;
   try {
     const res =
@@ -362,14 +313,12 @@ async function submitLogin() {
         ? await window.studio.loginWithToken({
             url: connectedUrl.value,
             token: token.value.trim(),
-            alias: aliasPatch,
             setDefault: props.setDefault,
           })
         : await window.studio.loginWithPassword({
             url: connectedUrl.value,
             username: username.value.trim(),
             password: password.value,
-            alias: aliasPatch,
             setDefault: props.setDefault,
           });
     password.value = "";

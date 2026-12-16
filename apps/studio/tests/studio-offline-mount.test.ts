@@ -2209,4 +2209,130 @@ describe("App offline and multi-site mount flows", () => {
 
     expect(summaryInput.element.value).toBe("作者手写摘要");
   });
+
+  it("omits alias field in add-site/login forms and supports click-to-rename with Chinese & IME composition", async () => {
+    const siteUrl = "https://www.psychoscales.com";
+    const site = makeSite(siteUrl);
+    const probeSite = vi.fn().mockResolvedValue({ ok: true, baseUrl: siteUrl });
+    const loginWithPassword = vi.fn().mockResolvedValue({
+      ok: true,
+      siteUrl,
+      postCount: 2,
+      config: makeConfig([site]),
+    });
+    const renameSite = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeConfig([makeSite(siteUrl, { alias: "心尺官网" })]),
+      )
+      .mockResolvedValueOnce(makeConfig([makeSite(siteUrl, { alias: null })]));
+
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([site])),
+      probeSite,
+      loginWithPassword,
+      renameSite,
+      testConnection: vi.fn().mockResolvedValue({
+        ok: true,
+        baseUrl: siteUrl,
+        authType: "cookie",
+        postCount: 2,
+        features: { posts: true, comments: true, links: false },
+      }),
+    });
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    // 1. Open account menu and check AddSiteModal has no alias input
+    await activeWrapper.find(".rail-menu-trigger").trigger("click");
+    await flushPromises();
+    const addSiteBtn = activeWrapper
+      .findAll(".rail-popover-card button")
+      .find((b) => b.text().includes("添加站点"));
+    expect(addSiteBtn).toBeDefined();
+    await addSiteBtn!.trigger("click");
+    await flushPromises();
+
+    const authForm = activeWrapper.find(".site-auth-form");
+    expect(authForm.exists()).toBe(true);
+    expect(authForm.text()).not.toContain("站点别名");
+    expect(authForm.find("input[id$='-alias']").exists()).toBe(false);
+
+    await authForm.find("input[id$='-url']").setValue(siteUrl);
+    await authForm.trigger("submit.prevent");
+    await flushPromises();
+
+    // Step 2 (credentials) also has no alias input
+    const step2Form = activeWrapper.find(".site-auth-form");
+    expect(step2Form.text()).not.toContain("站点别名");
+    expect(step2Form.find("input[id$='-alias-step2']").exists()).toBe(false);
+    await step2Form.find("input[type='password']").setValue("secret-pw");
+    await step2Form.trigger("submit.prevent");
+    await flushPromises();
+
+    expect(loginWithPassword).toHaveBeenCalledWith({
+      url: siteUrl,
+      username: "admin",
+      password: "secret-pw",
+      setDefault: true,
+    });
+
+    // 2. Click saved site name in RailAccountMenu to rename with Chinese + IME guard
+    await activeWrapper.find(".rail-menu-trigger").trigger("click");
+    await flushPromises();
+    const nameBtn = activeWrapper.find(".rail-site-name-btn");
+    expect(nameBtn.exists()).toBe(true);
+    expect(nameBtn.text()).toContain("psychoscales.com");
+
+    await nameBtn.trigger("click");
+    await flushPromises();
+    const renameInput =
+      activeWrapper.find<HTMLInputElement>(".rail-site-rename-input");
+    expect(renameInput.exists()).toBe(true);
+
+    // While IME is composing, Enter must NOT submit
+    await renameInput.trigger("compositionstart");
+    await renameInput.setValue("xinchi");
+    await renameInput.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(renameSite).not.toHaveBeenCalled();
+    expect(activeWrapper.find(".rail-site-rename-input").exists()).toBe(true);
+
+    // After composition ends, Enter submits the Chinese site name
+    await renameInput.trigger("compositionend");
+    await renameInput.setValue("心尺官网");
+    await renameInput.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    expect(renameSite).toHaveBeenCalledWith({
+      url: siteUrl,
+      alias: "心尺官网",
+    });
+    expect(activeWrapper.find(".rail-site-name-btn").text()).toContain("心尺官网");
+    expect(activeWrapper.find(".rail-site-sub").text()).toContain(
+      "psychoscales.com",
+    );
+
+    // 3. Submitting blank clears custom name back to host label
+    await activeWrapper.find(".rail-site-name-btn").trigger("click");
+    await flushPromises();
+    const clearInput =
+      activeWrapper.find<HTMLInputElement>(".rail-site-rename-input");
+    await clearInput.setValue("   ");
+    await clearInput.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    expect(renameSite).toHaveBeenLastCalledWith({
+      url: siteUrl,
+      alias: "",
+    });
+    expect(activeWrapper.find(".rail-site-name-btn").text()).toContain(
+      "psychoscales.com",
+    );
+  });
 });

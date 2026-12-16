@@ -6,7 +6,6 @@
       <div class="login-card">
         <SiteAuthForm
           :initial-url="prefillUrl"
-          :initial-alias="prefillAlias"
           :initial-username="prefillUsername"
           :start-at-credentials="prefillAtCredentials"
           :session-expired="config.sessionExpired"
@@ -80,15 +79,13 @@ const emit = defineEmits<{
 }>();
 
 const prefillUrl = ref(props.config.baseUrl);
-const prefillAlias = ref(props.config.siteAlias ?? "");
 const prefillUsername = ref(props.config.username || "admin");
 const prefillAtCredentials = ref(false);
 
 watch(
-  () => [props.config.baseUrl, props.config.siteAlias, props.config.username],
-  ([url, alias, user]) => {
+  () => [props.config.baseUrl, props.config.username],
+  ([url, user]) => {
     prefillUrl.value = String(url ?? "");
-    prefillAlias.value = String(alias ?? "");
     prefillUsername.value = String(user ?? "") || "admin";
     prefillAtCredentials.value = false;
   },
@@ -108,7 +105,6 @@ async function selectSavedSite(site: StudioSiteEntry) {
     try {
       const probed = await window.studio.probeSite(site.url);
       prefillUrl.value = probed.baseUrl;
-      prefillAlias.value = site.alias ?? "";
       prefillUsername.value = site.username || "admin";
       prefillAtCredentials.value = true;
     } catch (err) {

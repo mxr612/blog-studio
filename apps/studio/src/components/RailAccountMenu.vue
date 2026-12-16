@@ -84,9 +84,63 @@
                     :aria-label="siteStatusLabel(site)"
                   />
                   <div style="min-width: 0; flex: 1">
-                    <div class="rail-site-name truncate" :title="site.url">
-                      {{ siteDisplayName(site.url, site.alias) }}
+                    <div
+                      v-if="editingSiteUrl === site.url"
+                      class="rail-site-rename-row"
+                    >
+                      <input
+                        ref="renameInputRef"
+                        v-model="renameInput"
+                        class="rail-site-rename-input"
+                        type="text"
+                        :placeholder="siteHostLabel(site.url)"
+                        :disabled="renamingUrl === site.url"
+                        maxlength="80"
+                        aria-label="重命名站点"
+                        @compositionstart="isRenameComposing = true"
+                        @compositionend="isRenameComposing = false"
+                        @keydown="onRenameKeyDown($event, site)"
+                        @blur="onRenameBlur(site)"
+                      />
+                      <button
+                        class="btn btn-quiet btn-xs rail-site-rename-btn"
+                        type="button"
+                        title="保存名称"
+                        aria-label="保存名称"
+                        :disabled="renamingUrl === site.url"
+                        @mousedown.prevent
+                        @click="commitRename(site)"
+                      >
+                        <Check :size="12" aria-hidden="true" />
+                      </button>
+                      <button
+                        class="btn btn-quiet btn-xs rail-site-rename-btn"
+                        type="button"
+                        title="取消"
+                        aria-label="取消重命名"
+                        :disabled="renamingUrl === site.url"
+                        @mousedown.prevent
+                        @click="cancelRename()"
+                      >
+                        <X :size="12" aria-hidden="true" />
+                      </button>
                     </div>
+                    <button
+                      v-else
+                      class="rail-site-name-btn"
+                      type="button"
+                      :title="`${site.url}（点击重命名）`"
+                      @click="startRename(site)"
+                    >
+                      <span class="rail-site-name truncate">
+                        {{ siteDisplayName(site.url, site.alias) }}
+                      </span>
+                      <Pencil
+                        class="rail-site-edit-icon"
+                        :size="11"
+                        aria-hidden="true"
+                      />
+                    </button>
                     <div
                       v-if="siteSubtitle(site)"
                       class="rail-site-sub truncate"
@@ -96,6 +150,7 @@
                   </div>
                 </div>
                 <button
+                  v-if="editingSiteUrl !== site.url"
                   class="btn btn-quiet btn-xs"
                   type="button"
                   :disabled="removingUrl === site.url"
@@ -103,6 +158,13 @@
                 >
                   {{ removingUrl === site.url ? "移除中..." : "移除" }}
                 </button>
+              </div>
+
+              <div
+                v-if="editingSiteUrl === site.url && renameError"
+                class="rail-check-note error"
+              >
+                {{ renameError }}
               </div>
 
               <div
@@ -239,9 +301,10 @@
 </template>
 
 <script setup lang="ts">
-import { Moon, Sun, SunMoon } from "lucide-vue-next";
+import { Check, Moon, Pencil, Sun, SunMoon, X } from "lucide-vue-next";
 import {
   computed,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -249,6 +312,7 @@ import {
   watch,
 } from "vue";
 import {
+  normalizeSiteAlias,
   siteDisplayName,
   siteHostLabel,
 } from "@mxr612/blog-cli/site-utils";
@@ -277,7 +341,7 @@ const emit = defineEmits<{
   "update:pinned": [value: boolean];
   updated: [config: StudioConfigView];
   "set-theme": [theme: ThemePreference];
-  "add-site": [initial?: { url?: string; alias?: string; username?: string }];
+  "add-site": [initial?: { url?: string; username?: string }];
   "open-agent-settings": [];
   "check-updates": [];
   toast: [message: string, kind?: "info" | "error"];
@@ -286,6 +350,12 @@ const emit = defineEmits<{
 const wrapRef = ref<HTMLElement | null>(null);
 const hovered = ref(false);
 const removingUrl = ref<string | null>(null);
+const editingSiteUrl = ref<string | null>(null);
+const renameInput = ref("");
+const renameError = ref("");
+const renamingUrl = ref<string | null>(null);
+const isRenameComposing = ref(false);
+const renameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
 const installing = ref(false);
 const installStatus = ref<InstallStatusView | null>(null);
 
@@ -406,6 +476,7 @@ function siteStatusLabel(site: StudioSiteEntry): string {
 function siteSubtitle(site: StudioSiteEntry): string {
   const state = getSiteState(site);
   const parts: string[] = [];
+  if (site.alias) parts.push(siteHostLabel(site.url));
   if (site.username) parts.push(site.username);
   if (
     state.state === "connected" &&
@@ -426,6 +497,7 @@ function clearCloseTimer() {
 
 function closePopover() {
   clearCloseTimer();
+  cancelRename();
   emit("update:pinned", false);
   hovered.value = false;
 }
@@ -436,6 +508,7 @@ function onMouseEnter() {
 }
 
 function onMouseLeave() {
+  if (editingSiteUrl.value !== null) return;
   clearCloseTimer();
   closeTimer = setTimeout(() => {
     hovered.value = false;
@@ -453,7 +526,6 @@ function togglePinned() {
 
 function openAddSite(initial?: {
   url?: string;
-  alias?: string;
   username?: string;
 }) {
   closePopover();
@@ -463,9 +535,119 @@ function openAddSite(initial?: {
 function reAuthSite(site: StudioSiteEntry) {
   openAddSite({
     url: site.url,
-    alias: site.alias ?? undefined,
     username: site.username ?? undefined,
   });
+}
+
+async function startRename(site: StudioSiteEntry) {
+  if (renamingUrl.value) return;
+  clearCloseTimer();
+  emit("update:pinned", true);
+  editingSiteUrl.value = site.url;
+  renameInput.value = site.alias ?? "";
+  renameError.value = "";
+  isRenameComposing.value = false;
+  await nextTick();
+  const rawRef = renameInputRef.value;
+  const inputEl = Array.isArray(rawRef) ? rawRef[0] : rawRef;
+  inputEl?.focus();
+  inputEl?.select();
+}
+
+function cancelRename() {
+  editingSiteUrl.value = null;
+  renameInput.value = "";
+  renameError.value = "";
+  isRenameComposing.value = false;
+}
+
+function mapRenameError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/already assigned/i.test(msg)) {
+    return "该站点名称已被其他站点使用";
+  }
+  if (/at most 40/i.test(msg)) {
+    return "站点名称最多 40 个字符";
+  }
+  if (/cannot start with "-"/i.test(msg)) {
+    return "站点名称不能以 - 开头";
+  }
+  if (/cannot contain ":\/\/"/i.test(msg)) {
+    return "站点名称不能包含 ://";
+  }
+  if (/control characters/i.test(msg)) {
+    return "站点名称不能包含换行或控制字符";
+  }
+  return msg;
+}
+
+async function commitRename(site: StudioSiteEntry) {
+  if (editingSiteUrl.value !== site.url || renamingUrl.value === site.url) {
+    return;
+  }
+  let normalized: string | undefined;
+  try {
+    normalized = normalizeSiteAlias(renameInput.value);
+  } catch (err) {
+    renameError.value = mapRenameError(err);
+    return;
+  }
+  const currentAlias = site.alias?.trim() || undefined;
+  if (normalized === currentAlias) {
+    cancelRename();
+    return;
+  }
+  renameError.value = "";
+  renamingUrl.value = site.url;
+  try {
+    const next = await window.studio.renameSite({
+      url: site.url,
+      alias: normalized ?? "",
+    });
+    emit("updated", next);
+    cancelRename();
+    emit(
+      "toast",
+      normalized
+        ? `已重命名为「${normalized}」`
+        : `已恢复默认站点名 ${siteHostLabel(site.url)}`,
+    );
+  } catch (err) {
+    renameError.value = mapRenameError(err);
+  } finally {
+    renamingUrl.value = null;
+  }
+}
+
+function isImeComposingEvent(event: KeyboardEvent): boolean {
+  return (
+    isRenameComposing.value ||
+    event.isComposing ||
+    event.keyCode === 229
+  );
+}
+
+function onRenameKeyDown(event: KeyboardEvent, site: StudioSiteEntry) {
+  if (isImeComposingEvent(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    void commitRename(site);
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    cancelRename();
+  }
+}
+
+function onRenameBlur(site: StudioSiteEntry) {
+  if (
+    isRenameComposing.value ||
+    editingSiteUrl.value !== site.url ||
+    renamingUrl.value === site.url
+  ) {
+    return;
+  }
+  void commitRename(site);
 }
 
 function openAgentSettings() {
@@ -586,6 +768,9 @@ async function verifyAllConnections() {
 
 async function logoutSite(url: string) {
   if (removingUrl.value) return;
+  if (editingSiteUrl.value === url) {
+    cancelRename();
+  }
   removingUrl.value = url;
   try {
     const next = await window.studio.logout(url);
@@ -641,6 +826,11 @@ function onPointerDown(event: PointerEvent) {
 
 function onKeyDown(event: KeyboardEvent) {
   if (event.key !== "Escape") return;
+  if (editingSiteUrl.value !== null) {
+    if (isImeComposingEvent(event)) return;
+    cancelRename();
+    return;
+  }
   if (isOpen.value) {
     closePopover();
   }

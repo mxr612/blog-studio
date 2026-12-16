@@ -1,3 +1,5 @@
+export const SITE_ALIAS_MAX_LENGTH: number;
+
 export const SITE_ALIAS_PATTERN: RegExp;
 
 export type SiteFeatureKey = "posts" | "comments" | "links";

@@ -50,6 +50,7 @@ import {
   readConfig,
   readStudioPreferences,
   removeSiteConfig,
+  renameSiteAlias,
   resolveEffectiveSiteFeatures,
   resolveAccountWorkspaceDir,
   resolveConnection,
@@ -2412,6 +2413,22 @@ function registerIpcHandlers() {
 
   ipcMain.handle("config:switchSite", async (_event, rawUrl) => {
     const { view } = await performSiteSwitch(rawUrl);
+    return view;
+  });
+
+  ipcMain.handle("config:renameSite", async (_event, input) => {
+    const targetUrl = normalizeBaseUrl(String(input?.url ?? ""));
+    const rawAlias = input?.alias == null ? "" : String(input.alias);
+    const configPath = defaultConfigPath(process.env);
+    await runWithConfigLock(async () => {
+      const current = await readConfig(configPath);
+      const renamed = renameSiteAlias(current, targetUrl, rawAlias);
+      markSelfWrite(configPath);
+      await writeConfig(configPath, renamed.config);
+    });
+    const { sites, view } = await loadConfigViewAndConn();
+    updateWindowTitle(sites);
+    notifyConfigChanged(view);
     return view;
   });
 

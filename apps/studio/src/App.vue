@@ -69,7 +69,6 @@
     <AddSiteModal
       :open="addSiteModalOpen"
       :initial-url="addSiteInitial.url"
-      :initial-alias="addSiteInitial.alias"
       :initial-username="addSiteInitial.username"
       :start-at-credentials="addSiteInitial.startAtCredentials"
       @close="addSiteModalOpen = false"
@@ -127,7 +126,6 @@ const recentlyAddedSiteUrl = ref<string | null>(null);
 const recentlyAddedSiteSeq = ref(0);
 const addSiteInitial = ref<{
   url?: string;
-  alias?: string;
   username?: string;
   startAtCredentials?: boolean;
 }>({});
@@ -226,13 +224,11 @@ function onConfigUpdated(next: StudioConfigView) {
 
 function openAddSiteModal(initial?: {
   url?: string;
-  alias?: string;
   username?: string;
 }) {
   addSiteInitial.value = initial?.url
     ? {
         url: initial.url,
-        alias: initial.alias ?? "",
         username: initial.username ?? "admin",
         startAtCredentials: true,
       }
