@@ -812,6 +812,10 @@ export interface StudioApi {
   }>;
   logout: (url?: string) => Promise<StudioConfigView>;
   switchSite: (url: string) => Promise<StudioConfigView>;
+  renameSite: (payload: {
+    url: string;
+    alias: string | null;
+  }) => Promise<StudioConfigView>;
   testConnection: (url?: string) => Promise<{
     ok: boolean;
     baseUrl: string;

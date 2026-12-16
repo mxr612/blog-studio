@@ -3256,14 +3256,31 @@ describe("CLI commands integration", () => {
       previousDefaultUrl: siteAUrl,
     });
 
+    const renameCn = await execCli(
+      ["sites", "alias", "staging", "心尺官网", "--config", cfg, "--json"],
+      { cwd: dir, env: {}, fetchImpl: multiFetch },
+    );
+    expect(renameCn.code).toBe(0);
+    expect(JSON.parse(renameCn.out)).toMatchObject({
+      alias: "心尺官网",
+      previousAlias: "staging",
+    });
+
+    const listByCn = await execCli(
+      ["list", "--site", "心尺官网", "--config", cfg, "--json"],
+      { cwd: dir, env: {}, fetchImpl: multiFetch },
+    );
+    expect(listByCn.code).toBe(0);
+    expect(JSON.parse(listByCn.out).posts[0].title).toBe("Site B Article");
+
     const renameB = await execCli(
-      ["sites", "alias", "staging", "dev", "--config", cfg, "--json"],
+      ["sites", "alias", "心尺官网", "dev", "--config", cfg, "--json"],
       { cwd: dir, env: {}, fetchImpl: multiFetch },
     );
     expect(renameB.code).toBe(0);
     expect(JSON.parse(renameB.out)).toMatchObject({
       alias: "dev",
-      previousAlias: "staging",
+      previousAlias: "心尺官网",
     });
 
     const clearAlias = await execCli(

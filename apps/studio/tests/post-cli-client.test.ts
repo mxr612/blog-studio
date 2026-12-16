@@ -23,6 +23,7 @@ import {
   defaultConfigPath,
   defaultPreferencesPath,
   defaultWorkspaceDir,
+  findSiteByAlias,
   isLoopbackUrl,
   listSavedSites,
   normalizeBaseUrl,
@@ -1163,17 +1164,28 @@ describe("HTTP client", () => {
     ]);
   });
 
-  it("supports multi-site aliases, ref resolution, immutable config updates, and connection targeting", async () => {
+  it("supports multi-site aliases (including Chinese/Unicode), ref resolution, immutable config updates, and connection targeting", async () => {
     expect(normalizeSiteAlias(undefined)).toBeUndefined();
     expect(normalizeSiteAlias("   ")).toBeUndefined();
     expect(normalizeSiteAlias(" prod-1.uk ")).toBe("prod-1.uk");
-    expect(() => normalizeSiteAlias("-bad")).toThrow(/Invalid site alias/);
-    expect(() => normalizeSiteAlias("has space")).toThrow(/Invalid site alias/);
+    expect(normalizeSiteAlias("  心尺官网  ")).toBe("心尺官网");
+    expect(normalizeSiteAlias("个人   博客")).toBe("个人 博客");
+    expect(normalizeSiteAlias("文枢·测试 (正式)")).toBe("文枢·测试 (正式)");
+    expect(normalizeSiteAlias("e\u0301")).toBe("\u00e9");
+    expect(() => normalizeSiteAlias("-bad")).toThrow(/cannot start with "-"/);
+    expect(() => normalizeSiteAlias("https://a.com")).toThrow(
+      /cannot contain ":\/\/"/,
+    );
+    expect(() => normalizeSiteAlias("line1\nline2")).toThrow(
+      /control characters/,
+    );
+    expect(() => normalizeSiteAlias("中".repeat(41))).toThrow(/at most 40/);
 
     expect(siteHostLabel("https://www.mxr612.io")).toBe("mxr612.io");
     expect(siteHostLabel("http://127.0.0.1:3000")).toBe("127.0.0.1:3000");
     expect(siteHostLabel("https://example.com/blog/")).toBe("example.com/blog");
     expect(siteDisplayName("https://www.mxr612.io", "prod")).toBe("prod");
+    expect(siteDisplayName("https://www.mxr612.io", "个人博客")).toBe("个人博客");
     expect(siteDisplayName("https://www.mxr612.io", null)).toBe("mxr612.io");
 
     let config: StoredCliConfig = { sites: {} };
@@ -1259,10 +1271,23 @@ describe("HTTP client", () => {
 
     expect(listSavedSites(config)).toHaveLength(3);
 
-    // Rename & clear alias, switch default, and remove site
-    const renamed = renameSiteAlias(config, "local4000", "dev");
+    // Rename & clear alias (including Chinese/Unicode), switch default, and remove site
+    const renamedCn = renameSiteAlias(config, "local4000", "心尺 测试站");
+    expect(renamedCn.alias).toBe("心尺 测试站");
+    expect(findSiteByAlias(renamedCn.config.sites, "心尺 测试站")?.url).toBe(
+      "http://127.0.0.1:4000",
+    );
+    expect(resolveSiteRef("心尺 测试站", renamedCn.config)).toMatchObject({
+      url: "http://127.0.0.1:4000",
+      matchedBy: "alias",
+    });
+    expect(() =>
+      assertUniqueAlias(renamedCn.config.sites, "心尺  测试站", "https://www.mxr612.io"),
+    ).toThrow(/already assigned/);
+
+    const renamed = renameSiteAlias(renamedCn.config, "心尺 测试站", "dev");
     expect(renamed.alias).toBe("dev");
-    expect(renamed.previousAlias).toBe("local4000");
+    expect(renamed.previousAlias).toBe("心尺 测试站");
     config = renamed.config;
 
     const switched = switchDefaultSite(config, "dev");

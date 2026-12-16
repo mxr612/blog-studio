@@ -1153,7 +1153,7 @@ const emit = defineEmits<{
   toast: [message: string, kind?: "info" | "error"];
   "open-agent-settings": [];
   "update-agent-permission": [permission: AgentEditPermission];
-  "add-site": [initial?: { url?: string; alias?: string; username?: string }];
+  "add-site": [initial?: { url?: string; username?: string }];
 }>();
 
 const statusTabs: { value: PostStatus; label: string }[] = [
@@ -3854,7 +3854,6 @@ function onAddSiteFromPicker() {
 
 function onAddSiteFromModal(initial?: {
   url?: string;
-  alias?: string;
   username?: string;
 }) {
   addSiteSource = "modal";

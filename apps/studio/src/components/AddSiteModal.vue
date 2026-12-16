@@ -28,7 +28,6 @@
         <div class="modal-body">
           <SiteAuthForm
             :initial-url="initialUrl"
-            :initial-alias="initialAlias"
             :initial-username="initialUsername"
             :start-at-credentials="startAtCredentials"
             url-title=""
@@ -53,13 +52,11 @@ const props = withDefaults(
   defineProps<{
     open: boolean;
     initialUrl?: string;
-    initialAlias?: string;
     initialUsername?: string;
     startAtCredentials?: boolean;
   }>(),
   {
     initialUrl: "",
-    initialAlias: "",
     initialUsername: "admin",
     startAtCredentials: false,
   },

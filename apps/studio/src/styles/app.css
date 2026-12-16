@@ -389,6 +389,60 @@ textarea {
   color: var(--muted);
 }
 
+.rail-site-name-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rail-site-edit-icon {
+  flex-shrink: 0;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.rail-site-name-btn:hover .rail-site-edit-icon,
+.rail-site-name-btn:focus-visible .rail-site-edit-icon {
+  opacity: 0.9;
+}
+
+.rail-site-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.rail-site-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--accent);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.rail-site-rename-btn {
+  flex-shrink: 0;
+  padding: 3px 5px;
+}
+
 .studio-main {
   flex: 1;
   min-width: 0;

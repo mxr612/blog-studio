@@ -348,7 +348,7 @@ const emit = defineEmits<{
   ];
   "discard-draft": [siteUrls: string[]];
   "revert-to-draft": [siteUrls: string[]];
-  "add-site": [initial?: { url?: string; alias?: string; username?: string }];
+  "add-site": [initial?: { url?: string; username?: string }];
 }>();
 
 const checkedUrls = ref<string[]>([]);
@@ -563,7 +563,6 @@ function toggleSite(url: string) {
 function reAuthSite(site: StudioSiteEntry) {
   emit("add-site", {
     url: site.url,
-    alias: site.alias ?? undefined,
     username: site.username ?? undefined,
   });
 }
