@@ -1,5 +1,8 @@
 import { normalizeBodyForCompare } from "@mxr612/blog-cli/draft-compare";
-import { normalizeCitationStyle } from "@mxr612/blog-cli/frontmatter";
+import {
+  computePostSyncHash,
+  normalizeCitationStyle,
+} from "@mxr612/blog-cli/frontmatter";
 
 export function applyAssetMapToBody(body, uploadedAssetMap) {
   if (!body || !uploadedAssetMap || typeof uploadedAssetMap !== "object") {
@@ -41,6 +44,18 @@ export function postsContentDiffers(local, remote) {
       normalizeCitationStyle(remote.citationStyle) ||
     JSON.stringify(local.tags ?? []) !== JSON.stringify(remote.tags ?? [])
   );
+}
+
+/**
+ * Return true when a local post mirror records a `syncedHash` baseline and
+ * every editable content field still matches that baseline hash (meaning the
+ * user has not modified the local file since the last sync/pull/push).
+ */
+export function isLocalFileUntouchedSinceSync(localFile) {
+  if (!localFile || typeof localFile.syncedHash !== "string") return false;
+  const recorded = localFile.syncedHash.trim();
+  if (!recorded) return false;
+  return computePostSyncHash(localFile) === recorded;
 }
 
 /**
@@ -90,11 +105,27 @@ export function computeLocalSyncStateAgainstWorking(
       generation: generationAtScan,
     };
   }
+
+  // 3-way fast-forward: if the local file still matches its recorded syncedHash
+  // baseline, any remote update (body, title, tags, status, summary) can safely
+  // fast-forward the local mirror without clobbering local edits.
+  if (isLocalFileUntouchedSinceSync(localFile)) {
+    return {
+      syncState: "synced",
+      needsWriteWorking: true,
+      generation: generationAtScan,
+    };
+  }
+
+  const workingMs = working.updatedAt ? Date.parse(working.updatedAt) : 0;
+  const localUpdatedMs = localFile.updatedAt
+    ? Date.parse(localFile.updatedAt)
+    : 0;
+  const localTimestampDiffers =
+    Boolean(localFile.updatedAt && working.updatedAt) &&
+    localFile.updatedAt !== working.updatedAt;
+
   if (nonSummaryMatches && !summaryMatches) {
-    const workingMs = working.updatedAt ? Date.parse(working.updatedAt) : 0;
-    const localTimestampDiffers =
-      Boolean(localFile.updatedAt && working.updatedAt) &&
-      localFile.updatedAt !== working.updatedAt;
     const serverStrictlyNewer =
       !Number.isNaN(workingMs) &&
       workingMs > (localFile.mtimeMs || 0) &&
@@ -108,5 +139,28 @@ export function computeLocalSyncStateAgainstWorking(
       };
     }
   }
+
+  // Legacy single-site fallback before syncedHash existed: when disk file has
+  // no syncedHash and the server snapshot is strictly newer than both mtimeMs
+  // and frontmatter updatedAt, fast-forward and stamp syncedHash.
+  const hasRecordedHash =
+    typeof localFile.syncedHash === "string" &&
+    localFile.syncedHash.trim().length > 0;
+  if (
+    !hasRecordedHash &&
+    !options.ignoreStatus &&
+    Boolean(working.updatedAt) &&
+    working.updatedAt !== localFile.updatedAt &&
+    !Number.isNaN(workingMs) &&
+    workingMs > (localFile.mtimeMs || 0) &&
+    (Number.isNaN(localUpdatedMs) || workingMs > localUpdatedMs)
+  ) {
+    return {
+      syncState: "synced",
+      needsWriteWorking: true,
+      generation: generationAtScan,
+    };
+  }
+
   return { syncState: "modified", needsWriteWorking: false };
 }

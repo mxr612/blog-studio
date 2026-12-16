@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  computePostSyncHash,
   decodePostId,
   detectImageMime,
   encodePostId,
@@ -529,5 +530,47 @@ describe("Local image scanner and rewriter", () => {
     expect(rewritten.body).toContain("`![skip-inline](./ignored.png)`");
     expect(rewritten.body).toContain("![skip-fenced](./in-fence.png)");
     expect(rewritten.body).toContain("![ok](https://example.com/a.png)");
+  });
+});
+
+describe("computePostSyncHash and syncedHash frontmatter round-trip", () => {
+  it("computes deterministic sync hashes across CRLF/trailing whitespace and preserves syncedHash", () => {
+    const base = {
+      id: "68c2e1f4a0b1c2d3e4f50001",
+      slug: "hello-world",
+      title: "Hello World",
+      summary: "Short summary",
+      status: "published" as const,
+      tags: ["notes", "dev"],
+      publishedAt: "2026-12-10T08:00:00.000Z",
+      citationStyle: "apa" as const,
+      bibliography: "@article{k,title={T}}",
+      body: "# Heading\n\nBody paragraph.\n",
+      updatedAt: "2026-12-10T09:00:00.000Z",
+    };
+
+    const h1 = computePostSyncHash(base);
+    const h2 = computePostSyncHash({
+      ...base,
+      body: "# Heading\r\n\r\nBody paragraph.   \r\n\r\n",
+      bibliography: "@article{k,title={T}}\r\n\r\n",
+    });
+    expect(h1).toBe(h2);
+    expect(h1).toMatch(/^[0-9a-f]{64}$/);
+
+    const hChanged = computePostSyncHash({ ...base, title: "Edited Title" });
+    expect(hChanged).not.toBe(h1);
+
+    const mdWithoutHash = formatPostMarkdown(base);
+    expect(mdWithoutHash).not.toContain("syncedHash:");
+    expect(extractPostFromMarkdown(mdWithoutHash).syncedHash).toBeUndefined();
+
+    const mdWithHash = formatPostMarkdown({ ...base, syncedHash: h1 });
+    expect(mdWithHash).toContain(`syncedHash: ${h1}`);
+    const parsed = extractPostFromMarkdown(mdWithHash);
+    expect(parsed.syncedHash).toBe(h1);
+    expect(
+      computePostSyncHash({ ...parsed, bibliography: base.bibliography }),
+    ).toBe(h1);
   });
 });

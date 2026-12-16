@@ -64,6 +64,7 @@ import {
   writeStudioPreferences,
 } from "@mxr612/blog-cli/config";
 import {
+  computePostSyncHash,
   detectImageMime,
   extractPostFromMarkdown,
   findLocalImages,
@@ -139,6 +140,7 @@ import {
 import {
   applyAssetMapToBody,
   computeLocalSyncStateAgainstWorking,
+  isLocalFileUntouchedSinceSync,
   postsContentDiffers,
 } from "./post-sync-compare.mjs";
 import {
@@ -894,14 +896,19 @@ async function scanLocalPosts(dir) {
 }
 
 async function writeLocalPostFile(filePath, post, options = {}) {
+  const postToWrite = options.markSynced
+    ? { ...post, syncedHash: computePostSyncHash(post) }
+    : options.clearSyncedHash
+      ? { ...post, syncedHash: undefined }
+      : post;
   await mkdir(path.dirname(filePath), { recursive: true });
   markSelfWrite(filePath);
-  await writeFile(filePath, formatPostMarkdown(post), "utf8");
+  await writeFile(filePath, formatPostMarkdown(postToWrite), "utf8");
   if (options.skipBibWrite !== true) {
     const bibPath = sidecarBibPathForMarkdown(filePath);
     const bibText =
-      typeof post?.bibliography === "string"
-        ? post.bibliography.replace(/\r\n?/g, "\n").trim()
+      typeof postToWrite?.bibliography === "string"
+        ? postToWrite.bibliography.replace(/\r\n?/g, "\n").trim()
         : "";
     markSelfWrite(bibPath);
     if (bibText) {
@@ -981,16 +988,17 @@ async function writeLocalSummaryIfUnchanged({
 }) {
   if (!localFilePath || !summary) return false;
   if (localEditGeneration(localFilePath) !== editGeneration) return false;
-  const current = extractPostFromMarkdown(await readFile(localFilePath, "utf8"));
+  const current = await readLocalPostFile(localFilePath);
   const currentSummary = (current.summary ?? "").trim();
   const expectedPrev = String(previousSummary ?? "").trim();
   if (currentSummary === summary.trim()) return true;
   if (currentSummary && currentSummary !== expectedPrev) return false;
+  const wasUntouched = isLocalFileUntouchedSinceSync(current);
   const wrote = await writeLocalPostFileIfUnchanged(
     localFilePath,
     { ...current, summary },
     editGeneration,
-    { skipBibWrite: true },
+    { skipBibWrite: true, markSynced: wasUntouched },
   );
   if (
     wrote &&
@@ -1595,6 +1603,7 @@ async function autoSyncLocalDrafts(
           local.filePath,
           enriched,
           editGeneration,
+          { markSynced: true },
         );
         if (!wrote && enriched.id) {
           // The editor saved newer content meanwhile; keep it, but record the
@@ -1630,10 +1639,11 @@ async function autoSyncLocalDrafts(
           : 0;
         const shouldPushLocal =
           hasLocalImgs ||
-          !unpackedRemote.updatedAt ||
-          !fresh.updatedAt ||
-          fresh.updatedAt === unpackedRemote.updatedAt ||
-          local.mtimeMs > remoteTime;
+          (!isLocalFileUntouchedSinceSync(fresh) &&
+            (!unpackedRemote.updatedAt ||
+              !fresh.updatedAt ||
+              fresh.updatedAt === unpackedRemote.updatedAt ||
+              local.mtimeMs > remoteTime));
         if (!shouldPushLocal) continue;
 
         const { body: uploadedBody } = await uploadRelativeImages(
@@ -1660,6 +1670,7 @@ async function autoSyncLocalDrafts(
           local.filePath,
           enriched,
           editGeneration,
+          { markSynced: true },
         );
         remotePosts[remoteIdx] = enriched;
         continue;
@@ -1684,10 +1695,11 @@ async function autoSyncLocalDrafts(
       const workingTime = working.updatedAt ? Date.parse(working.updatedAt) : 0;
       const shouldPushLocal =
         hasLocalImgs ||
-        !working.updatedAt ||
-        !fresh.updatedAt ||
-        fresh.updatedAt === working.updatedAt ||
-        local.mtimeMs > workingTime;
+        (!isLocalFileUntouchedSinceSync(fresh) &&
+          (!working.updatedAt ||
+            !fresh.updatedAt ||
+            fresh.updatedAt === working.updatedAt ||
+            local.mtimeMs > workingTime));
       if (!shouldPushLocal) continue;
 
       const { body: uploadedBody } = await uploadRelativeImages(
@@ -1737,6 +1749,7 @@ async function autoSyncLocalDrafts(
         local.filePath,
         nextWorking,
         editGeneration,
+        { markSynced: !unsupportedDraftSummarySites.has(siteUrl) },
       );
       remotePosts[remoteIdx] = enriched;
     } catch (error) {
@@ -2917,6 +2930,7 @@ function registerIpcHandlers() {
               resolvedPath,
               enriched,
               editGeneration,
+              { markSynced: true },
             );
           }
         } catch (error) {
@@ -2985,10 +2999,11 @@ function registerIpcHandlers() {
             const shouldPush =
               hasLocalImgs ||
               needsSlugAlign ||
-              !unpackedRemote.updatedAt ||
-              !local.updatedAt ||
-              local.updatedAt === unpackedRemote.updatedAt ||
-              local.mtimeMs > remoteTime;
+              (!isLocalFileUntouchedSinceSync(local) &&
+                (!unpackedRemote.updatedAt ||
+                  !local.updatedAt ||
+                  local.updatedAt === unpackedRemote.updatedAt ||
+                  local.mtimeMs > remoteTime));
             if (!shouldPush) continue;
 
             const prepared = await prepareBodyForSite({
@@ -3050,6 +3065,7 @@ function registerIpcHandlers() {
                 resolvedPath,
                 enriched,
                 editGeneration,
+                { markSynced: true },
               );
             }
           } else {
@@ -3081,10 +3097,11 @@ function registerIpcHandlers() {
               : 0;
             const shouldPush =
               hasLocalImgs ||
-              !working.updatedAt ||
-              !local.updatedAt ||
-              local.updatedAt === working.updatedAt ||
-              local.mtimeMs > workingTime;
+              (!isLocalFileUntouchedSinceSync(local) &&
+                (!working.updatedAt ||
+                  !local.updatedAt ||
+                  local.updatedAt === working.updatedAt ||
+                  local.mtimeMs > workingTime));
             if (!shouldPush) continue;
 
             const prepared = await prepareBodyForSite({
@@ -3158,6 +3175,7 @@ function registerIpcHandlers() {
                 resolvedPath,
                 workingAfter,
                 editGeneration,
+                { markSynced: !unsupportedDraftSummarySites.has(siteUrl) },
               );
             }
           }
@@ -3544,6 +3562,7 @@ function registerIpcHandlers() {
                   String(localFile.summary ?? "").trim() ===
                     String(record.enrichment.baseSummary ?? "").trim()),
             );
+            const isMultiSiteRecord = Object.keys(record.bindings).length > 1;
             const cmp = computeLocalSyncStateAgainstWorking(
               localFile,
               working,
@@ -3551,24 +3570,33 @@ function registerIpcHandlers() {
               {
                 cachedBindingUpdatedAt: cachedBinding.updatedAt,
                 uploadedAssetMap: record.uploadedAssets?.[siteUrl],
-                ignoreStatus: true,
+                ignoreStatus: isMultiSiteRecord,
                 mirroredAiSummary,
               },
             );
             syncState = cmp.syncState;
             if (cmp.needsWriteWorking) {
-              if (Object.keys(record.bindings).length === 1) {
+              if (!isMultiSiteRecord) {
                 try {
                   const wrote = await writeLocalPostFileIfUnchanged(
                     localFile.filePath,
                     working,
                     cmp.generation,
+                    { markSynced: true },
                   );
                   syncState = wrote ? "synced" : "modified";
                   if (wrote) {
+                    localFile.title = working.title ?? "";
                     localFile.summary = working.summary ?? "";
+                    localFile.body = working.body ?? "";
+                    localFile.status = working.status ?? "draft";
+                    localFile.tags = working.tags ?? [];
+                    localFile.publishedAt = working.publishedAt ?? null;
+                    localFile.bibliography = working.bibliography ?? "";
+                    localFile.citationStyle = working.citationStyle ?? "apa";
                     localFile.updatedAt =
                       working.updatedAt ?? localFile.updatedAt;
+                    localFile.syncedHash = computePostSyncHash(working);
                   }
                 } catch {
                   syncState = "modified";
@@ -3954,19 +3982,23 @@ function registerIpcHandlers() {
               { slug: sharedSlug, title: seedEntry.working.title || "post" },
               localUsedNames,
             );
-            await writeLocalPostFile(targetPath, {
-              title: seedEntry.working.title ?? "",
-              summary: seedEntry.working.summary ?? "",
-              body: seedEntry.working.body ?? "",
-              status: seedEntry.working.status ?? "draft",
-              tags: seedEntry.working.tags ?? [],
-              publishedAt: seedEntry.working.publishedAt ?? null,
-              bibliography: seedEntry.working.bibliography ?? "",
-              citationStyle: normalizeCitationStyle(
-                seedEntry.working.citationStyle,
-              ),
-              updatedAt: seedEntry.working.updatedAt,
-            });
+            await writeLocalPostFile(
+              targetPath,
+              {
+                title: seedEntry.working.title ?? "",
+                summary: seedEntry.working.summary ?? "",
+                body: seedEntry.working.body ?? "",
+                status: seedEntry.working.status ?? "draft",
+                tags: seedEntry.working.tags ?? [],
+                publishedAt: seedEntry.working.publishedAt ?? null,
+                bibliography: seedEntry.working.bibliography ?? "",
+                citationStyle: normalizeCitationStyle(
+                  seedEntry.working.citationStyle,
+                ),
+                updatedAt: seedEntry.working.updatedAt,
+              },
+              { markSynced: true },
+            );
             consumedLocalPaths.add(path.resolve(targetPath));
             const extracted = await readLocalPostFile(targetPath);
             localFile = {
@@ -4126,6 +4158,7 @@ function registerIpcHandlers() {
                   existingLocal.filePath,
                   working,
                   cmp.generation,
+                  { markSynced: true },
                 );
                 syncState = wrote ? "synced" : "modified";
               } catch {
@@ -4139,7 +4172,9 @@ function registerIpcHandlers() {
                 working,
                 usedNames,
               );
-              await writeLocalPostFile(targetPath, working);
+              await writeLocalPostFile(targetPath, working, {
+                markSynced: true,
+              });
               localFilePath = targetPath;
               localFilename = path.basename(targetPath);
               consumedLocalPaths.add(path.resolve(targetPath));
@@ -5037,10 +5072,18 @@ function registerIpcHandlers() {
                 citationStyle: normalizeCitationStyle(input?.citationStyle),
                 updatedAt: primaryEnriched.updatedAt,
               };
+        const allSitesSucceeded =
+          results.length > 0 && succeeded.length === results.length;
+        const canMarkSynced = Boolean(
+          allSitesSucceeded &&
+            ((isSingleSiteNow && (!ownerSiteUrl || ownerHit)) ||
+              allSucceededBodiesUnified),
+        );
         localWriteSkipped = !(await writeLocalPostFileIfUnchanged(
           targetLocalPath,
           postToWrite,
           editGeneration,
+          canMarkSynced ? { markSynced: true } : { clearSyncedHash: true },
         ));
         if (
           unifiedPreparedBody !== null &&
@@ -5437,6 +5480,7 @@ function registerIpcHandlers() {
             targetLocalPath,
             enriched,
             editGeneration,
+            { markSynced: true },
           );
           if (prepared.rewrittenCount > 0) {
             rewrittenBody = enriched.body;
@@ -6148,10 +6192,18 @@ function registerIpcHandlers() {
                 citationStyle: normalizeCitationStyle(input?.citationStyle),
                 updatedAt: primary.working.updatedAt,
               };
+        const canMarkSynced = Boolean(
+          results.length > 0 &&
+            succeeded.length === results.length &&
+            isSingleSite &&
+            (!ownerSiteUrl || ownerHit) &&
+            !primary.summaryUnsupported,
+        );
         localWriteSkipped = !(await writeLocalPostFileIfUnchanged(
           targetLocalPath,
           postToWrite,
           editGeneration,
+          canMarkSynced ? { markSynced: true } : { clearSyncedHash: true },
         ));
         if (
           isSingleSite &&
@@ -6386,7 +6438,11 @@ function registerIpcHandlers() {
         Object.keys(committedRecord.bindings ?? {}).length <= 1;
       if (validatedLocalPath) {
         if (isSingleSite && (!ownerSiteUrl || ownerSiteUrl === primary.siteUrl)) {
-          await writeLocalPostFile(validatedLocalPath, primary.enriched);
+          await writeLocalPostFile(
+            validatedLocalPath,
+            primary.enriched,
+            errors.length === 0 ? { markSynced: true } : { clearSyncedHash: true },
+          );
         } else {
           const ownerBinding = ownerSiteUrl
             ? committedRecord?.bindings?.[ownerSiteUrl]
@@ -6551,6 +6607,7 @@ function registerIpcHandlers() {
             targetLocalPath,
             working,
             editGeneration,
+            summaryUnsupported ? { clearSyncedHash: true } : { markSynced: true },
           ));
         }
         if (
@@ -6621,7 +6678,9 @@ function registerIpcHandlers() {
             enriched,
             await listUsedFilenames(workspaceDir),
           );
-        await writeLocalPostFile(targetLocalPath, enriched);
+        await writeLocalPostFile(targetLocalPath, enriched, {
+          markSynced: true,
+        });
         const binding = buildSiteBindingFromRemote(
           { url: conn.baseUrl, alias: conn.siteAlias ?? null },
           enriched,
@@ -6730,6 +6789,7 @@ function registerIpcHandlers() {
             targetLocalPath,
             enriched,
             editGeneration,
+            { markSynced: true },
           ));
         }
         if (
@@ -6811,16 +6871,22 @@ function registerIpcHandlers() {
           await listUsedFilenames(localWorkspaceDir),
         );
     let nextPost = post;
-    if (!post.id && input?.filePath) {
-      // Never drop an id that a background sync stamped into the file while
-      // the editor still thought the post was local-only: losing it would make
-      // the next sync create a duplicate post.
+    if (input?.filePath) {
+      // Never drop an id that a background sync stamped into the file, or the
+      // recorded syncedHash baseline used for 3-way fast-forward vs conflict detection.
       try {
         const onDisk = extractPostFromMarkdown(
           await readFile(targetPath, "utf8"),
         );
-        if (onDisk.id) {
-          nextPost = { ...post, id: onDisk.id, slug: post.slug || onDisk.slug };
+        if (onDisk.id && !nextPost.id) {
+          nextPost = {
+            ...nextPost,
+            id: onDisk.id,
+            slug: nextPost.slug || onDisk.slug,
+          };
+        }
+        if (onDisk.syncedHash && nextPost.syncedHash === undefined) {
+          nextPost = { ...nextPost, syncedHash: onDisk.syncedHash };
         }
       } catch {
         // New file
