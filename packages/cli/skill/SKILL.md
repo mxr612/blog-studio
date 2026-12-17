@@ -273,7 +273,7 @@ WeChat Official Accounts (`wechat://<id>`) live alongside Blog Studio sites in t
 
 ```bash
 # 1. Connect an Official OpenAPI account (optionally with an HTTPS IP-whitelist relay)
-blog-studio login --provider wechat --app-id wx1234567890abcdef --app-secret "<secret>" --alias wxpub --proxy-url https://relay.example.com --author "Author" --theme lapis --json
+blog-studio login --provider wechat --app-id "<app-id>" --app-secret "<secret>" --alias wxpub --proxy-url https://relay.example.com --author "Author" --theme lapis --json
 
 # 2. Render Markdown to WeChat inline-styled HTML offline (themes: classic, lapis, warm, minimal, academic)
 blog-studio wechat render ./post.md --theme lapis --out ./post-wechat.html --json
