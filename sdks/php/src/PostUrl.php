@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace BlogStudio\Blog;
 
 /**
- * Pure-PHP Base58 ObjectId codec and deferred slug helpers for Protocol v2.
+ * Pure-PHP Base58 ObjectId codec and deferred slug helpers for Protocol v3.
  */
 final class PostUrl
 {

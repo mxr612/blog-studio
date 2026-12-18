@@ -2,7 +2,7 @@
   "name": "@mxr612/blog-studio",
   "private": true,
   "version": "3.2.0",
-  "description": "Local-first desktop writing studio for Blog Studio Protocol v2",
+  "description": "Local-first desktop writing studio for Blog Studio Protocol v3 and WeChat Official Accounts",
   "author": "mxr612 & contributors",
   "homepage": "https://github.com/mxr612/blog-studio",
   "license": "MIT",
@@ -148,7 +148,7 @@
       "desktop": {
         "entry": {
           "Name": "Blog Studio",
-          "Comment": "Local-first desktop writing studio for Blog Studio Protocol v2",
+          "Comment": "Local-first desktop writing studio for Blog Studio Protocol v3 and WeChat Official Accounts",
           "StartupWMClass": "blog-studio"
         }
       },

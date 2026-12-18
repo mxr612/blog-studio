@@ -79,7 +79,7 @@ function buildError(
 }
 
 /**
- * Create a lightweight typed HTTP client for Blog Studio Protocol v2 public endpoints.
+ * Create a lightweight typed HTTP client for Blog Studio Protocol v3 public endpoints.
  */
 export function createPublicBlogClient(
   options: PublicBlogClientOptions = {},

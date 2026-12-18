@@ -6,7 +6,7 @@
     <a href="https://github.com/mxr612/blog-studio/releases/latest">Download Desktop App</a> ·
     <a href="https://www.mxr612.io/en/works/blog-studio">Showcase</a> ·
     <a href="https://www.npmjs.com/package/@mxr612/blog-cli">CLI on npm</a> ·
-    <a href="./docs/protocol-v2.md">Protocol v3 Spec</a>
+    <a href="./docs/protocol.md">Protocol v3 Spec</a>
   </p>
   <p><strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a></p>
 </div>
@@ -88,11 +88,12 @@ blog-studio skill install
 blog-studio login --url https://your-blog.example --alias blog --token "<token>"
 ```
 
-### Connect a Website Backend
+### Connect a Website Backend & Docs
 
 - [TypeScript SDK guide (`@mxr612/blog-sdk`)](./packages/sdk/README.md)
 - [PHP SDK guide (`mxr612/blog-php-sdk`)](./sdks/php/README.md)
-- [Blog Studio Protocol v3 Specification](./docs/protocol-v2.md)
+- [Blog Studio Protocol v3 Specification](./docs/protocol.md)
+- [Documentation Map](./docs/README.md)
 
 ## Packages & Local Development
 
@@ -118,12 +119,12 @@ pnpm studio:start
 <details>
 <summary>Release CI/CD, Package Distribution & Compatibility</summary>
 
-- **Package scope & legacy compatibility**: Packages are published under `@mxr612/*` on npm (`@mxr612/blog-sdk`, `@mxr612/blog-cli`, `@mxr612/blog-php-sdk`) and `mxr612/blog-php-sdk` on Composer. Both SDKs keep `Blog Studio` / `BlogStudio\Blog` branding and backward compatibility with legacy `X-Mxr612-*` headers and `NUXT_ADMIN_*` environment variables. See [`docs/rebranding-checklist.md`](./docs/rebranding-checklist.md) when customizing brand strings.
+- **Package scope & legacy compatibility**: Packages are published under `@mxr612/*` on npm (`@mxr612/blog-sdk`, `@mxr612/blog-cli`, `@mxr612/blog-php-sdk`) and `mxr612/blog-php-sdk` on Composer. Both SDKs keep `Blog Studio` / `BlogStudio\Blog` branding and backward compatibility with legacy `X-Mxr612-*` headers, while the CLI keeps fallback support for legacy `NUXT_ADMIN_*` local `.env` variables. See [`docs/rebranding-checklist.md`](./docs/rebranding-checklist.md) when customizing brand strings.
 - **Release workflow**: Pushing a `v<version>` tag (or triggering the **Release** workflow manually in GitHub Actions) runs JS/TS/PHP checks, publishes npm packages with OIDC Trusted Publishing provenance (or `NPM_TOKEN`), builds macOS (`arm64` + `x64`), Windows (`x64` NSIS + portable), and Linux (`x64` + `arm64` AppImage/deb) installers via `electron-builder`, and attaches them with `SHA256SUMS.txt` to the GitHub Release. Unsigned macOS builds are ad-hoc signed via [`apps/studio/scripts/after-pack.mjs`](./apps/studio/scripts/after-pack.mjs).
 
 ```bash
-git tag v3.2.0
-git push origin v3.2.0
+git tag v<version>
+git push origin v<version>
 ```
 
 </details>

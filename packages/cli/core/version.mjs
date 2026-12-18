@@ -499,8 +499,8 @@ function safeRealpath(targetPath) {
 /**
  * Detect how the active `assetsRoot` is running:
  * - `"app"`: inside a packaged macOS `.app/Contents/Resources`
- * - `"managed"`: inside `~/.local/share/mxr612` (or custom `managedRoot`)
- * - `"repo"`: local source repository checkout (`<repo>/studio`)
+ * - `"managed"`: inside `~/.local/share/blog-studio` (or custom `managedRoot`)
+ * - `"repo"`: local source repository checkout (`<repo>/packages/cli` or `<repo>/apps/studio`)
  * - `"custom"`: standalone custom directory
  * @param {string} assetsRoot
  * @param {{

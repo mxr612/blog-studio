@@ -10,6 +10,7 @@
     "posts.hidden",
     "comments.multiStatus",
     "comments.spamRules",
+    "links.crud",
     "backups.s3",
     "cli.manifest",
     "cli.bundle",

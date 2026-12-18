@@ -1,27 +1,30 @@
 # Blog Studio Protocol v3 Specification
 
+> Protocol Version: `3` · Min CLI Version: `3.0.0` · Source of truth: [`packages/cli/core/version.json`](../packages/cli/core/version.json)
+
 This specification defines the wire contract implemented by `apps/studio`, `@mxr612/blog-cli`, `@mxr612/blog-sdk`, `@mxr612/blog-sdk/server`, and `mxr612/blog-php-sdk`.
 
 ## 1. Versioning & Compatibility Headers
 
-All `/api/admin/*` responses (including `401` and `4xx` errors) emit version headers:
+All `/api/admin/*` responses (including `401` and `4xx` errors) emit `Cache-Control: no-store` and version headers:
 
 - Primary headers:
-  - `X-Blog-Studio-Cli-Version` (e.g. `3.0.0`)
-  - `X-Blog-Studio-Min-Cli-Version` (e.g. `3.0.0`)
+  - `X-Blog-Studio-Cli-Version` (e.g. `3.x.y`)
+  - `X-Blog-Studio-Min-Cli-Version` (`3.0.0`)
   - `X-Blog-Studio-Protocol-Version` (`3`)
 - Legacy dual headers (when `emitLegacyHeaders` is enabled):
   - `X-Mxr612-Cli-Version`
   - `X-Mxr612-Min-Cli-Version`
   - `X-Mxr612-Protocol-Version`
 
-Clients check both prefixes using `readProtocolHeader`.
+Clients check both prefixes using `readProtocolHeader` (`@mxr612/blog-cli/brand`) or `readProtocolHeaders` (`@mxr612/blog-sdk`).
 
 ## 2. Authentication & Rate Limiting
 
 - **Authentication & Optional Rate Limiting**:
   - **Bearer API Token**: `Authorization: Bearer <token>` verified via constant-time equality.
-  - **Session Cookie**: `POST /api/admin/login` (`{ username, password }`) sets an HMAC-SHA256 signed `HttpOnly; SameSite=Lax; Path=/` cookie named `admin_session` (7-day TTL). Hosts may inject rate limiting via router hooks (`checkRateLimit` / `clearRateLimit`).
+  - **Session Cookie**: `POST /api/admin/login` (`{ username, password }`) sets an HMAC-SHA256 signed `admin_session` cookie (7-day TTL, `Max-Age=604800`, `HttpOnly; Path=/`, `SameSite=Strict` in the TypeScript SDK or `SameSite=Lax` in the PHP SDK, and `Secure` over HTTPS). Hosts may inject rate limiting via router hooks (`checkRateLimit` / `clearRateLimit`).
+  - **Sliding Session Refresh**: When a valid `admin_session` cookie is at least 24 hours old (and still within the 7-day TTL), authenticated non-`401` `/api/admin/*` responses emit a refreshed `Set-Cookie` header (with `Cache-Control: no-store`), and clients persist the newer cookie.
   - **Logout**: `POST /api/admin/logout` clears `admin_session`.
 
 ## 3. Site Features & Manifest
@@ -29,9 +32,9 @@ Clients check both prefixes using `readProtocolHeader`.
 - `GET /api/admin/cli/manifest` returns:
   - `version`, `protocolVersion`, `minCliVersion`
   - `features`: `{ posts: boolean, comments: boolean, links: boolean }`
-  - `capabilities`: feature-filtered capability identifiers (`posts.*`, `comments.*`, `links.*`, `cli.*`)
+  - `capabilities`: feature-filtered capability identifiers (`posts.*`, `comments.*`, `links.*`, `cli.*`, plus host-optional `backups.*`)
   - `bundleSha256`, `skillSha256`, `files` (empty when CLI self-update bundles are not hosted)
-- `GET /api/admin/cli/bundle` returns the signed bundle payload or `501` if unhosted.
+- `GET /api/admin/cli/bundle` returns the signed bundle payload or `501` if unhosted (optional in the TypeScript SDK via `cliBundle.files`; always `501` in the PHP SDK).
 - Disabled modules return `404`:
   ```json
   {
@@ -46,6 +49,9 @@ Clients check both prefixes using `readProtocolHeader`.
 - **Statuses**: `draft`, `published`, `hidden` (direct-link only, excluded from public listings & RSS), `archived`.
 - **Deferred Slugs**: `draft` posts start with `draft-<uuid>`. On first transition to a live status (`published` or `hidden`), the slug resolves to `<title-slug>-<8hex>`.
 - **Canonical Public IDs**: 24-hex ObjectIds encode deterministically into 17-character Base58 prefixes via `/api/posts/<base58>-<title-slug>` (or `/api/posts/<slug>` fallback). `<title-slug>` prefers a ready English translation title (`translations.en.title`) before falling back to `title` and `"post"`, and public post responses include `publicSlug` (`<base58>-<title-slug>`) for consistent cross-locale URLs.
+- **Public Endpoints** (`posts` feature):
+  - `GET /api/posts` (`?page=&locale=`): paginated list of published posts.
+  - `GET /api/posts/:slug` (`?locale=`): single live post with localized fields and host-rendered `body`.
 - **Admin Endpoints** (`posts` feature):
   - `GET /api/admin/posts`, `POST /api/admin/posts`
   - `GET /api/admin/posts/:id`, `PUT /api/admin/posts/:id`, `DELETE /api/admin/posts/:id` (archives)
@@ -72,6 +78,7 @@ Clients check both prefixes using `readProtocolHeader`.
 ## 6. Comments, Host Anti-Spam Verification & Spam Rules
 
 - Anti-spam challenges (such as PoW `/api/comments/challenge`, Turnstile, or rate limits) are host responsibilities. Hosts may pass a `verifyCommentSubmission` callback and `checkRateLimit` hook to the SDK router.
+- `GET /api/posts/:slug/comments`: lists approved public comments for the post.
 - `POST /api/posts/:slug/comments`: enforces honeypot (`subject`), email/URL format validation, optional host verification/rate limits, and stored spam rules.
 - `GET /api/admin/comments`, `PATCH /api/admin/comments/:id` (`status`, optional `reply`), `GET|POST /api/admin/comment-spam-rules`, `DELETE /api/admin/comment-spam-rules/:id`. Marking `spam` extracts email & non-self domains and cascades across matching comments.
 
@@ -79,3 +86,11 @@ Clients check both prefixes using `readProtocolHeader`.
 
 - Public: `GET /api/links` (active links sorted by `sort ASC, name ASC`).
 - Admin (`links` feature): `GET|POST /api/admin/links`, `PUT|DELETE /api/admin/links/:id`. Duplicate URLs return `409`.
+
+## 8. Optional Host Extensions (Backups)
+
+- Sites that advertise the `backups.s3` capability expose:
+  - `GET /api/admin/backups`, `POST /api/admin/backups`
+  - `GET /api/admin/backups/:name`, `DELETE /api/admin/backups/:name`
+  - `POST /api/admin/backups/:name/restore`
+- These endpoints are supported by `@mxr612/blog-cli` (`blog-studio backup ...`) and implemented by host applications rather than the default storage-agnostic TypeScript and PHP SDK routers.

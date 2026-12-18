@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace BlogStudio\Blog\Storage;
 
 /**
- * Storage contract for Protocol v2 posts, comments, spam rules, friend links, and metadata.
+ * Storage contract for Protocol v3 posts, comments, spam rules, friend links, and metadata.
  */
 interface BlogStorageInterface
 {

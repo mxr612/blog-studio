@@ -172,7 +172,7 @@ export const zh = {
   "siteAuth.passwordTab": "账号密码",
   "siteAuth.username": "管理员用户名",
   "siteAuth.password": "密码",
-  "siteAuth.tokenPlaceholder": "服务端 NUXT_ADMIN_API_TOKEN",
+  "siteAuth.tokenPlaceholder": "服务端 BLOG_ADMIN_API_TOKEN",
   "siteAuth.loggingIn": "登录中...",
   "siteAuth.loginBtn": "登录",
   "siteAuth.invalidToken": "API Token 无效或未授权",

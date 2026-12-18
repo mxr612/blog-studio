@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace BlogStudio\Blog;
 
 /**
- * Comment spam signal extraction and rule matching for Protocol v2.
+ * Comment spam signal extraction and rule matching for Protocol v3.
  */
 final class CommentSpam
 {

@@ -1,6 +1,6 @@
 /**
  * Markdown + YAML frontmatter codec, URL/ID helpers, and image scanners
- * shared by the `scripts/posts` CLI and reusable by local desktop editors.
+ * shared by the `blog-studio` CLI and reusable by local desktop editors.
  */
 
 import { createHash } from "node:crypto";

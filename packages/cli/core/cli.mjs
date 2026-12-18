@@ -117,7 +117,7 @@ export const CLI_SCHEMA = {
   minCliVersion: BUNDLED_VERSION_INFO.minCliVersion,
   capabilities: BUNDLED_VERSION_INFO.capabilities,
   description:
-    "Unified article, comment, link, and Desktop Studio CLI for Blog Studio Protocol v2 sites",
+    "Unified article, comment, link, WeChat, and Desktop Studio CLI for Blog Studio Protocol v3 sites",
   exitCodes: {
     0: "Success",
     1: "Runtime, network, or server error",
@@ -291,6 +291,10 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
+        "--author",
+        "--theme",
+        "--cover",
+        "--source-url",
         "--wechat-publish",
         "--wechat-mass",
         "--send-ignore-reprint",
@@ -321,6 +325,10 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
+        "--author",
+        "--theme",
+        "--cover",
+        "--source-url",
         "--wechat-publish",
         "--wechat-mass",
         "--send-ignore-reprint",
@@ -349,6 +357,10 @@ export const CLI_SCHEMA = {
         "--stdin-json",
         "--json-file",
         "--upload-images",
+        "--author",
+        "--theme",
+        "--cover",
+        "--source-url",
         "--wechat-mass",
         "--send-ignore-reprint",
         "--confirm",
@@ -458,6 +470,10 @@ export const CLI_SCHEMA = {
         "--upload-images",
         "--force",
         "--no-writeback",
+        "--author",
+        "--theme",
+        "--cover",
+        "--source-url",
         "--wechat-publish",
         "--wechat-mass",
         "--send-ignore-reprint",
@@ -607,7 +623,7 @@ export const CLI_SCHEMA = {
     },
     upgrade: {
       summary:
-        "Download, verify, and atomically install the CLI & skill bundle from the active target site",
+        "Download, verify, and atomically install the CLI & skill bundle from the target site",
       aliases: ["cli upgrade"],
       args: [],
       options: [
@@ -683,9 +699,9 @@ Usage:
   ${CLI_NAME} <command> [arguments] [options]
 
 Commands:
-  login                         Save cookie or Bearer token for a site (--alias)
+  login                         Save cookie, Bearer token, or WeChat credentials (--alias, --provider)
   logout [site]                 Remove saved credentials (--all clears all sites)
-  whoami | status               Check active site, auth source, and connectivity
+  whoami | status               Check target site, auth source, and connectivity
   sites <subcmd>                Manage saved sites (list|current|alias|features|remove|add)
   list | ls                     List posts (--status draft,published, --has-draft, --tag, --search)
   get <ref>                     Inspect post by id, Base58 slug/URL, or prefix (--draft shows staged)
@@ -697,7 +713,7 @@ Commands:
   draft <subcmd> <ref>          Manage staged/draft revisions (show|save|publish|discard)
   archive <ref>                 Soft-delete / archive a post (status=archived, CLI still reads)
   translations <get|set> <ref>  Inspect or set post translations & summary (--stdin-json / --json-file)
-  upload <file...>              Upload PNG/JPEG/GIF/WebP images (max 5 MB)
+  upload <file...>              Upload PNG/JPEG/GIF/WebP images (max 5 MB; --thumb for WeChat cover)
   pull [ref]                    Save post(s) to per-site Markdown+Frontmatter folder (--all, --draft)
   push <file...>                Push local Markdown file(s) back to server (--draft stages changes)
   edit <ref>                    Edit a post in $VISUAL / $EDITOR and push changes

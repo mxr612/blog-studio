@@ -173,7 +173,7 @@ export const en: Record<MessageKey, string> = {
   "siteAuth.passwordTab": "Password",
   "siteAuth.username": "Admin username",
   "siteAuth.password": "Password",
-  "siteAuth.tokenPlaceholder": "Server NUXT_ADMIN_API_TOKEN",
+  "siteAuth.tokenPlaceholder": "Server BLOG_ADMIN_API_TOKEN",
   "siteAuth.loggingIn": "Signing in...",
   "siteAuth.loginBtn": "Sign in",
   "siteAuth.invalidToken": "Invalid or unauthorized API token",
