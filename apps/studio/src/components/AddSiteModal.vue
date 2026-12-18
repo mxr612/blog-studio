@@ -13,12 +13,12 @@
       >
         <div class="modal-header">
           <h3 id="add-site-modal-title" class="modal-title">
-            {{ initialUrl ? "重新登录站点" : "添加站点" }}
+            {{ initialUrl ? t("siteModal.relogin") : t("siteModal.add") }}
           </h3>
           <button
             class="btn btn-quiet btn-sm modal-close"
             type="button"
-            aria-label="关闭"
+            :aria-label="t('common.close')"
             @click="emit('close')"
           >
             <X :size="16" aria-hidden="true" />
@@ -46,6 +46,7 @@
 <script setup lang="ts">
 import { X } from "lucide-vue-next";
 import { onBeforeUnmount, watch } from "vue";
+import { t } from "../i18n";
 import type { StudioConfigView, WechatAuthMode } from "../types/studio";
 import SiteAuthForm from "./SiteAuthForm.vue";
 

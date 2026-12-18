@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type {
   AgentComposerAttachmentInput,
   AgentMessageAttachmentView,
@@ -102,7 +103,7 @@ export async function readComposerFiles(
   if (files.length > 0 && remainingSlots === 0) {
     return {
       added: [],
-      error: `最多只能添加 ${MAX_COMPOSER_ATTACHMENTS} 个附件。`,
+      error: t("agent.attachLimit", { max: MAX_COMPOSER_ATTACHMENTS }),
     };
   }
 
@@ -137,11 +138,11 @@ export async function readComposerFiles(
 
     if (isImage) {
       if (file.size <= 0) {
-        errors.push(`图片「${displayName}」为空`);
+        errors.push(t("agent.attachImageEmpty", { name: displayName }));
         continue;
       }
       if (file.size > MAX_COMPOSER_IMAGE_BYTES) {
-        errors.push(`图片「${displayName}」超过 5 MB 限制`);
+        errors.push(t("agent.attachImageTooLarge", { name: displayName }));
         continue;
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -184,7 +185,9 @@ export async function readComposerFiles(
   }
 
   if (overflowNotified) {
-    errors.push(`最多只能添加 ${MAX_COMPOSER_ATTACHMENTS} 个附件，超出的已忽略。`);
+    errors.push(
+      t("agent.attachLimitIgnored", { max: MAX_COMPOSER_ATTACHMENTS }),
+    );
   }
 
   return {

@@ -7,16 +7,16 @@
   >
     <div class="update-banner-head">
       <span class="update-banner-title">
-        <template v-if="state.status === 'downloaded'">新版本已下载</template>
-        <template v-else-if="state.status === 'error'">更新失败</template>
-        <template v-else>发现新版本 v{{ state.latestVersion }}</template>
+        <template v-if="state.status === 'downloaded'">{{ t("update.downloaded") }}</template>
+        <template v-else-if="state.status === 'error'">{{ t("update.failed") }}</template>
+        <template v-else>{{ t("update.available", { version: state.latestVersion ?? "" }) }}</template>
       </span>
       <button
         v-if="state.status !== 'downloading'"
         class="update-banner-close"
         type="button"
-        title="忽略此版本"
-        aria-label="忽略此版本"
+        :title="t('update.dismiss')"
+        :aria-label="t('update.dismiss')"
         @click="dismiss"
       >
         ×
@@ -25,18 +25,18 @@
 
     <p class="update-banner-body">
       <template v-if="state.status === 'downloading'">
-        正在下载 {{ state.asset?.name }}
+        {{ t("update.downloading", { name: state.asset?.name ?? "" }) }}
         <span class="update-banner-muted">{{ progressLabel }}</span>
       </template>
       <template v-else-if="state.status === 'downloaded'">
-        已保存到下载文件夹，按提示完成安装后重启 Blog Studio。
+        {{ t("update.downloadedHint") }}
       </template>
       <template v-else-if="state.status === 'error'">
         {{ state.error }}
       </template>
       <template v-else>
-        当前版本 v{{ state.currentVersion }}<template v-if="publishedLabel">
-          · 发布于 {{ publishedLabel }}</template
+        {{ t("update.currentVersion", { version: state.currentVersion }) }}<template v-if="publishedLabel">
+          {{ t("update.publishedAt", { date: publishedLabel }) }}</template
         >
       </template>
     </p>
@@ -52,20 +52,20 @@
     <div class="update-banner-actions">
       <template v-if="state.status === 'downloading'">
         <button class="btn btn-quiet btn-sm" type="button" @click="cancel">
-          取消
+          {{ t("common.cancel") }}
         </button>
       </template>
       <template v-else-if="state.status === 'downloaded'">
         <button class="btn btn-quiet btn-sm" type="button" @click="reveal">
-          在文件夹中显示
+          {{ t("update.reveal") }}
         </button>
         <button class="btn btn-primary btn-sm" type="button" @click="download">
-          打开安装包
+          {{ t("update.openInstaller") }}
         </button>
       </template>
       <template v-else>
         <button class="btn btn-quiet btn-sm" type="button" @click="openReleasePage">
-          更新说明
+          {{ t("update.releaseNotes") }}
         </button>
         <button
           v-if="state.asset"
@@ -73,7 +73,7 @@
           type="button"
           @click="download"
         >
-          {{ state.status === "error" ? "重试下载" : "下载更新" }}
+          {{ state.status === "error" ? t("update.retryDownload") : t("update.download") }}
           <span class="update-banner-muted-on-accent">{{ sizeLabel }}</span>
         </button>
         <button
@@ -82,7 +82,7 @@
           type="button"
           @click="openReleasePage"
         >
-          前往下载
+          {{ t("update.goDownload") }}
         </button>
       </template>
     </div>
@@ -91,6 +91,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { dateLocale, t } from "../i18n";
 import type { UpdateState } from "../types/studio";
 
 const emit = defineEmits<{
@@ -146,7 +147,7 @@ const publishedLabel = computed(() => {
   const raw = state.value?.publishedAt;
   if (!raw) return "";
   const d = new Date(raw);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString();
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(dateLocale.value);
 });
 
 function onState(next: UpdateState) {
@@ -155,9 +156,13 @@ function onState(next: UpdateState) {
   if (next.status === "checking") return;
   manualCheck = false;
   if (next.status === "up-to-date") {
-    emit("toast", `已是最新版本（v${next.currentVersion}）`);
+    emit("toast", t("update.upToDate", { version: next.currentVersion }));
   } else if (next.status === "error") {
-    emit("toast", `检查更新失败：${next.error ?? "未知错误"}`, "error");
+    emit(
+      "toast",
+      t("update.checkFailed", { error: next.error ?? t("common.unknownError") }),
+      "error",
+    );
   } else if (next.status === "available") {
     // A manual check re-surfaces a previously dismissed version.
     dismissedVersion.value = null;

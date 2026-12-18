@@ -153,7 +153,11 @@ export async function renderStudioPostForWechat(
     visualMap,
     citationLabels,
     referencesHtml,
-    referencesHeading: options.referencesHeading ?? "参考文献",
+    referencesHeading:
+      options.referencesHeading ??
+      (options.citationStyle === "gb-t-7714" || /[\u3400-\u9fff]/.test(body)
+        ? "参考文献"
+        : "References"),
     title: options.title,
     includeTitleHeading: options.includeTitleHeading ?? false,
   });

@@ -13,7 +13,7 @@
       <div class="modal-header">
         <div style="min-width: 0">
           <h3 id="publish-modal-title" class="modal-title">
-            发布设置
+            {{ t("publish.title") }}
           </h3>
           <div
             v-if="postTitle"
@@ -26,7 +26,7 @@
           class="btn btn-quiet btn-sm modal-close"
           type="button"
           :disabled="submitting"
-          aria-label="关闭"
+          :aria-label="t('common.close')"
           @click="onClose"
         >
           <X :size="16" aria-hidden="true" />
@@ -38,9 +38,9 @@
         <div class="field-group">
           <div class="publish-section-head">
             <label class="field-label">
-              发布站点
+              {{ t("publish.sites") }}
               <span v-if="postCapableSites.length > 0" class="muted">
-                （已选 {{ checkedUrls.length }} / {{ postCapableSites.length }}）
+                {{ t("publish.selectedCount", { checked: checkedUrls.length, total: postCapableSites.length }) }}
               </span>
             </label>
             <button
@@ -49,13 +49,13 @@
               :disabled="submitting"
               @click="emit('add-site')"
             >
-              + 添加站点
+              {{ t("common.addSite") }}
             </button>
           </div>
 
           <div v-if="postCapableSites.length === 0" class="publish-empty-sites">
             <div class="muted" style="font-size: 12px; line-height: 1.5">
-              当前还没有已连接的博客站点。添加站点后即可一键发布或同步到多个站点。
+              {{ t("publish.noSites") }}
             </div>
             <button
               class="btn btn-primary btn-sm"
@@ -63,7 +63,7 @@
               :disabled="submitting"
               @click="emit('add-site')"
             >
-              + 添加站点
+              {{ t("common.addSite") }}
             </button>
           </div>
 
@@ -94,8 +94,8 @@
                     >
                       {{
                         site.wechat?.authMode === "web"
-                          ? "公众号 · 扫码"
-                          : "公众号 · API"
+                          ? t("common.wechatQrBadge")
+                          : t("common.wechatApiBadge")
                       }}
                     </span>
                     <span
@@ -112,7 +112,7 @@
                   >
                     {{ siteError(site.url) }}
                     <template v-if="sitePermissionDenied(site.url)">
-                      （个人未认证号可使用「添加站点 → 微信公众号 → 扫码登录」）
+                      {{ t("publish.wechatPersonalTip") }}
                     </template>
                   </div>
                 </div>
@@ -120,23 +120,23 @@
 
               <div class="publish-site-right">
                 <template v-if="site.authType === 'none'">
-                  <span class="badge badge-modified">需登录</span>
+                  <span class="badge badge-modified">{{ t("publish.needsAuth") }}</span>
                   <button
                     class="btn btn-quiet btn-xs"
                     type="button"
                     :disabled="submitting"
                     @click="reAuthSite(site)"
                   >
-                    去登录
+                    {{ t("common.signIn") }}
                   </button>
                 </template>
                 <template v-else>
                   <span
                     v-if="isSiteOffline(site.url)"
                     class="badge badge-modified"
-                    :title="siteStatusMap.get(site.url)?.remoteError || '无法连接到站点'"
+                    :title="siteStatusMap.get(site.url)?.remoteError || t('common.unreachable')"
                   >
-                    离线
+                    {{ t("common.offline") }}
                   </span>
                   <span
                     class="badge"
@@ -150,20 +150,20 @@
           </div>
         </div>
 
-        <!-- 2. 可见性（仅博客站点适用） -->
+        <!-- 2. Visibility (blog sites only) -->
         <div v-if="hasBlogTarget" class="field-group">
           <label class="field-label">
-            可见性
+            {{ t("publish.visibility") }}
             <span
               v-if="hasWechatTarget"
               class="muted"
               style="font-weight: 400"
-            >（仅博客站点生效）</span>
+            >{{ t("publish.blogSitesOnly") }}</span>
           </label>
           <div
             class="segmented segmented-full"
             role="group"
-            aria-label="文章可见性"
+            :aria-label="t('publish.visibilityAria')"
           >
             <button
               :class="{ active: targetStatus === 'published' }"
@@ -172,7 +172,7 @@
               :disabled="submitting"
               @click="targetStatus = 'published'"
             >
-              公开发布
+              {{ t("publish.public") }}
             </button>
             <button
               :class="{ active: targetStatus === 'hidden' }"
@@ -181,32 +181,32 @@
               :disabled="submitting"
               @click="targetStatus = 'hidden'"
             >
-              隐藏发布
+              {{ t("publish.unlisted") }}
             </button>
           </div>
           <div class="muted" style="font-size: 11.5px; margin-top: 2px">
             {{
               targetStatus === "hidden"
-                ? "隐藏文章不会出现在首页与列表，仅可通过直链访问。"
-                : "公开文章将显示在所选站点的文章列表中。"
+                ? t("publish.hiddenHint")
+                : t("publish.publicHint")
             }}
           </div>
         </div>
 
-        <!-- 3. 发布时间（仅博客站点适用） -->
+        <!-- 3. Publish time (blog sites only) -->
         <div v-if="hasBlogTarget" class="field-group">
           <label class="field-label">
-            发布时间
+            {{ t("publish.time") }}
             <span
               v-if="hasWechatTarget"
               class="muted"
               style="font-weight: 400"
-            >（仅博客站点生效）</span>
+            >{{ t("publish.blogSitesOnly") }}</span>
           </label>
           <div
             class="segmented segmented-full"
             role="group"
-            aria-label="发布时间模式"
+            :aria-label="t('publish.timeModeAria')"
           >
             <button
               v-if="hasCheckedLiveBindings"
@@ -216,7 +216,7 @@
               :disabled="submitting"
               @click="selectTimeMode('keep')"
             >
-              保留原时间
+              {{ t("publish.keepTime") }}
             </button>
             <button
               :class="{ active: timeMode === 'now' }"
@@ -225,7 +225,7 @@
               :disabled="submitting"
               @click="selectTimeMode('now')"
             >
-              {{ hasCheckedLiveBindings ? "当前时间" : "立即发布" }}
+              {{ hasCheckedLiveBindings ? t("publish.currentTime") : t("publish.publishNow") }}
             </button>
             <button
               :class="{ active: timeMode === 'custom' }"
@@ -234,7 +234,7 @@
               :disabled="submitting"
               @click="selectTimeMode('custom')"
             >
-              指定 / 定时
+              {{ t("publish.customTime") }}
             </button>
           </div>
 
@@ -246,7 +246,7 @@
                 :disabled="submitting"
                 @click="applyPreset('hour')"
               >
-                1 小时后
+                {{ t("publish.in1Hour") }}
               </button>
               <button
                 class="pill-btn"
@@ -254,7 +254,7 @@
                 :disabled="submitting"
                 @click="applyPreset('tomorrow-morning')"
               >
-                明天 09:00
+                {{ t("publish.tomorrow9") }}
               </button>
               <button
                 class="pill-btn"
@@ -262,7 +262,7 @@
                 :disabled="submitting"
                 @click="applyPreset('next-monday')"
               >
-                下周一 09:00
+                {{ t("publish.nextMonday9") }}
               </button>
             </div>
             <input
@@ -279,17 +279,17 @@
             <div v-else-if="customTimeNote" class="muted" style="font-size: 11.5px">
               {{ customTimeNote }}
               <span v-if="hasOpenApiWechatTarget">
-                （注：公众号不支持定时接口，将立即按下方方式发布。）
+                {{ t("publish.wechatNoSchedule") }}
               </span>
             </div>
           </div>
         </div>
 
-        <!-- 4. 微信公众号发布 -->
+        <!-- 4. WeChat Official Account publishing -->
         <div v-if="hasWechatTarget" class="publish-wechat-section">
           <div class="publish-section-head">
             <span class="field-label" style="color: var(--text)">
-              微信公众号发布
+              {{ t("publish.wechatSection") }}
             </span>
             <button
               class="btn btn-quiet btn-xs"
@@ -297,16 +297,16 @@
               :disabled="submitting"
               @click="emit('open-wechat-preview')"
             >
-              样式与文章设置
+              {{ t("publish.styleAndMeta") }}
             </button>
           </div>
 
           <div v-if="hasOpenApiWechatTarget" class="field-group">
-            <label class="field-label">公众号发布方式</label>
+            <label class="field-label">{{ t("publish.wechatMode") }}</label>
             <div
               class="segmented segmented-full"
               role="group"
-              aria-label="公众号发布方式"
+              :aria-label="t('publish.wechatMode')"
             >
               <button
                 :class="{ active: wechatPublishMode === 'freepublish' }"
@@ -315,7 +315,7 @@
                 :disabled="submitting"
                 @click="wechatPublishMode = 'freepublish'"
               >
-                直接发表
+                {{ t("publish.wechatFreepublish") }}
               </button>
               <button
                 :class="{ active: wechatPublishMode === 'mass' }"
@@ -324,7 +324,7 @@
                 :disabled="submitting"
                 @click="wechatPublishMode = 'mass'"
               >
-                群发推送
+                {{ t("publish.wechatMass") }}
               </button>
             </div>
             <div
@@ -332,14 +332,14 @@
               class="muted"
               style="font-size: 11.5px; line-height: 1.5"
             >
-              直接调用官方发表接口（freepublish/submit）公开到公众号主页，不向粉丝发送消息提醒、不消耗群发额度。
+              {{ t("publish.wechatFreepublishDesc") }}
             </div>
             <div
               v-else
               class="publish-wechat-danger-box"
             >
               <div style="font-weight: 500; color: var(--danger)">
-                将消耗群发额度并向全部粉丝发送推送通知（认证服务号每月 4 次、订阅号每日 1 次），发出后不可修改正文。
+                {{ t("publish.wechatMassDesc") }}
               </div>
               <label class="publish-wechat-check">
                 <input
@@ -347,7 +347,7 @@
                   type="checkbox"
                   :disabled="submitting"
                 />
-                <span>命中原创且允许转载时继续群发</span>
+                <span>{{ t("publish.ignoreReprint") }}</span>
               </label>
               <label class="publish-wechat-check">
                 <input
@@ -355,7 +355,7 @@
                   type="checkbox"
                   :disabled="submitting"
                 />
-                <span>我已确认内容与排版无误，同意立即群发推送给全部粉丝</span>
+                <span>{{ t("publish.confirmMass") }}</span>
               </label>
             </div>
             <div
@@ -363,11 +363,11 @@
               class="muted"
               style="font-size: 11px; line-height: 1.45"
             >
-              注：已勾选的扫码登录公众号仅支持同步到草稿箱，不会触发直接发表或群发。
+              {{ t("publish.wechatMixedWebNote") }}
             </div>
           </div>
           <div v-else class="muted" style="font-size: 11.5px; line-height: 1.45">
-            扫码登录模式仅支持同步到草稿箱，如需直接发表或群发请使用「官方 API」接入。
+            {{ t("publish.wechatWebOnlyNote") }}
           </div>
 
           <div class="publish-wechat-summary">
@@ -384,37 +384,37 @@
             <template
               v-if="hasOpenApiWechatTarget && wechatPublishMode === 'freepublish'"
             >
-              将提交微信审核并公开到公众号主页，可在
+              {{ t("publish.wechatTipFreepublish") }}
             </template>
             <template
               v-else-if="hasOpenApiWechatTarget && wechatPublishMode === 'mass'"
             >
-              若公众号开启了 API 群发安全保护，请在手机微信或
+              {{ t("publish.wechatTipMass") }}
             </template>
             <template v-else>
-              将同步到微信公众号草稿箱，请在
+              {{ t("publish.wechatTipDraft") }}
             </template>
             <button
               class="field-link-btn field-link-inline"
               type="button"
-              title="在浏览器中打开微信公众平台后台"
+              :title="t('publish.openMpBackendTitle')"
               @click="openExternalHttpUrl(WECHAT_MP_CONSOLE_URL)"
             >
-              <span>微信公众平台后台</span>
+              <span>{{ t("common.wechatConsole") }}</span>
               <ArrowUpRight :size="11" aria-hidden="true" />
             </button>
             <template
               v-if="hasOpenApiWechatTarget && wechatPublishMode === 'freepublish'"
             >
-              查看发表记录。
+              {{ t("publish.wechatTipFreepublishEnd") }}
             </template>
             <template
               v-else-if="hasOpenApiWechatTarget && wechatPublishMode === 'mass'"
             >
-              完成安全确认。
+              {{ t("publish.wechatTipMassEnd") }}
             </template>
             <template v-else>
-              确认预览并群发。
+              {{ t("publish.wechatTipDraftEnd") }}
             </template>
           </div>
         </div>
@@ -428,7 +428,7 @@
               :disabled="submitting"
               @click="emit('discard-draft', checkedLiveSiteUrls)"
             >
-              放弃未发布修改
+              {{ t("publish.discardChanges") }}
             </button>
             <button
               v-if="hasCheckedLiveBindings"
@@ -437,7 +437,7 @@
               :disabled="submitting"
               @click="emit('revert-to-draft', checkedLiveSiteUrls)"
             >
-              转为草稿
+              {{ t("posts.revertToDraft") }}
             </button>
           </div>
           <div class="publish-footer-right">
@@ -447,7 +447,7 @@
               :disabled="submitting"
               @click="onClose"
             >
-              取消
+              {{ t("common.cancel") }}
             </button>
             <button
               class="btn btn-primary btn-sm"
@@ -479,8 +479,8 @@ import {
   normalizeWechatThemeId,
   siteDisplayName,
   siteHostLabel,
-  WECHAT_THEMES,
 } from "@mxr612/blog-cli/site-utils";
+import { t, wechatThemeLabel } from "../i18n";
 import type {
   PostSiteBinding,
   PostStatus,
@@ -621,15 +621,16 @@ const wechatSettingsSummary = computed(() => {
   const themeId = normalizeWechatThemeId(
     meta?.theme ?? siteDefaults?.defaultTheme ?? "classic",
   );
-  const themeLabel =
-    WECHAT_THEMES.find((t) => t.id === themeId)?.label ?? "经典阅读";
+  const themeLabel = wechatThemeLabel(themeId);
   const author =
     meta?.author?.trim() || siteDefaults?.defaultAuthor?.trim() || "";
   const cover = meta?.coverImage?.trim() || siteDefaults?.defaultCoverImage?.trim() || "";
   const hasCustomCover = Boolean(cover && cover !== "auto");
   const sourceRaw = String(meta?.contentSourceUrl ?? "").trim();
   const sourceLabel =
-    !sourceRaw || sourceRaw === "auto" ? "原文链接：自动" : "原文链接：自定义";
+    !sourceRaw || sourceRaw === "auto"
+      ? t("publish.sourceAuto")
+      : t("publish.sourceCustom");
   const footnoteEnabled =
     typeof meta?.footnoteLinks === "boolean" ? meta.footnoteLinks : true;
   const openComment =
@@ -641,17 +642,17 @@ const wechatSettingsSummary = computed(() => {
       ? meta.onlyFansCanComment
       : Boolean(siteDefaults?.onlyFansCanComment);
   const commentLabel = !openComment
-    ? "留言：关闭"
+    ? t("publish.commentOff")
     : fansOnly
-      ? "留言：仅粉丝"
-      : "留言：开启";
+      ? t("publish.commentFans")
+      : t("publish.commentOn");
 
   return [
-    `主题：${themeLabel}`,
-    author ? `作者：${author}` : "作者：默认",
-    hasCustomCover ? "封面：已自定义" : "封面：自动",
+    t("publish.metaTheme", { theme: themeLabel }),
+    author ? t("publish.metaAuthor", { author }) : t("publish.metaAuthorDefault"),
+    hasCustomCover ? t("publish.metaCoverCustom") : t("publish.metaCoverAuto"),
     sourceLabel,
-    footnoteEnabled ? "文末脚注：开启" : "文末脚注：关闭",
+    footnoteEnabled ? t("publish.metaFootnotesOn") : t("publish.metaFootnotesOff"),
     commentLabel,
   ];
 });
@@ -862,24 +863,34 @@ function siteActionLabel(siteUrl: string): string {
   if (isWechatSiteUrl(siteUrl)) {
     const site = props.sites.find((s) => s.url === siteUrl);
     if (site?.wechat?.authMode === "openapi") {
-      return wechatPublishMode.value === "mass" ? "群发推送" : "直接发表";
+      return wechatPublishMode.value === "mass"
+        ? t("publish.wechatMass")
+        : t("publish.wechatFreepublish");
     }
     return b &&
       b.status === "draft" &&
       !/^(?:pub:|pub-pending:|mass:)/.test(String(b.postId))
-      ? "更新草稿箱"
-      : "推送草稿箱";
+      ? t("publish.rowUpdateDraftBox")
+      : t("publish.rowPushDraftBox");
   }
   if (b && (b.status === "published" || b.status === "hidden")) {
     if (b.status === "published") {
-      return targetStatus.value === "hidden" ? "更新为隐藏" : "更新已发布";
+      return targetStatus.value === "hidden"
+        ? t("publish.rowUpdateHidden")
+        : t("publish.rowUpdateLive");
     }
-    return targetStatus.value === "published" ? "转为公开发布" : "更新隐藏";
+    return targetStatus.value === "published"
+      ? t("publish.rowSwitchPublic")
+      : t("publish.rowUpdateHidden");
   }
   if (b?.status === "draft") {
-    return targetStatus.value === "hidden" ? "隐藏发布" : "发布草稿";
+    return targetStatus.value === "hidden"
+      ? t("publish.unlisted")
+      : t("publish.rowPublishDraft");
   }
-  return targetStatus.value === "hidden" ? "新建隐藏" : "新建发布";
+  return targetStatus.value === "hidden"
+    ? t("publish.rowCreateHidden")
+    : t("publish.rowCreatePublic");
 }
 
 function siteActionBadgeClass(siteUrl: string): string {
@@ -931,39 +942,39 @@ const customTimeNote = computed(() => {
   const formatted = customTimeInput.value.replace("T", " ");
   if (parsed.getTime() > Date.now()) {
     return targetStatus.value === "hidden"
-      ? `将使用时间 ${formatted} 隐藏发布`
-      : `将于 ${formatted} 自动公开（定时发布）`;
+      ? t("publish.scheduleHiddenSummary", { time: formatted })
+      : t("publish.scheduleLiveSummary", { time: formatted });
   }
-  return `将使用指定时间 ${formatted} 发布`;
+  return t("publish.scheduleCustomSummary", { time: formatted });
 });
 
 const submitLabel = computed(() => {
-  if (props.submitting) return "发布中...";
-  if (checkedUrls.value.length === 0) return "请选择站点";
+  if (props.submitting) return t("posts.publishingBtn");
+  if (checkedUrls.value.length === 0) return t("publish.selectSiteCta");
 
   if (!hasBlogTarget.value && hasWechatTarget.value) {
     if (hasOpenApiWechatTarget.value) {
       return wechatPublishMode.value === "mass"
-        ? "确认并群发给全部粉丝"
-        : "直接发表到公众号";
+        ? t("publish.ctaMassConfirm")
+        : t("publish.ctaFreepublish");
     }
     if (checkedWechatUrls.value.length > 1) {
-      return `同步到 ${checkedWechatUrls.value.length} 个公众号`;
+      return t("publish.ctaSyncWechatMany", { count: checkedWechatUrls.value.length });
     }
     const onlyWx = checkedWechatUrls.value[0];
     const wxBinding = onlyWx ? bindingMap.value.get(onlyWx) : undefined;
     return wxBinding &&
       wxBinding.status === "draft" &&
       !/^(?:pub:|pub-pending:|mass:)/.test(String(wxBinding.postId))
-      ? "更新公众号草稿箱"
-      : "推送到公众号草稿箱";
+      ? t("publish.ctaUpdateWechatDraft")
+      : t("publish.ctaPushWechatDraft");
   }
 
   if (hasBlogTarget.value && hasWechatTarget.value) {
     if (hasOpenApiWechatTarget.value && wechatPublishMode.value === "mass") {
-      return `发布并群发到 ${checkedUrls.value.length} 个站点`;
+      return t("publish.ctaPubAndMassMany", { count: checkedUrls.value.length });
     }
-    return `发布到 ${checkedUrls.value.length} 个站点`;
+    return t("publish.ctaPublishMany", { count: checkedUrls.value.length });
   }
 
   let liveCount = 0;
@@ -976,24 +987,24 @@ const submitLabel = computed(() => {
   const newCount = checkedBlogUrls.value.length - liveCount;
 
   if (newCount > 0 && liveCount > 0) {
-    return `发布 ${newCount} 个并更新 ${liveCount} 个站点`;
+    return t("publish.ctaPubNewAndUpdate", { newCount, liveCount });
   }
   if (newCount > 1) {
-    return `发布到 ${newCount} 个站点`;
+    return t("publish.ctaPublishMany", { count: newCount });
   }
   if (liveCount > 1) {
-    return `更新 ${liveCount} 个站点`;
+    return t("publish.ctaUpdateMany", { count: liveCount });
   }
   if (liveCount === 1 && checkedBlogUrls.value.length === 1) {
     const onlyUrl = checkedBlogUrls.value[0];
     const only = onlyUrl ? bindingMap.value.get(onlyUrl) : undefined;
     if (targetStatus.value === "hidden" && only?.status !== "hidden") {
-      return "更新为隐藏";
+      return t("publish.rowUpdateHidden");
     }
     if (targetStatus.value === "published" && only?.status === "hidden") {
-      return "转为公开发布";
+      return t("publish.rowSwitchPublic");
     }
-    return "保存并更新";
+    return t("publish.ctaSaveAndUpdate");
   }
   if (
     timeMode.value === "custom" &&
@@ -1001,9 +1012,11 @@ const submitLabel = computed(() => {
     parsedCustomDate.value.getTime() > Date.now() &&
     targetStatus.value === "published"
   ) {
-    return "定时发布";
+    return t("common.scheduled");
   }
-  return targetStatus.value === "hidden" ? "隐藏发布" : "立即发布";
+  return targetStatus.value === "hidden"
+    ? t("publish.unlisted")
+    : t("publish.publishNow");
 });
 
 function onClose() {
@@ -1019,7 +1032,7 @@ function onSubmit() {
   if (hasBlogTarget.value && timeMode.value === "custom") {
     const parsed = parsedCustomDate.value;
     if (!parsed) {
-      timeError.value = "请选择有效的日期和时间";
+      timeError.value = t("publish.invalidDateTime");
       return;
     }
     publishedAt = parsed.toISOString();

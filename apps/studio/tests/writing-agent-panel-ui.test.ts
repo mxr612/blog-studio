@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyLocalePreference, resetLocaleState } from "../src/i18n";
 import AgentCommentsPanel from "../src/components/AgentCommentsPanel.vue";
 import type {
   AgentCommentThreadDetail,
@@ -124,7 +125,12 @@ function makeThreadDetail(
 describe("AgentCommentsPanel UI boundaries & model thinking options", () => {
   let wrapper: VueWrapper<any> | null = null;
 
+  beforeEach(() => {
+    applyLocalePreference("zh");
+  });
+
   afterEach(() => {
+    resetLocaleState();
     wrapper?.unmount();
     wrapper = null;
     document.body.innerHTML = "";

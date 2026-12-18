@@ -1,12 +1,12 @@
 <template>
-  <section class="table-workspace" aria-label="友情链接表格管理">
+  <section class="table-workspace" :aria-label="t('links.aria')">
     <header class="editor-topbar table-topbar">
       <div class="topbar-group topbar-left">
-        <span class="topbar-title">友情链接</span>
+        <span class="topbar-title">{{ t("links.title") }}</span>
         <span v-if="singleSite" class="badge badge-site">
           {{ siteDisplayName(singleSite.url, singleSite.alias) }}
         </span>
-        <span class="badge">{{ persistedCount }} 条</span>
+        <span class="badge">{{ t("links.count", { count: persistedCount }) }}</span>
         <span
           v-if="statusNote"
           class="muted"
@@ -23,15 +23,15 @@
             v-model="search"
             class="table-search-input"
             type="search"
-            placeholder="过滤名称、URL 或简介..."
-            aria-label="过滤友情链接"
+            :placeholder="t('links.filterPlaceholder')"
+            :aria-label="t('links.filterAria')"
           />
           <button
             v-if="search"
             class="table-search-clear"
             type="button"
-            title="清空过滤"
-            aria-label="清空过滤"
+            :title="t('links.clearFilter')"
+            :aria-label="t('links.clearFilter')"
             @click="search = ''"
           >
             ×
@@ -43,7 +43,7 @@
           :disabled="Boolean(loadError)"
           @click="addDraftRow"
         >
-          + 新增友链
+          {{ t("links.addLink") }}
         </button>
       </div>
     </header>
@@ -52,7 +52,7 @@
       v-if="sites.length > 1"
       class="links-site-bar"
       role="tablist"
-      aria-label="选择管理站点"
+      :aria-label="t('links.selectSiteAria')"
     >
       <button
         v-for="site in sites"
@@ -70,31 +70,31 @@
     </div>
 
     <div class="table-scroll">
-      <div v-if="loading" class="empty-state">加载友链列表...</div>
+      <div v-if="loading" class="empty-state">{{ t("links.loading") }}</div>
 
       <div v-else-if="loadError" class="empty-state">
         <div style="font-size: 14px; font-weight: 500; color: var(--text)">
-          {{ loadOffline ? "当前站点暂时无法连接" : "加载友链失败" }}
+          {{ loadOffline ? t("links.offline") : t("links.loadFailed") }}
         </div>
         <div class="muted" style="font-size: 12.5px">
           {{ loadError }}
         </div>
         <button class="btn btn-primary btn-sm" type="button" @click="load(false)">
-          重试
+          {{ t("common.retry") }}
         </button>
       </div>
 
       <div v-else-if="rows.length === 0" class="empty-state">
-        <div>还没有添加任何友情链接</div>
+        <div>{{ t("links.empty") }}</div>
         <button class="btn btn-primary" type="button" @click="addDraftRow">
-          + 新增第一条友链
+          {{ t("links.addFirst") }}
         </button>
       </div>
 
       <div v-else-if="filteredRows.length === 0" class="empty-state">
-        <div>没有匹配“{{ search.trim() }}”的友链</div>
+        <div>{{ t("links.noMatch", { query: search.trim() }) }}</div>
         <button class="btn btn-quiet btn-sm" type="button" @click="search = ''">
-          清空过滤条件
+          {{ t("links.clearFilterBtn") }}
         </button>
       </div>
 
@@ -103,13 +103,13 @@
           <table class="links-table">
             <thead>
               <tr>
-                <th class="col-drag" aria-label="排序" />
-                <th class="col-name">站点名称</th>
-                <th class="col-url">站点 URL</th>
-                <th class="col-desc">简介</th>
-                <th class="col-image">头像 URL</th>
-                <th class="col-active">公开</th>
-                <th class="col-actions">操作</th>
+                <th class="col-drag" :aria-label="t('links.colSort')" />
+                <th class="col-name">{{ t("links.colName") }}</th>
+                <th class="col-url">{{ t("links.colUrl") }}</th>
+                <th class="col-desc">{{ t("links.colDesc") }}</th>
+                <th class="col-image">{{ t("links.colImage") }}</th>
+                <th class="col-active">{{ t("links.colActive") }}</th>
+                <th class="col-actions">{{ t("links.colActions") }}</th>
               </tr>
             </thead>
             <tbody ref="tbodyRef">
@@ -140,12 +140,12 @@
                     :disabled="!row.id || isFiltering || reordering"
                     :title="
                       !row.id
-                        ? '请先保存后再排序'
+                        ? t('links.dragSaveFirst')
                         : isFiltering
-                          ? '清空搜索条件后可拖拽排序'
-                          : '按住拖拽调整顺序'
+                          ? t('links.dragClearSearch')
+                          : t('links.dragHint')
                     "
-                    aria-label="拖拽排序"
+                    :aria-label="t('links.dragAria')"
                     @pointerdown.prevent="startRowDrag($event, row.key)"
                   >
                     <GripVertical :size="15" aria-hidden="true" />
@@ -170,7 +170,7 @@
                       :class="{ 'cell-invalid': row.errorField === 'name' }"
                       type="text"
                       maxlength="120"
-                      placeholder="站点名称 *"
+                      :placeholder="t('links.namePlaceholder')"
                       :title="
                         row.errorField === 'name' ? row.errorMsg : row.name
                       "
@@ -200,8 +200,8 @@
                       v-if="isValidHttpUrl(row.url)"
                       class="cell-open-btn"
                       type="button"
-                      title="在浏览器中打开"
-                      aria-label="在浏览器中打开"
+                      :title="t('links.openUrlAria')"
+                      :aria-label="t('links.openUrlAria')"
                       @click="openExternalUrl(row.url)"
                     >
                       <ArrowUpRight :size="15" aria-hidden="true" />
@@ -215,7 +215,7 @@
                     class="cell-input"
                     type="text"
                     maxlength="300"
-                    placeholder="一句话简介（可选）"
+                    :placeholder="t('links.descPlaceholder')"
                     :title="row.description"
                     @blur="onCellBlur(row)"
                     @keydown.enter.prevent="onCellEnter(row, $event)"
@@ -247,8 +247,8 @@
                     :disabled="row.saving"
                     :title="
                       row.isActive
-                        ? '当前公开展示，点击隐藏'
-                        : '当前已隐藏，点击公开'
+                        ? t('links.toggleHide')
+                        : t('links.toggleShow')
                     "
                     @click="toggleRowActive(row)"
                   >
@@ -265,7 +265,7 @@
                         :disabled="row.saving"
                         @click="commitRow(row, { silentInvalid: false })"
                       >
-                        {{ row.saving ? "保存中" : "保存" }}
+                        {{ row.saving ? t("common.savingShort") : t("common.save") }}
                       </button>
                       <button
                         class="btn btn-quiet btn-xs"
@@ -273,7 +273,7 @@
                         :disabled="row.saving"
                         @click="discardDraftRow(row)"
                       >
-                        取消
+                        {{ t("common.cancel") }}
                       </button>
                     </template>
                     <template v-else>
@@ -284,7 +284,7 @@
                         :disabled="row.saving"
                         @click="commitRow(row, { silentInvalid: false })"
                       >
-                        {{ row.saving ? "保存中" : "保存" }}
+                        {{ row.saving ? t("common.savingShort") : t("common.save") }}
                       </button>
                       <button
                         class="btn btn-quiet btn-xs btn-text-danger"
@@ -292,7 +292,7 @@
                         :disabled="row.saving"
                         @click="removeRow(row)"
                       >
-                        删除
+                        {{ t("common.delete") }}
                       </button>
                     </template>
                   </div>
@@ -308,10 +308,10 @@
             type="button"
             @click="addDraftRow"
           >
-            + 添加一条友链
+            {{ t("links.addRow") }}
           </button>
           <span class="muted" style="font-size: 11px">
-            回车或失焦自动保存 · Esc 还原当前行 · 拖拽左侧手柄调整展示顺序
+            {{ t("links.footerHint") }}
           </span>
         </footer>
       </div>
@@ -321,6 +321,7 @@
 
 <script setup lang="ts">
 import { ArrowUpRight, GripVertical } from "lucide-vue-next";
+import { t } from "../i18n";
 import {
   computed,
   nextTick,
@@ -512,13 +513,13 @@ function validateRow(
   row: EditableLinkRow,
 ): { ok: true } | { ok: false; field: "name" | "url"; message: string } {
   if (!row.name.trim()) {
-    return { ok: false, field: "name", message: "请输入站点名称" };
+    return { ok: false, field: "name", message: t("links.errNameRequired") };
   }
   if (!/^https?:\/\/\S+$/i.test(row.url.trim())) {
     return {
       ok: false,
       field: "url",
-      message: "请输入有效的 http(s):// 站点链接",
+      message: t("links.errUrlInvalid"),
     };
   }
   return { ok: true };
@@ -582,7 +583,7 @@ async function load(silent = false) {
     if (seq !== loadSeq || selectedSiteUrl.value !== siteUrl) return;
     if (!res.ok) {
       loadOffline.value = Boolean(res.offline);
-      loadError.value = res.error || "无法连接到站点";
+      loadError.value = res.error || t("common.unreachable");
       rows.value = [];
       return;
     }
@@ -684,7 +685,7 @@ async function commitRow(
     row.isActive = saved.isActive;
     row.saved = snapshotFromItem(saved);
     row.avatarBroken = false;
-    flashStatus(wasNew ? "已创建友链" : "已保存");
+    flashStatus(wasNew ? t("links.created") : t("links.saved"));
   } catch (err) {
     if (!isAuthError(err)) {
       emit("toast", err instanceof Error ? err.message : String(err), "error");
@@ -751,15 +752,15 @@ async function removeRow(row: EditableLinkRow) {
     discardDraftRow(row);
     return;
   }
-  const label = row.name.trim() || row.url.trim() || "该友链";
-  if (!window.confirm(`确定删除友链“${label}”吗？`)) return;
+  const label = row.name.trim() || row.url.trim() || t("links.fallbackLabel");
+  if (!window.confirm(t("links.deleteConfirm", { label }))) return;
   const siteUrl = selectedSiteUrl.value;
   row.saving = true;
   try {
     await window.studio.deleteLink({ siteUrl, id: row.id });
     if (selectedSiteUrl.value !== siteUrl) return;
     rows.value = rows.value.filter((item) => item.key !== row.key);
-    flashStatus("已删除友链");
+    flashStatus(t("links.deleted"));
   } catch (err) {
     row.saving = false;
     if (!isAuthError(err)) {
@@ -798,7 +799,7 @@ async function persistReorderedSort() {
   if (!siteUrl) return;
 
   reordering.value = true;
-  statusNote.value = "正在保存排序...";
+  statusNote.value = t("links.savingOrder");
   for (const { row, nextSort } of changed) {
     row.sort = nextSort;
   }
@@ -838,7 +839,7 @@ async function persistReorderedSort() {
         }
       }),
     );
-    flashStatus("排序已保存");
+    flashStatus(t("links.orderSaved"));
   } catch (err) {
     await load(true);
     if (!isAuthError(err)) {

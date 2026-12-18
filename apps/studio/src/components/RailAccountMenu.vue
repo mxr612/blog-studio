@@ -21,7 +21,7 @@
       <span
         v-if="needsInstall"
         class="rail-badge-dot"
-        title="CLI & Skill 待安装或更新"
+        :title="t('rail.cliBadgeTitle')"
       />
     </button>
 
@@ -29,14 +29,14 @@
       v-if="isOpen"
       class="rail-popover-shell"
       role="dialog"
-      aria-label="站点管理、主题与集成"
+      :aria-label="t('rail.popoverAria')"
     >
       <div class="rail-popover-card">
         <!-- 1. 站点管理 -->
         <div class="rail-popover-section">
           <div class="field-row" style="justify-content: space-between">
             <div class="field-row" style="gap: 6px">
-              <span style="font-size: 13px; font-weight: 500">站点管理</span>
+              <span style="font-size: 13px; font-weight: 500">{{ t("rail.sitesTitle") }}</span>
               <span
                 v-if="config.sites.length > 0"
                 class="muted"
@@ -50,13 +50,13 @@
               type="button"
               @click="openAddSite()"
             >
-              + 添加站点
+              {{ t("common.addSite") }}
             </button>
           </div>
 
           <div v-if="config.sites.length === 0" class="rail-empty-sites">
             <div class="muted" style="font-size: 12px; line-height: 1.5">
-              尚未添加站点。你可以直接撰写和保存本地草稿，随时添加站点后再多站点发布。
+              {{ t("rail.emptySites") }}
             </div>
             <button
               class="btn btn-primary btn-sm"
@@ -64,7 +64,7 @@
               style="width: 100%"
               @click="openAddSite()"
             >
-              + 添加站点
+              {{ t("common.addSite") }}
             </button>
           </div>
 
@@ -96,7 +96,7 @@
                         :placeholder="siteHostLabel(site.url)"
                         :disabled="renamingUrl === site.url"
                         maxlength="80"
-                        aria-label="重命名站点"
+                        :aria-label="t('rail.renameAria')"
                         @compositionstart="isRenameComposing = true"
                         @compositionend="isRenameComposing = false"
                         @keydown="onRenameKeyDown($event, site)"
@@ -105,8 +105,8 @@
                       <button
                         class="btn btn-quiet btn-xs rail-site-rename-btn"
                         type="button"
-                        title="保存名称"
-                        aria-label="保存名称"
+                        :title="t('rail.saveNameTitle')"
+                        :aria-label="t('rail.saveNameTitle')"
                         :disabled="renamingUrl === site.url"
                         @mousedown.prevent
                         @click="commitRename(site)"
@@ -116,8 +116,8 @@
                       <button
                         class="btn btn-quiet btn-xs rail-site-rename-btn"
                         type="button"
-                        title="取消"
-                        aria-label="取消重命名"
+                        :title="t('common.cancel')"
+                        :aria-label="t('rail.cancelRenameAria')"
                         :disabled="renamingUrl === site.url"
                         @mousedown.prevent
                         @click="cancelRename()"
@@ -129,7 +129,7 @@
                       v-else
                       class="rail-site-name-btn"
                       type="button"
-                      :title="`${site.url}（点击重命名）`"
+                      :title="t('rail.clickToRenameTitle', { url: site.url })"
                       @click="startRename(site)"
                     >
                       <span class="rail-site-name truncate">
@@ -141,8 +141,8 @@
                       >
                         {{
                           site.wechat?.authMode === "web"
-                            ? "公众号 · 扫码"
-                            : "公众号 · API"
+                            ? t("common.wechatQrBadge")
+                            : t("common.wechatApiBadge")
                         }}
                       </span>
                       <Pencil
@@ -170,7 +170,7 @@
                     type="button"
                     @click="toggleWechatSettings(site)"
                   >
-                    {{ wechatSettingsUrl === site.url ? "收起" : "默认设置" }}
+                    {{ wechatSettingsUrl === site.url ? t("common.collapse") : t("rail.defaultSettings") }}
                   </button>
                   <button
                     class="btn btn-quiet btn-xs"
@@ -178,7 +178,7 @@
                     :disabled="removingUrl === site.url"
                     @click="logoutSite(site.url)"
                   >
-                    {{ removingUrl === site.url ? "移除中..." : "移除" }}
+                    {{ removingUrl === site.url ? t("rail.removing") : t("rail.remove") }}
                   </button>
                 </div>
               </div>
@@ -191,28 +191,28 @@
               >
                 <div class="field-row">
                   <div class="field-group" style="flex: 1">
-                    <label class="field-label">默认作者</label>
+                    <label class="field-label">{{ t("rail.defaultAuthor") }}</label>
                     <input
                       v-model="wechatSettingsForm.defaultAuthor"
                       class="field-input field-input-sm"
                       maxlength="16"
-                      placeholder="最多 16 字"
+                      :placeholder="t('common.max16Chars')"
                       :disabled="savingWechatSettings"
                     />
                   </div>
                   <div class="field-group" style="flex: 1">
-                    <label class="field-label">默认主题</label>
+                    <label class="field-label">{{ t("rail.defaultTheme") }}</label>
                     <select
                       v-model="wechatSettingsForm.defaultTheme"
                       class="field-input field-input-sm"
                       :disabled="savingWechatSettings"
                     >
                       <option
-                        v-for="t in WECHAT_THEMES"
-                        :key="t.id"
-                        :value="t.id"
+                        v-for="themeItem in WECHAT_THEMES"
+                        :key="themeItem.id"
+                        :value="themeItem.id"
                       >
-                        {{ t.label }}
+                        {{ wechatThemeLabel(themeItem.id) }}
                       </option>
                     </select>
                   </div>
@@ -222,25 +222,25 @@
                   class="field-group"
                 >
                   <div class="field-label-row">
-                    <label class="field-label">代理地址 (可选)</label>
+                    <label class="field-label">{{ t("rail.proxyOptional") }}</label>
                     <div class="field-link-group">
                       <button
                         v-if="validWechatSettingsProxyUrl"
                         class="field-link-btn"
                         type="button"
-                        title="在浏览器中打开当前填写的代理地址"
+                        :title="t('rail.visitProxyTitle')"
                         @click="openExternalHttpUrl(validWechatSettingsProxyUrl)"
                       >
-                        <span>访问</span>
+                        <span>{{ t("rail.visit") }}</span>
                         <ArrowUpRight :size="11" aria-hidden="true" />
                       </button>
                       <button
                         class="field-link-btn"
                         type="button"
-                        title="打开微信开发者平台配置 API IP 白名单"
+                        :title="t('rail.configWhitelistTitle')"
                         @click="openExternalHttpUrl(WECHAT_DEV_PLATFORM_URL)"
                       >
-                        <span>配置白名单</span>
+                        <span>{{ t("rail.configWhitelist") }}</span>
                         <ArrowUpRight :size="11" aria-hidden="true" />
                       </button>
                     </div>
@@ -259,7 +259,7 @@
                       type="checkbox"
                       :disabled="savingWechatSettings"
                     />
-                    <span>自动同步已绑定草稿（20秒防抖）</span>
+                    <span>{{ t("rail.autoSyncDraft") }}</span>
                   </label>
                   <label class="rail-wechat-check-item">
                     <input
@@ -267,7 +267,7 @@
                       type="checkbox"
                       :disabled="savingWechatSettings"
                     />
-                    <span>默认开启留言</span>
+                    <span>{{ t("rail.defaultOpenComment") }}</span>
                   </label>
                   <label class="rail-wechat-check-item">
                     <input
@@ -278,17 +278,17 @@
                         !wechatSettingsForm.needOpenComment
                       "
                     />
-                    <span>仅粉丝可留言</span>
+                    <span>{{ t("rail.onlyFansComment") }}</span>
                   </label>
                 </div>
                 <div class="field-row" style="justify-content: space-between">
                   <button
                     class="field-link-btn"
                     type="button"
-                    title="在浏览器中打开微信公众平台官网"
+                    :title="t('rail.openWechatMpTitle')"
                     @click="openExternalHttpUrl(WECHAT_MP_CONSOLE_URL)"
                   >
-                    <span>公众平台后台</span>
+                    <span>{{ t("common.wechatConsoleShort") }}</span>
                     <ArrowUpRight :size="11" aria-hidden="true" />
                   </button>
                   <button
@@ -297,7 +297,7 @@
                     :disabled="savingWechatSettings"
                     @click="saveWechatSettings(site)"
                   >
-                    {{ savingWechatSettings ? "保存中..." : "保存设置" }}
+                    {{ savingWechatSettings ? t("common.saving") : t("rail.saveSettings") }}
                   </button>
                 </div>
               </div>
@@ -332,7 +332,7 @@
                   type="button"
                   @click="retrySiteConnection(site)"
                 >
-                  重试
+                  {{ t("common.retry") }}
                 </button>
                 <button
                   v-if="getSiteState(site).state === 'needs-auth'"
@@ -340,7 +340,7 @@
                   type="button"
                   @click="reAuthSite(site)"
                 >
-                  去登录
+                  {{ t("common.signIn") }}
                 </button>
               </div>
             </div>
@@ -349,11 +349,11 @@
 
         <!-- 2. 外观主题 -->
         <div class="rail-popover-section">
-          <span style="font-size: 13px; font-weight: 500">外观主题</span>
+          <span style="font-size: 13px; font-weight: 500">{{ t("rail.themeTitle") }}</span>
           <div
             class="segmented segmented-full"
             role="group"
-            aria-label="外观主题"
+            :aria-label="t('rail.themeTitle')"
           >
             <button
               :class="{ active: theme === 'system' }"
@@ -361,7 +361,7 @@
               type="button"
               @click="emit('set-theme', 'system')"
             >
-              <SunMoon :size="14" aria-hidden="true" /> 跟随系统
+              <SunMoon :size="14" aria-hidden="true" /> {{ t("rail.themeSystem") }}
             </button>
             <button
               :class="{ active: theme === 'light' }"
@@ -369,7 +369,7 @@
               type="button"
               @click="emit('set-theme', 'light')"
             >
-              <Sun :size="14" aria-hidden="true" /> 浅色
+              <Sun :size="14" aria-hidden="true" /> {{ t("rail.themeLight") }}
             </button>
             <button
               :class="{ active: theme === 'dark' }"
@@ -377,20 +377,55 @@
               type="button"
               @click="emit('set-theme', 'dark')"
             >
-              <Moon :size="14" aria-hidden="true" /> 深色
+              <Moon :size="14" aria-hidden="true" /> {{ t("rail.themeDark") }}
             </button>
           </div>
         </div>
 
-        <!-- 3. 写作助手配置 -->
+        <!-- 3. 界面语言 -->
+        <div class="rail-popover-section">
+          <span style="font-size: 13px; font-weight: 500">{{ t("rail.languageTitle") }}</span>
+          <div
+            class="segmented segmented-full"
+            role="group"
+            :aria-label="t('rail.languageTitle')"
+          >
+            <button
+              :class="{ active: locale === 'system' }"
+              :aria-pressed="locale === 'system'"
+              type="button"
+              @click="emit('set-locale', 'system')"
+            >
+              {{ t("rail.languageSystem") }}
+            </button>
+            <button
+              :class="{ active: locale === 'zh' }"
+              :aria-pressed="locale === 'zh'"
+              type="button"
+              @click="emit('set-locale', 'zh')"
+            >
+              {{ t("rail.languageZh") }}
+            </button>
+            <button
+              :class="{ active: locale === 'en' }"
+              :aria-pressed="locale === 'en'"
+              type="button"
+              @click="emit('set-locale', 'en')"
+            >
+              {{ t("rail.languageEn") }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 4. 写作助手配置 -->
         <div class="rail-popover-section rail-popover-row">
           <div style="min-width: 0; flex: 1">
-            <div style="font-size: 13px; font-weight: 500">写作助手</div>
+            <div style="font-size: 13px; font-weight: 500">{{ t("rail.agentTitle") }}</div>
             <div class="muted truncate" style="font-size: 11px">
               {{
                 agentSettings?.configured
                   ? `${agentSettings.source === "pi" ? "Pi · " : ""}${agentSettings.activeProviderLabel} · ${agentSettings.activeModelLabel}`
-                  : "未配置模型与 API Key"
+                  : t("rail.agentUnconfigured")
               }}
             </div>
           </div>
@@ -399,16 +434,16 @@
             type="button"
             @click="openAgentSettings"
           >
-            {{ agentSettings?.configured ? "设置…" : "配置…" }}
+            {{ agentSettings?.configured ? t("rail.agentSettings") : t("rail.agentConfigure") }}
           </button>
         </div>
 
-        <!-- 4. 版本与更新 -->
+        <!-- 5. 版本与更新 -->
         <div class="rail-popover-section rail-popover-row">
           <div style="min-width: 0; flex: 1">
             <div style="font-size: 13px; font-weight: 500">Blog Studio</div>
             <div class="muted truncate" style="font-size: 11px">
-              {{ appVersion ? `当前版本 v${appVersion}` : "版本信息" }}
+              {{ appVersion ? t("rail.versionCurrent", { version: appVersion }) : t("rail.versionFallback") }}
             </div>
           </div>
           <button
@@ -416,11 +451,11 @@
             type="button"
             @click="checkForUpdates"
           >
-            检查更新
+            {{ t("rail.checkUpdates") }}
           </button>
         </div>
 
-        <!-- 5. CLI & Skill 自检安装（已自动同步且无冲突时隐藏） -->
+        <!-- 6. CLI & Skill 自检安装（已自动同步且无冲突时隐藏） -->
         <div v-if="needsInstall" class="rail-popover-section rail-popover-row">
           <div>
             <div style="font-size: 13px; font-weight: 500">CLI &amp; Skill</div>
@@ -434,7 +469,7 @@
             :disabled="installing"
             @click="installBundle"
           >
-            {{ installing ? "安装中..." : "一键解决" }}
+            {{ installing ? t("rail.installing") : t("rail.fixNow") }}
           </button>
         </div>
       </div>
@@ -460,9 +495,11 @@ import {
   siteHostLabel,
   WECHAT_THEMES,
 } from "@mxr612/blog-cli/site-utils";
+import { t, wechatThemeLabel } from "../i18n";
 import type {
   AgentSettingsView,
   InstallStatusView,
+  LocalePreference,
   StudioConfigView,
   StudioSiteEntry,
   ThemePreference,
@@ -484,14 +521,18 @@ type SiteConnectionStatus = {
 const props = defineProps<{
   config: StudioConfigView;
   theme: ThemePreference;
+  locale?: LocalePreference;
   pinned: boolean;
   agentSettings?: AgentSettingsView | null;
 }>();
+
+const locale = computed<LocalePreference>(() => props.locale ?? "system");
 
 const emit = defineEmits<{
   "update:pinned": [value: boolean];
   updated: [config: StudioConfigView];
   "set-theme": [theme: ThemePreference];
+  "set-locale": [locale: LocalePreference];
   "add-site": [initial?: { url?: string; username?: string }];
   "open-agent-settings": [];
   "check-updates": [];
@@ -548,11 +589,11 @@ const needsInstall = computed(() => {
 
 const installHint = computed(() => {
   const status = installStatus.value;
-  if (!status) return "检测到未安装或需更新";
+  if (!status) return t("rail.installMissing");
   if (status.cli.installed && !status.cli.isSymlink) {
-    return "CLI 目标位置存在非软链文件，需手动确认";
+    return t("rail.installConflict");
   }
-  return `检测到 CLI/Skill 需同步 (v${status.version})`;
+  return t("rail.installSync", { version: status.version });
 });
 
 function getSiteState(site: StudioSiteEntry): SiteConnectionStatus {
@@ -591,7 +632,7 @@ const triggerDotClass = computed(() => {
 });
 
 const triggerLabel = computed(() => {
-  if (props.config.sites.length === 0) return "添加站点";
+  if (props.config.sites.length === 0) return t("common.addSitePlain");
   const only = props.config.sites[0];
   if (props.config.sites.length === 1 && only) {
     return siteDisplayName(only.url, only.alias);
@@ -604,19 +645,19 @@ const triggerLabel = computed(() => {
 
 const triggerTitle = computed(() => {
   if (props.config.sites.length === 0) {
-    return "尚未添加站点 — 点击添加并连接站点";
+    return t("rail.emptySitesTriggerTitle");
   }
   return props.config.sites
     .map((site) => {
       const state = getSiteState(site);
       const label =
         state.state === "connected"
-          ? "已连接"
+          ? t("rail.statusConnected")
           : state.state === "checking"
-            ? "验证中"
+            ? t("rail.statusChecking")
             : state.state === "needs-auth"
-              ? "需登录"
-              : "离线";
+              ? t("rail.statusNeedsAuth")
+              : t("rail.statusOffline");
       return `${siteDisplayName(site.url, site.alias)} (${label})`;
     })
     .join("\n");
@@ -631,10 +672,10 @@ function siteDotClass(site: StudioSiteEntry): string {
 
 function siteStatusLabel(site: StudioSiteEntry): string {
   const state = getSiteState(site).state;
-  if (state === "connected") return "已连接";
-  if (state === "checking") return "验证中";
-  if (state === "needs-auth") return "需登录";
-  return "离线";
+  if (state === "connected") return t("rail.statusConnected");
+  if (state === "checking") return t("rail.statusChecking");
+  if (state === "needs-auth") return t("rail.statusNeedsAuth");
+  return t("rail.statusOffline");
 }
 
 function siteSubtitle(site: StudioSiteEntry): string {
@@ -657,7 +698,7 @@ function siteSubtitle(site: StudioSiteEntry): string {
     state.postCount !== null &&
     site.features.posts
   ) {
-    parts.push(`${state.postCount} 篇`);
+    parts.push(t("rail.postCount", { count: state.postCount }));
   }
   return parts.join(" · ");
 }
@@ -727,7 +768,7 @@ async function saveWechatSettings(site: StudioSiteEntry) {
     });
     emit("updated", res.config);
     wechatSettingsUrl.value = null;
-    emit("toast", "已保存公众号默认设置");
+    emit("toast", t("rail.wechatSettingsSaved"));
   } catch (err) {
     emit("toast", err instanceof Error ? err.message : String(err), "error");
   } finally {
@@ -784,19 +825,19 @@ function cancelRename() {
 function mapRenameError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   if (/already assigned/i.test(msg)) {
-    return "该站点名称已被其他站点使用";
+    return t("rail.renameDuplicate");
   }
   if (/at most 40/i.test(msg)) {
-    return "站点名称最多 40 个字符";
+    return t("rail.renameTooLong");
   }
   if (/cannot start with "-"/i.test(msg)) {
-    return "站点名称不能以 - 开头";
+    return t("rail.renameStartsWithDash");
   }
   if (/cannot contain ":\/\/"/i.test(msg)) {
-    return "站点名称不能包含 ://";
+    return t("rail.renameHasScheme");
   }
   if (/control characters/i.test(msg)) {
-    return "站点名称不能包含换行或控制字符";
+    return t("rail.renameInvalidChar");
   }
   return msg;
 }
@@ -829,8 +870,8 @@ async function commitRename(site: StudioSiteEntry) {
     emit(
       "toast",
       normalized
-        ? `已重命名为「${normalized}」`
-        : `已恢复默认站点名 ${siteHostLabel(site.url)}`,
+        ? t("rail.renamedToast", { name: normalized })
+        : t("rail.renameResetToast", { name: siteHostLabel(site.url) }),
     );
   } catch (err) {
     renameError.value = mapRenameError(err);
@@ -921,7 +962,7 @@ async function checkSingleSiteConnection(siteUrl: string, seq: number) {
     siteStatuses[siteUrl] = {
       state: "offline",
       postCount: null,
-      error: res.error || "无法连接到站点",
+      error: res.error || t("common.unreachable"),
     };
   } catch (err) {
     if (seq !== verifySeq) return;
@@ -995,7 +1036,7 @@ async function logoutSite(url: string) {
   try {
     const next = await window.studio.logout(url);
     emit("updated", next);
-    emit("toast", `已移除站点 ${siteHostLabel(url)}`);
+    emit("toast", t("rail.removedToast", { name: siteHostLabel(url) }));
   } catch (err) {
     emit("toast", err instanceof Error ? err.message : String(err), "error");
   } finally {
@@ -1016,7 +1057,7 @@ async function installBundle() {
         const msg = err instanceof Error ? err.message : String(err);
         if (
           msg.includes("--force") &&
-          window.confirm(`${msg}\n\n是否覆盖现有文件为当前 CLI 软链？`)
+          window.confirm(t("rail.overwriteSymlinkConfirm", { msg }))
         ) {
           await window.studio.installCli({ force: true });
         } else {
@@ -1028,7 +1069,7 @@ async function installBundle() {
       await window.studio.installSkill();
     }
     await checkInstallStatus();
-    emit("toast", "已安装 CLI 与 Skill");
+    emit("toast", t("rail.installedToast"));
   } catch (err) {
     emit("toast", err instanceof Error ? err.message : String(err), "error");
   } finally {

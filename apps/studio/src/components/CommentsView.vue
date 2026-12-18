@@ -1,9 +1,13 @@
 <template>
   <WorkspaceShell>
     <template #sidebar-header>
-      <span class="sidebar-title">评论审核</span>
+      <span class="sidebar-title">{{ t("comments.title") }}</span>
       <span class="badge" :class="pendingCount > 0 ? 'badge-modified' : ''">
-        {{ pendingCount > 0 ? `${pendingCount} 条待审` : `共 ${total} 条` }}
+        {{
+          pendingCount > 0
+            ? t("comments.pendingCount", { count: pendingCount })
+            : t("comments.totalCount", { count: total })
+        }}
       </span>
     </template>
 
@@ -11,20 +15,20 @@
       <input
         v-model="search"
         class="search-input"
-        placeholder="搜索评论者、内容或文章..."
+        :placeholder="t('comments.searchPlaceholder')"
       />
     </template>
 
     <template #sidebar-list>
       <div v-if="loading" class="muted" style="padding: 16px">
-        加载评论中...
+        {{ t("comments.loading") }}
       </div>
       <div
         v-else-if="filteredComments.length === 0"
         class="muted"
         style="padding: 16px"
       >
-        {{ search.trim() ? "暂无匹配评论" : "暂无评论" }}
+        {{ search.trim() ? t("comments.noMatch") : t("comments.empty") }}
       </div>
       <button
         v-for="item in filteredComments"
@@ -34,7 +38,7 @@
         type="button"
         @click="selectedKey = item.key"
       >
-        <div class="post-item-title">{{ item.author || "匿名访客" }}</div>
+        <div class="post-item-title">{{ item.author || t("comments.anonymous") }}</div>
         <div class="post-item-excerpt">{{ item.body }}</div>
         <div class="post-item-meta">
           <span class="badge badge-site">{{ item.siteName }}</span>
@@ -55,7 +59,7 @@
           :disabled="page <= 1"
           @click="changePage(page - 1)"
         >
-          上一页
+          {{ t("comments.prevPage") }}
         </button>
         <span class="muted" style="font-size: 12px"
           >{{ page }} / {{ totalPages }}</span
@@ -66,23 +70,23 @@
           :disabled="page >= totalPages"
           @click="changePage(page + 1)"
         >
-          下一页
+          {{ t("comments.nextPage") }}
         </button>
       </div>
     </template>
 
     <template #topbar-left>
       <template v-if="selected">
-        <span class="topbar-title">{{ selected.author || "匿名访客" }}</span>
+        <span class="topbar-title">{{ selected.author || t("comments.anonymous") }}</span>
         <span class="badge badge-site">{{ selected.siteName }}</span>
         <span class="badge" :class="statusBadgeClass(selected.status)">
           {{ statusLabel(selected.status) }}
         </span>
         <span v-if="selected.post" class="muted topbar-meta">
-          文章：{{ selected.post.title }}
+          {{ t("comments.postPrefix", { title: selected.post.title }) }}
         </span>
       </template>
-      <span v-else class="topbar-title">评论审核</span>
+      <span v-else class="topbar-title">{{ t("comments.title") }}</span>
     </template>
 
     <template #topbar-right>
@@ -93,7 +97,7 @@
           :disabled="saving"
           @click="process('approved')"
         >
-          {{ reply.trim() ? "批准并回复" : "批准" }}
+          {{ reply.trim() ? t("comments.approveReply") : t("comments.approve") }}
         </button>
         <button
           class="btn btn-sm"
@@ -101,7 +105,7 @@
           :disabled="saving"
           @click="process('rejected')"
         >
-          拒绝
+          {{ t("comments.reject") }}
         </button>
         <button
           class="btn btn-danger btn-sm"
@@ -109,7 +113,7 @@
           :disabled="saving"
           @click="process('spam')"
         >
-          标记垃圾
+          {{ t("comments.markSpam") }}
         </button>
       </template>
       <button
@@ -119,7 +123,7 @@
         :disabled="saving"
         @click="restorePending(selected)"
       >
-        退回待审
+        {{ t("comments.backToPending") }}
       </button>
     </template>
 
@@ -127,10 +131,10 @@
       <div style="font-size: 15px; color: var(--text)">
         {{
           loading
-            ? "加载评论中..."
+            ? t("comments.loading")
             : search.trim()
-              ? "暂无匹配评论"
-              : "暂无评论"
+              ? t("comments.noMatch")
+              : t("comments.empty")
         }}
       </div>
     </div>
@@ -140,7 +144,7 @@
         <div class="detail-meta-bar">
           <span>{{ formatDate(selected.createdAt) }}</span>
           <span v-if="selected.email">· {{ selected.email }}</span>
-          <span v-if="selected.post">· 文章：{{ selected.post.title }}</span>
+          <span v-if="selected.post">· {{ t("comments.postPrefix", { title: selected.post.title }) }}</span>
           <a
             v-if="selected.url"
             href="#"
@@ -155,13 +159,13 @@
 
         <div v-if="selected.status === 'pending'" class="field-group">
           <label class="field-label"
-            >快捷回复（可选，填写后批准时同时发布回复）</label
+            >{{ t("comments.quickReplyLabel") }}</label
           >
           <textarea
             v-model="reply"
             class="field-textarea"
             rows="6"
-            placeholder="留空则仅执行状态变更..."
+            :placeholder="t('comments.quickReplyPlaceholder')"
           />
         </div>
       </div>
@@ -171,6 +175,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { dateLocale, t } from "../i18n";
 import type { CommentItem, StudioSiteEntry } from "../types/studio";
 import WorkspaceShell from "./WorkspaceShell.vue";
 
@@ -242,10 +247,10 @@ watch(
 );
 
 function statusLabel(status: string) {
-  if (status === "approved") return "已批准";
-  if (status === "rejected") return "已拒绝";
-  if (status === "spam") return "垃圾";
-  return "待审核";
+  if (status === "approved") return t("comments.statusApproved");
+  if (status === "rejected") return t("comments.statusRejected");
+  if (status === "spam") return t("comments.statusSpam");
+  return t("comments.statusPending");
 }
 
 function statusBadgeClass(status: string) {
@@ -256,7 +261,7 @@ function statusBadgeClass(status: string) {
 }
 
 function formatDate(iso: string) {
-  return new Date(iso).toLocaleString();
+  return new Date(iso).toLocaleString(dateLocale.value);
 }
 
 function formatShortDate(iso: string) {
@@ -337,17 +342,20 @@ async function process(status: string) {
       if (cascadedCount > 0 && rulesCount > 0) {
         emit(
           "toast",
-          `已标为垃圾，同步清理 ${cascadedCount} 条关联评论，更新 ${rulesCount} 条拦截规则`,
+          t("comments.spamBoth", {
+            cascaded: cascadedCount,
+            rules: rulesCount,
+          }),
         );
       } else if (cascadedCount > 0) {
-        emit("toast", `已标为垃圾，同步清理 ${cascadedCount} 条关联评论`);
+        emit("toast", t("comments.spamCascaded", { cascaded: cascadedCount }));
       } else if (rulesCount > 0) {
-        emit("toast", `已标为垃圾，已记录 ${rulesCount} 条自动拦截规则`);
+        emit("toast", t("comments.spamRules", { rules: rulesCount }));
       } else {
-        emit("toast", "已标为垃圾");
+        emit("toast", t("comments.spamDone"));
       }
     } else {
-      emit("toast", "审核结果已保存");
+      emit("toast", t("comments.saved"));
     }
     await load();
   } catch (err) {
@@ -366,7 +374,7 @@ async function restorePending(item: CommentItem) {
       status: "pending",
       siteUrl: item.siteUrl,
     });
-    emit("toast", "已退回待审队列");
+    emit("toast", t("comments.returnedPending"));
     await load();
   } catch (err) {
     if (!isAuthError(err)) {

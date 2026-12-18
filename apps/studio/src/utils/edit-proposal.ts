@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 export interface MarkdownProposalInput {
   targetText: string;
   replacement: string;
@@ -81,7 +83,7 @@ export function applyMarkdownEditProposal(
         return {
           ok: false,
           reason: "not_found",
-          message: "建议写入的正文内容为空。",
+          message: t("proposal.emptyBody"),
         };
       }
       return {
@@ -94,7 +96,7 @@ export function applyMarkdownEditProposal(
     return {
       ok: false,
       reason: "not_found",
-      message: "当前正文已非空，无法直接应用空白正文写入建议（避免覆盖已有内容）。",
+      message: t("proposal.nonEmptyGuard"),
     };
   }
 
@@ -103,7 +105,7 @@ export function applyMarkdownEditProposal(
     return {
       ok: false,
       reason: "not_found",
-      message: "正文相关段落已变动，未找到原文片段。",
+      message: t("proposal.targetNotFound"),
     };
   }
 
@@ -113,7 +115,7 @@ export function applyMarkdownEditProposal(
       return {
         ok: false,
         reason: "ambiguous",
-        message: `正文中存在 ${occurrences.length} 处相同片段，缺少上下文定位信息。`,
+        message: t("proposal.multipleNoContext", { count: occurrences.length }),
       };
     }
 
@@ -136,7 +138,7 @@ export function applyMarkdownEditProposal(
       return {
         ok: false,
         reason: "ambiguous",
-        message: "正文中存在多处相同片段且上下文匹配不唯一。",
+        message: t("proposal.multipleAmbiguous"),
       };
     }
     chosenOffset = top.offset;
@@ -169,7 +171,7 @@ export function applyBridgeBodyPatch(
       ok: false,
       code: "VALIDATION_ERROR",
       status: 400,
-      error: "不能同时传入 body 与局部替换字段（edits / targetText）。",
+      error: t("proposal.mutuallyExclusive"),
     };
   }
 
@@ -197,7 +199,7 @@ export function applyBridgeBodyPatch(
           ok: false,
           code: "VALIDATION_ERROR",
           status: 400,
-          error: `第 ${i + 1} 条局部修改格式无效。`,
+          error: t("proposal.invalidEditAt", { index: i + 1 }),
         };
       }
       const rec = item as Record<string, unknown>;

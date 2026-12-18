@@ -1,10 +1,10 @@
 <template>
   <div v-if="!config" class="empty-state" style="height: 100vh">
-    正在加载 Blog Studio...
+    {{ t("app.loading") }}
   </div>
 
   <div v-else class="studio-shell">
-    <nav class="app-rail" aria-label="Blog Studio Navigation">
+    <nav class="app-rail" :aria-label="t('app.navAria')">
       <div class="rail-drag-top" aria-hidden="true" />
 
       <button
@@ -25,9 +25,11 @@
         v-model:pinned="menuPinned"
         :config="config"
         :theme="themePreference"
+        :locale="localePreference"
         :agent-settings="agentSettings"
         @updated="onConfigUpdated"
         @set-theme="applyTheme"
+        @set-locale="applyLocale"
         @add-site="openAddSiteModal"
         @open-agent-settings="agentSettingsModalOpen = true"
         @check-updates="updateBanner?.checkNow()"
@@ -101,9 +103,17 @@ import LinksView from "./components/LinksView.vue";
 import PostsWorkspace from "./components/PostsWorkspace.vue";
 import RailAccountMenu from "./components/RailAccountMenu.vue";
 import UpdateBanner from "./components/UpdateBanner.vue";
+import {
+  applyLocalePreference,
+  localePreference,
+  syncLocaleFromPreferences,
+  t,
+  uiLocale,
+} from "./i18n";
 import type {
   AgentEditPermission,
   AgentSettingsView,
+  LocalePreference,
   StudioConfigView,
   ThemePreference,
   WechatAuthMode,
@@ -111,11 +121,13 @@ import type {
 
 type TabId = "posts" | "comments" | "links";
 
-const navItems: { id: TabId; icon: Component; label: string }[] = [
-  { id: "posts", icon: PenLine, label: "文章" },
-  { id: "comments", icon: MessageSquare, label: "评论" },
-  { id: "links", icon: Link, label: "友链" },
-];
+const navItems = computed<{ id: TabId; icon: Component; label: string }[]>(
+  () => [
+    { id: "posts", icon: PenLine, label: t("nav.posts") },
+    { id: "comments", icon: MessageSquare, label: t("nav.comments") },
+    { id: "links", icon: Link, label: t("nav.links") },
+  ],
+);
 
 const tab = ref<TabId>("posts");
 const updateBanner = ref<InstanceType<typeof UpdateBanner> | null>(null);
@@ -137,6 +149,7 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubMenu: (() => void) | null = null;
 let unsubConfig: (() => void) | null = null;
 let unsubTheme: (() => void) | null = null;
+let unsubPrefs: (() => void) | null = null;
 let unsubAgent: (() => void) | null = null;
 
 const connectedSites = computed(() =>
@@ -149,7 +162,7 @@ const linkSites = computed(() =>
   connectedSites.value.filter((site) => site.features?.links),
 );
 const visibleNavItems = computed(() =>
-  navItems.filter((item) => {
+  navItems.value.filter((item) => {
     if (item.id === "posts") return true;
     if (item.id === "comments") return commentSites.value.length > 0;
     if (item.id === "links") return linkSites.value.length > 0;
@@ -221,6 +234,14 @@ watch(
   { immediate: true },
 );
 
+watch(
+  uiLocale,
+  (locale) => {
+    document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+  },
+  { immediate: true },
+);
+
 function onConfigUpdated(next: StudioConfigView) {
   config.value = next;
 }
@@ -260,16 +281,23 @@ function onSiteAuthenticated(
     : null;
   const label = addedUrl
     ? siteDisplayName(addedUrl, matchedSite?.alias ?? null)
-    : "站点";
-  const countSuffix = typeof postCount === "number" ? `（${postCount} 篇）` : "";
-  showToast(`已连接 ${label}${countSuffix}`);
+    : t("app.defaultSiteLabel");
+  const countSuffix =
+    typeof postCount === "number"
+      ? t("app.connectedCountSuffix", { count: postCount })
+      : "";
+  showToast(t("app.connectedToast", { label, countSuffix }));
 }
 
 function onAgentSettingsSaved(next: AgentSettingsView) {
   agentSettings.value = next;
   const prefix = next.source === "pi" ? "Pi · " : "";
   showToast(
-    `已保存写作助手设置（${prefix}${next.activeProviderLabel} · ${next.activeModelLabel}）`,
+    t("app.agentSavedToast", {
+      prefix,
+      provider: next.activeProviderLabel,
+      model: next.activeModelLabel,
+    }),
   );
 }
 
@@ -309,6 +337,18 @@ async function applyTheme(next: ThemePreference) {
   }
 }
 
+async function applyLocale(next: LocalePreference) {
+  applyLocalePreference(next);
+  if (typeof window.studio?.setLocale === "function") {
+    try {
+      const synced = await window.studio.setLocale(next);
+      syncLocaleFromPreferences(synced);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  }
+}
+
 onMounted(async () => {
   colorSchemeMedia.addEventListener("change", onSystemThemeChange);
 
@@ -317,6 +357,16 @@ onMounted(async () => {
       themePreference.value = prefs.theme;
       resolvedDark.value = prefs.shouldUseDarkColors;
       saveCachedTheme(prefs.theme);
+      syncLocaleFromPreferences(prefs);
+    });
+  }
+
+  if (typeof window.studio?.onPreferencesUpdated === "function") {
+    unsubPrefs = window.studio.onPreferencesUpdated((prefs) => {
+      themePreference.value = prefs.theme;
+      resolvedDark.value = prefs.shouldUseDarkColors;
+      saveCachedTheme(prefs.theme);
+      syncLocaleFromPreferences(prefs);
     });
   }
 
@@ -326,6 +376,7 @@ onMounted(async () => {
       themePreference.value = prefs.theme;
       resolvedDark.value = prefs.shouldUseDarkColors;
       saveCachedTheme(prefs.theme);
+      syncLocaleFromPreferences(prefs);
     } catch {
       // Keep local fallback when IPC preferences are unavailable
     }
@@ -379,6 +430,7 @@ onBeforeUnmount(() => {
   colorSchemeMedia.removeEventListener("change", onSystemThemeChange);
   if (toastTimer) clearTimeout(toastTimer);
   unsubTheme?.();
+  unsubPrefs?.();
   unsubMenu?.();
   unsubConfig?.();
   unsubAgent?.();

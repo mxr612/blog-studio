@@ -4,7 +4,7 @@
       v-if="!isProviderLocked"
       class="segmented segmented-full"
       role="group"
-      aria-label="站点类型"
+      :aria-label="t('siteAuth.typeAria')"
       style="margin-bottom: 14px"
     >
       <button
@@ -14,7 +14,7 @@
         :disabled="busy"
         @click="switchProvider('blog-studio')"
       >
-        博客站点
+        {{ t("siteAuth.blogSite") }}
       </button>
       <button
         :class="{ active: provider === 'wechat' }"
@@ -23,7 +23,7 @@
         :disabled="busy"
         @click="switchProvider('wechat')"
       >
-        微信公众号
+        {{ t("siteAuth.wechatSite") }}
       </button>
     </div>
 
@@ -32,7 +32,7 @@
         <div
           class="segmented segmented-full"
           role="group"
-          aria-label="公众号接入方式"
+          :aria-label="t('siteAuth.wechatModeAria')"
         >
           <button
             :class="{ active: wechatAuthMode === 'web' }"
@@ -41,7 +41,7 @@
             :disabled="busy"
             @click="switchWechatAuthMode('web')"
           >
-            扫码登录（个人 / 企业）
+            {{ t("siteAuth.wechatWebMode") }}
           </button>
           <button
             :class="{ active: wechatAuthMode === 'openapi' }"
@@ -50,7 +50,7 @@
             :disabled="busy"
             @click="switchWechatAuthMode('openapi')"
           >
-            官方 API（企业认证号）
+            {{ t("siteAuth.wechatApiMode") }}
           </button>
         </div>
 
@@ -66,40 +66,40 @@
           <div class="wechat-auth-note">
             <div class="field-label-row" style="margin-bottom: 4px">
               <span style="font-weight: 500">
-                免 AppSecret · 免 IP 白名单
+                {{ t("siteAuth.wechatWebBadge") }}
               </span>
               <button
                 class="field-link-btn"
                 type="button"
-                title="在浏览器中打开微信公众平台官网"
+                :title="t('rail.openWechatMpTitle')"
                 @click="openExternalHttpUrl(WECHAT_MP_CONSOLE_URL)"
               >
-                <span>公众平台后台</span>
+                <span>{{ t("common.wechatConsoleShort") }}</span>
                 <ArrowUpRight :size="11" aria-hidden="true" />
               </button>
             </div>
             <div class="muted" style="font-size: 12px; line-height: 1.55">
-              支持个人未认证订阅号和企业号。将打开微信公众平台登录窗口，手机扫码确认后即可直接管理草稿箱、上传图片和读取历史文章。
+              {{ t("siteAuth.wechatWebDesc") }}
             </div>
           </div>
 
           <div class="field-row">
             <div class="field-group" style="flex: 1">
               <label class="field-label" :for="`${formId}-wx-web-author`"
-                >默认作者（可选）</label
+                >{{ t("siteAuth.defaultAuthorOpt") }}</label
               >
               <input
                 :id="`${formId}-wx-web-author`"
                 v-model="wechatDefaultAuthor"
                 class="field-input"
                 maxlength="16"
-                placeholder="最多 16 字"
+                :placeholder="t('common.max16Chars')"
                 :disabled="busy"
               />
             </div>
             <div class="field-group" style="flex: 1">
               <label class="field-label" :for="`${formId}-wx-web-theme`"
-                >默认排版主题</label
+                >{{ t("siteAuth.defaultTheme") }}</label
               >
               <select
                 :id="`${formId}-wx-web-theme`"
@@ -108,11 +108,11 @@
                 :disabled="busy"
               >
                 <option
-                  v-for="t in WECHAT_THEMES"
-                  :key="t.id"
-                  :value="t.id"
+                  v-for="themeItem in WECHAT_THEMES"
+                  :key="themeItem.id"
+                  :value="themeItem.id"
                 >
-                  {{ t.label }}
+                  {{ wechatThemeLabel(themeItem.id) }}
                 </option>
               </select>
             </div>
@@ -126,7 +126,7 @@
               :disabled="busy"
               @click="emit('cancel')"
             >
-              取消
+              {{ t("common.cancel") }}
             </button>
             <button
               class="btn btn-primary"
@@ -134,7 +134,7 @@
               type="submit"
               :disabled="busy"
             >
-              {{ loggingIn ? "等待微信扫码确认..." : "打开微信扫码登录" }}
+              {{ loggingIn ? t("siteAuth.wechatWebWaiting") : t("siteAuth.wechatWebStart") }}
             </button>
           </div>
         </form>
@@ -150,10 +150,10 @@
               <button
                 class="field-link-btn"
                 type="button"
-                title="打开微信公众平台「设置与开发 → 基本配置」查看 AppID"
+                :title="t('siteAuth.appIdTitle')"
                 @click="openExternalHttpUrl(WECHAT_MP_CONSOLE_URL)"
               >
-                <span>公众平台查看</span>
+                <span>{{ t("siteAuth.viewInMp") }}</span>
                 <ArrowUpRight :size="11" aria-hidden="true" />
               </button>
             </div>
@@ -176,10 +176,10 @@
               <button
                 class="field-link-btn"
                 type="button"
-                title="打开微信开发者平台「我的业务 → 开发密钥」获取或重置 AppSecret"
+                :title="t('siteAuth.appSecretTitle')"
                 @click="openExternalHttpUrl(WECHAT_DEV_PLATFORM_URL)"
               >
-                <span>开发者平台获取</span>
+                <span>{{ t("siteAuth.getInDevPlatform") }}</span>
                 <ArrowUpRight :size="11" aria-hidden="true" />
               </button>
             </div>
@@ -189,7 +189,7 @@
               class="field-input"
               type="password"
               autocomplete="off"
-              placeholder="公众号开发者密码"
+              :placeholder="t('siteAuth.appSecretPlaceholder')"
               :disabled="busy"
               required
             />
@@ -198,27 +198,27 @@
           <div class="field-row">
             <div class="field-group" style="flex: 1">
               <label class="field-label" :for="`${formId}-wx-alias`"
-                >显示名称（可选）</label
+                >{{ t("siteAuth.displayNameOpt") }}</label
               >
               <input
                 :id="`${formId}-wx-alias`"
                 v-model="wechatAlias"
                 class="field-input"
                 maxlength="40"
-                placeholder="例如：公司官方号"
+                :placeholder="t('siteAuth.displayNamePlaceholder')"
                 :disabled="busy"
               />
             </div>
             <div class="field-group" style="flex: 1">
               <label class="field-label" :for="`${formId}-wx-author`"
-                >默认作者（可选）</label
+                >{{ t("siteAuth.defaultAuthorOpt") }}</label
               >
               <input
                 :id="`${formId}-wx-author`"
                 v-model="wechatDefaultAuthor"
                 class="field-input"
                 maxlength="16"
-                placeholder="最多 16 字"
+                :placeholder="t('common.max16Chars')"
                 :disabled="busy"
               />
             </div>
@@ -227,26 +227,26 @@
           <div class="field-group">
             <div class="field-label-row">
               <label class="field-label" :for="`${formId}-wx-proxy`"
-                >IP 白名单代理地址（可选）</label
+                >{{ t("siteAuth.proxyLabel") }}</label
               >
               <div class="field-link-group">
                 <button
                   v-if="validWechatProxyUrl"
                   class="field-link-btn"
                   type="button"
-                  title="在浏览器中打开当前填写的代理地址"
+                  :title="t('rail.visitProxyTitle')"
                   @click="openExternalHttpUrl(validWechatProxyUrl)"
                 >
-                  <span>访问代理</span>
+                  <span>{{ t("siteAuth.visitProxy") }}</span>
                   <ArrowUpRight :size="11" aria-hidden="true" />
                 </button>
                 <button
                   class="field-link-btn"
                   type="button"
-                  title="打开微信开发者平台配置 API IP 白名单"
+                  :title="t('rail.configWhitelistTitle')"
                   @click="openExternalHttpUrl(WECHAT_DEV_PLATFORM_URL)"
                 >
-                  <span>配置白名单</span>
+                  <span>{{ t("rail.configWhitelist") }}</span>
                   <ArrowUpRight :size="11" aria-hidden="true" />
                 </button>
               </div>
@@ -262,7 +262,7 @@
 
           <div class="field-group">
             <label class="field-label" :for="`${formId}-wx-theme`"
-              >默认排版主题</label
+              >{{ t("siteAuth.defaultTheme") }}</label
             >
             <select
               :id="`${formId}-wx-theme`"
@@ -271,17 +271,17 @@
               :disabled="busy"
             >
               <option
-                v-for="t in WECHAT_THEMES"
-                :key="t.id"
-                :value="t.id"
+                v-for="themeItem in WECHAT_THEMES"
+                :key="themeItem.id"
+                :value="themeItem.id"
               >
-                {{ t.label }}
+                {{ wechatThemeLabel(themeItem.id) }}
               </option>
             </select>
           </div>
 
           <div class="muted" style="font-size: 11.5px; line-height: 1.5">
-            注：2025 年 7 月起个人号官方 API 已停用草稿箱接口（48001）。个人号或未配置固定 IP 白名单时，请切换到左侧「扫码登录」。
+            {{ t("siteAuth.wechatApiNotice") }}
           </div>
 
           <div class="site-auth-actions">
@@ -292,7 +292,7 @@
               :disabled="busy"
               @click="emit('cancel')"
             >
-              取消
+              {{ t("common.cancel") }}
             </button>
             <button
               class="btn btn-primary"
@@ -300,7 +300,7 @@
               type="submit"
               :disabled="!canSubmitOpenApi"
             >
-              {{ loggingIn ? "验证并连接..." : "验证并连接" }}
+              {{ loggingIn ? t("siteAuth.verifying") : t("siteAuth.verifyAndConnect") }}
             </button>
           </div>
         </form>
@@ -313,7 +313,7 @@
       @submit.prevent="connectSite"
     >
     <h1 v-if="urlTitle !== ''" class="login-title">
-      {{ urlTitle || "连接站点" }}
+      {{ urlTitle || t("siteAuth.connectSite") }}
     </h1>
 
     <div v-if="errorMsg" class="rail-check-note error">
@@ -322,15 +322,15 @@
 
     <div class="field-group">
       <div class="field-label-row">
-        <label class="field-label" :for="`${formId}-url`">站点地址</label>
+        <label class="field-label" :for="`${formId}-url`">{{ t("siteAuth.siteUrl") }}</label>
         <button
           v-if="validBlogSiteUrl"
           class="field-link-btn"
           type="button"
-          title="在浏览器中打开站点"
+          :title="t('siteAuth.openSiteTitle')"
           @click="openExternalHttpUrl(validBlogSiteUrl)"
         >
-          <span>打开站点</span>
+          <span>{{ t("siteAuth.openSite") }}</span>
           <ArrowUpRight :size="11" aria-hidden="true" />
         </button>
       </div>
@@ -338,7 +338,7 @@
         :id="`${formId}-url`"
         v-model="siteUrl"
         class="field-input"
-        placeholder="https://blog.example.com 或 http://127.0.0.1:3000"
+        :placeholder="t('siteAuth.urlPlaceholder')"
         :disabled="probing"
         autofocus
         required
@@ -353,7 +353,7 @@
         :disabled="probing"
         @click="emit('cancel')"
       >
-        取消
+        {{ t("common.cancel") }}
       </button>
       <button
         class="btn btn-primary"
@@ -361,7 +361,7 @@
         type="submit"
         :disabled="probing || !siteUrl.trim()"
       >
-        {{ probing ? "连接中..." : "连接" }}
+        {{ probing ? t("siteAuth.connecting") : t("siteAuth.connect") }}
       </button>
     </div>
 
@@ -374,7 +374,7 @@
     @submit.prevent="submitLogin"
   >
     <h1 v-if="submitTitle !== ''" class="login-title">
-      {{ submitTitle || "登录账号" }}
+      {{ submitTitle || t("siteAuth.loginTitle") }}
     </h1>
 
     <div class="login-site-bar">
@@ -387,10 +387,10 @@
           v-if="validConnectedUrl"
           class="field-link-btn"
           type="button"
-          title="在浏览器中打开站点"
+          :title="t('siteAuth.openSiteTitle')"
           @click="openExternalHttpUrl(validConnectedUrl)"
         >
-          <span>打开</span>
+          <span>{{ t("common.open") }}</span>
           <ArrowUpRight :size="11" aria-hidden="true" />
         </button>
         <button
@@ -399,12 +399,12 @@
           :disabled="loggingIn"
           @click="backToUrl"
         >
-          更换站点
+          {{ t("siteAuth.changeSite") }}
         </button>
       </div>
     </div>
 
-    <div class="segmented segmented-full" role="group" aria-label="登录方式">
+    <div class="segmented segmented-full" role="group" :aria-label="t('siteAuth.loginMethodAria')">
       <button
         :class="{ active: authMode === 'password' }"
         :aria-pressed="authMode === 'password'"
@@ -412,7 +412,7 @@
         :disabled="loggingIn"
         @click="switchAuthMode('password')"
       >
-        账号密码
+        {{ t("siteAuth.passwordTab") }}
       </button>
       <button
         :class="{ active: authMode === 'token' }"
@@ -431,7 +431,7 @@
 
     <template v-if="authMode === 'password'">
       <div class="field-group">
-        <label class="field-label" :for="`${formId}-username`">管理员用户名</label>
+        <label class="field-label" :for="`${formId}-username`">{{ t("siteAuth.username") }}</label>
         <input
           :id="`${formId}-username`"
           v-model="username"
@@ -443,7 +443,7 @@
       </div>
 
       <div class="field-group">
-        <label class="field-label" :for="`${formId}-password`">密码</label>
+        <label class="field-label" :for="`${formId}-password`">{{ t("siteAuth.password") }}</label>
         <input
           :id="`${formId}-password`"
           ref="passwordInputRef"
@@ -467,7 +467,7 @@
           class="field-input"
           type="password"
           autocomplete="off"
-          placeholder="服务端 NUXT_ADMIN_API_TOKEN"
+          :placeholder="t('siteAuth.tokenPlaceholder')"
           :disabled="loggingIn"
           required
         />
@@ -482,7 +482,7 @@
         :disabled="loggingIn"
         @click="emit('cancel')"
       >
-        取消
+        {{ t("common.cancel") }}
       </button>
       <button
         class="btn btn-primary"
@@ -490,7 +490,7 @@
         type="submit"
         :disabled="!canSubmitLogin"
       >
-        {{ loggingIn ? "登录中..." : "登录" }}
+        {{ loggingIn ? t("siteAuth.loggingIn") : t("siteAuth.loginBtn") }}
       </button>
     </div>
     </form>
@@ -499,6 +499,7 @@
 
 <script setup lang="ts">
 import { ArrowUpRight } from "lucide-vue-next";
+import { t, wechatThemeLabel } from "../i18n";
 import { computed, nextTick, ref, watch } from "vue";
 import {
   isWechatSiteUrl,
@@ -535,8 +536,6 @@ const props = withDefaults(
     initialWechatMode: undefined,
     startAtCredentials: false,
     showCancel: false,
-    urlTitle: "连接站点",
-    submitTitle: "登录账号",
   },
 );
 
@@ -755,11 +754,11 @@ function mapAuthError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   if (/invalid credentials|unauthorized|401|用户名或密码/i.test(msg)) {
     return authMode.value === "token"
-      ? "API Token 无效或未授权"
-      : "用户名或密码不正确";
+      ? t("siteAuth.invalidToken")
+      : t("siteAuth.invalidCredentials");
   }
   if (/too many attempts|429/i.test(msg)) {
-    return "尝试次数过多，请稍后再试";
+    return t("siteAuth.rateLimited");
   }
   return msg;
 }

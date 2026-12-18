@@ -2,6 +2,7 @@
 import { defineComponent, h } from "vue";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyLocalePreference, resetLocaleState } from "../src/i18n";
 import type {
   StudioApi,
   StudioConfigView,
@@ -284,6 +285,7 @@ function makeStudioMock(overrides: Partial<StudioApi> = {}): StudioApi {
 let activeWrapper: VueWrapper | null = null;
 
 beforeEach(() => {
+  applyLocalePreference("zh");
   vi.useFakeTimers();
   Object.defineProperty(window, "matchMedia", {
     writable: true,
@@ -303,6 +305,7 @@ afterEach(() => {
     activeWrapper.unmount();
     activeWrapper = null;
   }
+  resetLocaleState();
   vi.useRealTimers();
   vi.clearAllMocks();
 });

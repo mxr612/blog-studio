@@ -352,6 +352,35 @@ export async function writeConfig(configPath, data) {
 /** @type {readonly ["system", "light", "dark"]} */
 export const THEME_PREFERENCES = ["system", "light", "dark"];
 
+/** @type {readonly ["system", "zh", "en"]} */
+export const LOCALE_PREFERENCES = ["system", "zh", "en"];
+
+/**
+ * Normalize an arbitrary value into a supported Desktop Studio locale preference.
+ * Defaults to `"system"` when missing or invalid.
+ * @param {unknown} value
+ * @returns {"system" | "zh" | "en"}
+ */
+export function normalizeLocalePreference(value) {
+  const normalized =
+    typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (
+    normalized === "zh" ||
+    normalized.startsWith("zh-") ||
+    normalized.startsWith("zh_")
+  ) {
+    return "zh";
+  }
+  if (
+    normalized === "en" ||
+    normalized.startsWith("en-") ||
+    normalized.startsWith("en_")
+  ) {
+    return "en";
+  }
+  return "system";
+}
+
 /**
  * Normalize an arbitrary value into a supported Desktop Studio theme preference.
  * Defaults to `"system"` when missing or invalid.
@@ -381,8 +410,9 @@ export function defaultPreferencesPath(env = process.env) {
 
 /**
  * Read persisted Desktop Studio preferences safely, defaulting missing/invalid files to `{ theme: "system" }`.
+ * Only includes `locale` when present in the file to stay backward compatible with older preference files.
  * @param {string} [prefsPath]
- * @returns {Promise<{ theme: "system" | "light" | "dark" } & Record<string, unknown>>}
+ * @returns {Promise<{ theme: "system" | "light" | "dark", locale?: "system" | "zh" | "en" } & Record<string, unknown>>}
  */
 export async function readStudioPreferences(
   prefsPath = defaultPreferencesPath(),
@@ -394,10 +424,14 @@ export async function readStudioPreferences(
       return { theme: "system" };
     }
     const record = /** @type {Record<string, unknown>} */ (parsed);
-    return {
+    const out = {
       ...record,
       theme: normalizeThemePreference(record.theme),
     };
+    if (Object.prototype.hasOwnProperty.call(record, "locale")) {
+      out.locale = normalizeLocalePreference(record.locale);
+    }
+    return out;
   } catch {
     return { theme: "system" };
   }
@@ -405,10 +439,10 @@ export async function readStudioPreferences(
 
 /**
  * Merge and persist Desktop Studio preferences cleanly onto disk (`0o644`).
- * Preserves unrelated fields while normalizing `theme`.
+ * Preserves unrelated fields while normalizing `theme` (and `locale` if present).
  * @param {string} [prefsPath]
  * @param {Record<string, unknown>} [patch]
- * @returns {Promise<{ theme: "system" | "light" | "dark" } & Record<string, unknown>>}
+ * @returns {Promise<{ theme: "system" | "light" | "dark", locale?: "system" | "zh" | "en" } & Record<string, unknown>>}
  */
 export async function writeStudioPreferences(
   prefsPath = defaultPreferencesPath(),
@@ -422,6 +456,9 @@ export async function writeStudioPreferences(
       : {}),
   };
   next.theme = normalizeThemePreference(next.theme);
+  if (Object.prototype.hasOwnProperty.call(next, "locale")) {
+    next.locale = normalizeLocalePreference(next.locale);
+  }
 
   const dir = path.dirname(prefsPath);
   await mkdir(dir, { recursive: true, mode: 0o700 });
