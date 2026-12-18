@@ -122,8 +122,8 @@ pnpm studio:start
 - **发布流程**：推送 `v<version>` tag（或在 GitHub Actions 手动触发 **Release** 工作流）会自动运行 JS/TS/PHP 测试、通过 OIDC Trusted Publishing（或 `NPM_TOKEN`）发布 npm 包、使用 `electron-builder` 构建 macOS（`arm64` + `x64`）、Windows（`x64` NSIS + portable）与 Linux（`x64` + `arm64` AppImage/deb）安装包，并将产物与 `SHA256SUMS.txt` 一并附到 GitHub Release。未签名 macOS 包会通过 [`apps/studio/scripts/after-pack.mjs`](./apps/studio/scripts/after-pack.mjs) 执行 ad-hoc 签名。
 
 ```bash
-git tag v3.1.1
-git push origin v3.1.1
+git tag v3.2.0
+git push origin v3.2.0
 ```
 
 </details>
