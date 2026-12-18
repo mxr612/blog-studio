@@ -1,9 +1,9 @@
 # `mxr612/blog-php-sdk`
 
-Zero-Node, storage-agnostic, renderer-agnostic PHP SDK implementing **Blog Studio Protocol v2** (`>= PHP 8.2`, `ext-json`, `ext-mbstring` — zero `PDO` or `DOMDocument` extensions required).
+Zero-Node, storage-agnostic, renderer-agnostic PHP SDK implementing **Blog Studio Protocol v3** (`>= PHP 8.2`, `ext-json`, `ext-mbstring` — zero `PDO` or `DOMDocument` extensions required).
 
 Provides:
-- **`BlogApiRouter`**: Protocol v2 HTTP router (`/api/admin/*`, `/api/posts*`, `/api/links`, and optional `/uploads/*`) with Bearer token + HMAC `admin_session` cookie auth, host-pluggable rate limiting (`checkRateLimit` / `clearRateLimit`), host-pluggable comment verification (`verifyCommentSubmission`), host-pluggable public post rendering (`renderPostBody`), spam rule auto-cascade, OpenAI-compatible enrichment hooks, and dual `X-Blog-Studio-*` + legacy `X-Mxr612-*` compatibility headers.
+- **`BlogApiRouter`**: Protocol v3 HTTP router (`/api/admin/*`, `/api/posts*`, `/api/links`, and optional `/uploads/*`) with Bearer token + HMAC `admin_session` cookie auth, host-pluggable rate limiting (`checkRateLimit` / `clearRateLimit`), host-pluggable comment verification (`verifyCommentSubmission`), host-pluggable public post rendering (`renderPostBody`), client-owned translation sync (`PUT /api/admin/posts/:id/translations`), deterministic SHA-256 uploads (`/uploads/<sha256>.<ext>`), spam rule auto-cascade, and dual `X-Blog-Studio-*` + legacy `X-Mxr612-*` compatibility headers.
 - **`BlogStorageInterface`** & **`BlogUploadStorageInterface` / `BlogUploadReaderInterface`**: Storage contracts implemented by your database and object/local upload backend (returning `501 Upload storage not configured` when `$uploads === null`, and omitting `/uploads/*` serving when your adapter returns S3/CDN URLs via `BlogUploadStorageInterface` alone).
 - **`BibtexCitations`** & **`CitationFrontmatter`**: Pure-PHP BibTeX parser, Pandoc citation tokenizer, YAML citation frontmatter codec (`citationStyle` + `bibliography` inside post `body`), and APA/IEEE/GB-T-7714/Chicago formatter taking a host `$options['renderMarkdown']` callback.
 - [`assets/citations.js`](./assets/citations.js): Minimal zero-dependency vanilla JS helper for citation anchor scrolling and hover/click reference popovers.
