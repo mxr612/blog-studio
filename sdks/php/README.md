@@ -1,6 +1,6 @@
 # `mxr612/blog-php-sdk`
 
-Zero-Node, storage-agnostic, renderer-agnostic PHP SDK implementing **Blog Studio Protocol v3** (`>= PHP 8.2`, `ext-json`, `ext-mbstring` — zero `PDO` or `DOMDocument` extensions required).
+Zero-Node, storage-agnostic, renderer-agnostic PHP SDK implementing **Blog Studio Protocol v3** (`>= PHP 8.2`, `ext-json`, `ext-mbstring` — zero `PDO` or `DOMDocument` extensions required). See the [Blog Studio Protocol Specification](../../docs/protocol.md) for the full wire contract.
 
 Provides:
 - **`BlogApiRouter`**: Protocol v3 HTTP router (`/api/admin/*`, `/api/posts*`, `/api/links`, and optional `/uploads/*`) with Bearer token + HMAC `admin_session` cookie auth, host-pluggable rate limiting (`checkRateLimit` / `clearRateLimit`), host-pluggable comment verification (`verifyCommentSubmission`), host-pluggable public post rendering (`renderPostBody`), client-owned translation sync (`PUT /api/admin/posts/:id/translations`), deterministic SHA-256 uploads (`/uploads/<sha256>.<ext>`), spam rule auto-cascade, and dual `X-Blog-Studio-*` + legacy `X-Mxr612-*` compatibility headers.

@@ -10,7 +10,7 @@ Storage-agnostic and renderer-agnostic TypeScript SDK for **Blog Studio Protocol
 pnpm add @mxr612/blog-sdk
 ```
 
-> Server adapters target **Node >= 22.0.0** and Web Standard `Request`/`Response`.
+> Server adapters target **Node >= 22.5.0** and Web Standard `Request`/`Response`. See the [Blog Studio Protocol Specification](../../docs/protocol.md) for the full wire contract.
 
 ## Entry Points
 
@@ -40,8 +40,8 @@ const blog = createBlogServer({
     }),
   auth: {
     apiToken: process.env.BLOG_ADMIN_API_TOKEN,
-    adminUsername: "admin",
-    adminPassword: process.env.BLOG_ADMIN_PASSWORD,
+    username: "admin",
+    password: process.env.BLOG_ADMIN_PASSWORD,
   },
 });
 

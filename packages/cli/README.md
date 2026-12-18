@@ -33,10 +33,15 @@ blog-studio wechat render ./post.md --theme lapis --out ./post-wechat.html --jso
 
 ## Programmatic Usage
 
-- `@mxr612/blog-cli/cli` — `runCli`, `parseCliArgs`
+- `@mxr612/blog-cli/cli` — `runCli`, `parseCliArgs`, `CLI_SCHEMA`
 - `@mxr612/blog-cli/client` — `createPostsClient`, `verifyAdminConnection`
-- `@mxr612/blog-cli/version.json` — `CLI_VERSION_META`
+- `@mxr612/blog-cli/version` — `FALLBACK_VERSION_INFO`, `readBundleVersionInfo`, `compareSemver`
+- `@mxr612/blog-cli/version.json` — raw JSON version & capability metadata
+- `@mxr612/blog-cli/wechat-render` — `renderWechatArticleHtml`, `WECHAT_THEME_STYLES`
+- `@mxr612/blog-cli/wechat-openapi`, `@mxr612/blog-cli/wechat-web` — WeChat Official Account clients
 - `@mxr612/blog-cli/SKILL.md` — bundled AI Agent Skill Markdown
+
+See the [Blog Studio Protocol Specification](../../docs/protocol.md) and [`skill/SKILL.md`](./skill/SKILL.md) for full contracts and workflows.
 
 ## License
 

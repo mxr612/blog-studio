@@ -6,7 +6,7 @@
     <a href="https://github.com/mxr612/blog-studio/releases/latest">下载桌面端</a> ·
     <a href="https://www.mxr612.io/zh/works/blog-studio">作品展示</a> ·
     <a href="https://www.npmjs.com/package/@mxr612/blog-cli">npm 上的 CLI</a> ·
-    <a href="./docs/protocol-v2.md">Protocol v3 协议文档</a>
+    <a href="./docs/protocol.md">Protocol v3 协议文档</a>
   </p>
   <p><a href="./README.md">English</a> · <strong>简体中文</strong></p>
 </div>
@@ -88,11 +88,12 @@ blog-studio skill install
 blog-studio login --url https://your-blog.example --alias blog --token "<token>"
 ```
 
-### 接入站点后端
+### 接入站点后端与文档
 
 - [TypeScript SDK 指南（`@mxr612/blog-sdk`）](./packages/sdk/README.md)
 - [PHP SDK 指南（`mxr612/blog-php-sdk`）](./sdks/php/README.md)
-- [Blog Studio Protocol v3 协议文档](./docs/protocol-v2.md)
+- [Blog Studio Protocol v3 协议文档](./docs/protocol.md)
+- [文档结构地图](./docs/README.md)
 
 ## 包结构与本地开发
 
@@ -118,12 +119,12 @@ pnpm studio:start
 <details>
 <summary>Release CI/CD、包发布与兼容性说明</summary>
 
-- **包名与旧版兼容**：npm 包统一在 `@mxr612/*` 作用域下发布（`@mxr612/blog-sdk`、`@mxr612/blog-cli`、`@mxr612/blog-php-sdk`），Composer 包名为 `mxr612/blog-php-sdk`。两个 SDK 保留了 `Blog Studio` / `BlogStudio\Blog` 品牌命名，并兼容旧的 `X-Mxr612-*` 请求头和 `NUXT_ADMIN_*` 环境变量。如需自定义品牌文案，可查看 [`docs/rebranding-checklist.md`](./docs/rebranding-checklist.md)。
+- **包名与旧版兼容**：npm 包统一在 `@mxr612/*` 作用域下发布（`@mxr612/blog-sdk`、`@mxr612/blog-cli`、`@mxr612/blog-php-sdk`），Composer 包名为 `mxr612/blog-php-sdk`。两个 SDK 保留了 `Blog Studio` / `BlogStudio\Blog` 品牌命名并兼容旧的 `X-Mxr612-*` 请求头；CLI 仍保留对旧的 `NUXT_ADMIN_*` 本地 `.env` 环境变量的回退兼容。如需自定义品牌文案，可查看 [`docs/rebranding-checklist.md`](./docs/rebranding-checklist.md)。
 - **发布流程**：推送 `v<version>` tag（或在 GitHub Actions 手动触发 **Release** 工作流）会自动运行 JS/TS/PHP 测试、通过 OIDC Trusted Publishing（或 `NPM_TOKEN`）发布 npm 包、使用 `electron-builder` 构建 macOS（`arm64` + `x64`）、Windows（`x64` NSIS + portable）与 Linux（`x64` + `arm64` AppImage/deb）安装包，并将产物与 `SHA256SUMS.txt` 一并附到 GitHub Release。未签名 macOS 包会通过 [`apps/studio/scripts/after-pack.mjs`](./apps/studio/scripts/after-pack.mjs) 执行 ad-hoc 签名。
 
 ```bash
-git tag v3.2.0
-git push origin v3.2.0
+git tag v<version>
+git push origin v<version>
 ```
 
 </details>

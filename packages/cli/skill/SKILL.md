@@ -168,7 +168,7 @@ blog-studio archive <id-or-slug> --json          # soft-deletes (hidden in Studi
 ## Workflow 2: Version Self-Check & Upgrade (Follow the Site)
 
 ```bash
-# 1. Inspect installed CLI & Skill version vs active target site (/api/admin/cli/manifest)
+# 1. Inspect installed CLI & Skill version vs target site (/api/admin/cli/manifest)
 blog-studio cli check --json
 blog-studio cli check --offline --json
 
@@ -223,7 +223,7 @@ blog-studio get <id-or-slug> --body-only
 blog-studio new my-post.md --title "My Post" --status draft --tags "vue,sqlite" --json
 blog-studio pull <id-or-slug> --draft --json
 blog-studio pull --all --status draft,published --json
-blog-studio push ~/.config/blog-studio/posts/my-post.md --draft --upload-images --json
+blog-studio push ~/.config/blog-studio/posts/<site-account-key>/my-post.md --draft --upload-images --json
 blog-studio upload ./screenshot.png --json
 ```
 

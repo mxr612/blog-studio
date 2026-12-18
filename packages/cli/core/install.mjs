@@ -37,7 +37,7 @@ const MAX_RETAINED_VERSIONS = 3;
 
 /**
  * Resolve the root directory containing `bin/`, `core/`, and `skill/`.
- * In dev this is `<repo>/studio`; in a packaged macOS `.app` it is `Contents/Resources`.
+ * In dev this is `<repo>/packages/cli`; in a packaged macOS `.app` it is `Contents/Resources`.
  * @returns {string}
  */
 export function defaultAssetsRoot() {
@@ -103,7 +103,7 @@ async function atomicSymlink(linkTarget, targetPath) {
 }
 
 /**
- * Read optional `.mxr612-skill.json` metadata inside an installed skill directory.
+ * Read optional `.blog-studio-skill.json` metadata inside an installed skill directory.
  * @param {string} skillDir
  * @returns {Promise<{ version?: string, protocolVersion?: number, sha256?: string } | null>}
  */
@@ -160,7 +160,7 @@ async function copyDirContents(srcDir, destDir) {
 }
 
 /**
- * Copy the bundled `mxr612-blog` skill directory and metadata into one or more agent skill roots.
+ * Copy the bundled `blog-studio` skill directory and metadata into one or more agent skill roots.
  * @param {{
  *   assetsRoot?: string,
  *   dirs?: string[],
@@ -254,7 +254,7 @@ export function isDirInPath(dir, env = process.env) {
 }
 
 /**
- * Symlink the bundled `mxr612.mjs` entrypoint into `~/.local/bin/mxr612` (or `binDir`).
+ * Symlink the bundled `blog-studio.mjs` entrypoint into `~/.local/bin/blog-studio` (or `binDir`).
  * @param {{
  *   assetsRoot?: string,
  *   binDir?: string,
@@ -550,7 +550,7 @@ export async function syncLocalBundleInstall(options = {}) {
 
 /**
  * Verify and atomically install a server-hosted CLI & Skill bundle into the managed
- * version directory (`~/.local/share/mxr612/versions/<version>-<hash>/`), swap
+ * version directory (`~/.local/share/blog-studio/versions/<version>-<hash>/`), swap
  * `<managedRoot>/current`, update the CLI symlink, and sync installed skill directories.
  * @param {{
  *   bundle: unknown,
