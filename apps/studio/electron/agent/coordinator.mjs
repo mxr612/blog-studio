@@ -565,7 +565,7 @@ export function createWritingAgentCoordinator(options = {}) {
   const pendingConsolidations = new Set();
   /** @type {"propose" | "ask" | "auto"} */
   let lastKnownDefaultPermission = "propose";
-  /** @type {"off" | "minimal" | "low" | "medium" | "high"} */
+  /** @type {"off" | "minimal" | "low" | "medium" | "high" | "xhigh"} */
   let lastKnownDefaultThinkingLevel = "off";
 
   function normalizeEditPermission(value) {
@@ -579,7 +579,8 @@ export function createWritingAgentCoordinator(options = {}) {
       value === "minimal" ||
       value === "low" ||
       value === "medium" ||
-      value === "high"
+      value === "high" ||
+      value === "xhigh"
       ? value
       : null;
   }

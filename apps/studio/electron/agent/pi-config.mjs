@@ -1,7 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getEnvApiKey, getModels } from "@mariozechner/pi-ai";
+import {
+  getEnvApiKey,
+  getModels,
+  getSupportedThinkingLevels,
+} from "@mariozechner/pi-ai";
 import { normalizeCompactionSettings } from "./compaction.mjs";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -413,6 +417,7 @@ export function toPublicPiConfigView(localPi) {
         id: m.id,
         name: m.name,
         reasoning: Boolean(m.reasoning),
+        supportedThinkingLevels: getSupportedThinkingLevels(m),
       })),
     })),
   };

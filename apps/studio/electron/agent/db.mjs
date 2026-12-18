@@ -26,7 +26,8 @@ function normalizeThinkingLevel(value) {
     value === "minimal" ||
     value === "low" ||
     value === "medium" ||
-    value === "high"
+    value === "high" ||
+    value === "xhigh"
     ? value
     : null;
 }

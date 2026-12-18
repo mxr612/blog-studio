@@ -1297,21 +1297,23 @@
           <div class="agent-settings-popover-divider" />
         </template>
 
-        <div class="agent-footer-popover-head">思考强度</div>
-        <div class="agent-settings-popover-segmented" role="radiogroup" aria-label="思考强度">
-          <button
-            v-for="opt in THINKING_OPTIONS"
-            :key="opt.value"
-            type="button"
-            role="radio"
-            :class="{ active: currentPopoverThinking === opt.value }"
-            :aria-checked="currentPopoverThinking === opt.value"
-            :title="opt.desc"
-            @click="onSelectPopoverThinking(opt.value)"
-          >
-            {{ opt.shortLabel }}
-          </button>
-        </div>
+        <template v-if="currentPopoverThinkingOptions.length > 0">
+          <div class="agent-footer-popover-head">思考强度</div>
+          <div class="agent-settings-popover-segmented" role="radiogroup" aria-label="思考强度">
+            <button
+              v-for="opt in currentPopoverThinkingOptions"
+              :key="opt.value"
+              type="button"
+              role="radio"
+              :class="{ active: currentPopoverThinking === opt.value }"
+              :aria-checked="currentPopoverThinking === opt.value"
+              :title="opt.desc"
+              @click="onSelectPopoverThinking(opt.value)"
+            >
+              {{ opt.shortLabel }}
+            </button>
+          </div>
+        </template>
 
         <div class="agent-footer-popover-head">授权</div>
         <div class="agent-settings-popover-segmented" role="radiogroup" aria-label="授权级别">
@@ -1512,6 +1514,7 @@ const emit = defineEmits<{
   ];
   "scroll-to-anchor": [commentId: string];
   "update-default-permission": [permission: AgentEditPermission];
+  toast: [message: string, kind?: "info" | "error"];
 }>();
 
 const threads = ref<AgentCommentThreadSummary[]>([]);
@@ -1537,6 +1540,7 @@ const localPi = ref<LocalPiConfigView | null>(null);
 const appProvider = ref("");
 const appProviderLabel = ref("");
 const appModels = ref<string[]>([]);
+const appModelThinkingLevels = ref<Record<string, AgentThinkingLevel[]>>({});
 const appHasApiKey = ref(false);
 const defaultThinkingLevel = ref<AgentThinkingLevel>("off");
 const defaultModelProvider = ref("");
@@ -1603,7 +1607,74 @@ const THINKING_OPTIONS: ReadonlyArray<{
     shortLabel: "高",
     desc: "深度推理，适合复杂结构与长文",
   },
+  {
+    value: "xhigh",
+    label: "极高",
+    shortLabel: "极高",
+    desc: "最高推理深度，适合复杂难题",
+  },
 ];
+
+const THINKING_LEVEL_ORDER: ReadonlyArray<AgentThinkingLevel> = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
+
+function clampThinkingToSupported(
+  level: AgentThinkingLevel,
+  supported: ReadonlyArray<AgentThinkingLevel>,
+): AgentThinkingLevel {
+  if (supported.length === 0) return level;
+  if (supported.includes(level)) return level;
+  const reqIdx = THINKING_LEVEL_ORDER.indexOf(level);
+  if (reqIdx === -1) return supported[0] ?? "off";
+  for (let i = reqIdx; i < THINKING_LEVEL_ORDER.length; i += 1) {
+    const cand = THINKING_LEVEL_ORDER[i]!;
+    if (supported.includes(cand)) return cand;
+  }
+  for (let i = reqIdx - 1; i >= 0; i -= 1) {
+    const cand = THINKING_LEVEL_ORDER[i]!;
+    if (supported.includes(cand)) return cand;
+  }
+  return supported[0] ?? "off";
+}
+
+function formatAgentError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const cleaned = raw
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "")
+    .trim();
+  return cleaned || "请求失败，请重试。";
+}
+
+function toThreadSummaryFromDetail(
+  detail: AgentCommentThreadDetail,
+  isStreaming = detail.isStreaming,
+): AgentCommentThreadSummary {
+  return {
+    id: detail.id,
+    docKey: detail.docKey,
+    scopeType: detail.scopeType,
+    status: detail.status,
+    title: detail.title,
+    anchor: detail.anchor,
+    anchorStatus: detail.anchorStatus,
+    editPermission: detail.editPermission,
+    thinkingLevel: detail.thinkingLevel,
+    modelSource: detail.modelSource,
+    modelProvider: detail.modelProvider,
+    modelId: detail.modelId,
+    pendingProposalCount: detail.pendingProposalCount,
+    isStreaming,
+    usageStats: detail.usageStats,
+    createdAt: detail.createdAt,
+    updatedAt: detail.updatedAt,
+  };
+}
 
 interface FooterPopoverState {
   targetId: "__composer__" | string;
@@ -1619,6 +1690,7 @@ interface FlatModelOption {
   modelId: string;
   modelName: string;
   reasoning: boolean;
+  supportedThinkingLevels?: AgentThinkingLevel[];
   hasAuth: boolean;
   authSource: string;
 }
@@ -1628,12 +1700,14 @@ interface ModelSelectionDisplay {
   providerLabel: string;
   modelId: string;
   modelName: string;
+  supportedThinkingLevels?: AgentThinkingLevel[];
 }
 const activeFooterPopover = ref<FooterPopoverState | null>(null);
 const footerPopoverRef = ref<HTMLElement | null>(null);
 
 const creatingComment = ref(false);
 const creatingCommentStreamActive = ref(false);
+const activeCreatingCommentId = ref<string | null>(null);
 const pendingClientRequestId = ref<string | null>(null);
 
 const expandedProcessIds = ref<Record<string, boolean>>({});
@@ -1813,7 +1887,10 @@ const layoutItems = computed<AnchoredCommentLayoutItem[]>(() => {
         ? 0
         : typeof props.anchorOffsets[t.id] === "number"
           ? Math.max(0, props.anchorOffsets[t.id]!)
-          : 0;
+          : t.id === activeCreatingCommentId.value &&
+              typeof props.pendingSelectionTop === "number"
+            ? Math.max(0, props.pendingSelectionTop)
+            : 0;
     items.push({
       id: t.id,
       desiredTop,
@@ -1842,16 +1919,28 @@ function getThreadPermission(commentId: string): AgentEditPermission {
 
 const flatModels = computed<FlatModelOption[]>(() => {
   if (agentSource.value === "app") {
-    return appModels.value.map((id) => ({
-      key: `${appProvider.value}::${id}`,
-      providerId: appProvider.value,
-      providerLabel: appProviderLabel.value,
-      modelId: id,
-      modelName: id,
-      reasoning: false,
-      hasAuth: appHasApiKey.value,
-      authSource: "app",
-    }));
+    return appModels.value.map((id) => {
+      const supported = appModelThinkingLevels.value[id];
+      const normalizedSupported: AgentThinkingLevel[] | undefined =
+        Array.isArray(supported) && supported.length > 0
+          ? [...supported]
+          : undefined;
+      return {
+        key: `${appProvider.value}::${id}`,
+        providerId: appProvider.value,
+        providerLabel: appProviderLabel.value,
+        modelId: id,
+        modelName: id,
+        reasoning: normalizedSupported
+          ? normalizedSupported.some((l) => l !== "off")
+          : false,
+        ...(normalizedSupported
+          ? { supportedThinkingLevels: normalizedSupported }
+          : {}),
+        hasAuth: appHasApiKey.value,
+        authSource: "app",
+      };
+    });
   }
   const providers = localPi.value?.providers ?? [];
   const ordered = [
@@ -1861,6 +1950,13 @@ const flatModels = computed<FlatModelOption[]>(() => {
   const items: FlatModelOption[] = [];
   for (const p of ordered) {
     for (const m of p.models ?? []) {
+      const supported: AgentThinkingLevel[] =
+        Array.isArray(m.supportedThinkingLevels) &&
+        m.supportedThinkingLevels.length > 0
+          ? [...m.supportedThinkingLevels]
+          : m.reasoning
+            ? ["off", "minimal", "low", "medium", "high"]
+            : ["off"];
       items.push({
         key: `${p.id}::${m.id}`,
         providerId: p.id,
@@ -1868,6 +1964,7 @@ const flatModels = computed<FlatModelOption[]>(() => {
         modelId: m.id,
         modelName: m.name || m.id,
         reasoning: Boolean(m.reasoning),
+        supportedThinkingLevels: supported,
         hasAuth: Boolean(p.hasAuth),
         authSource: p.authSource,
       });
@@ -1910,6 +2007,9 @@ function resolveDefaultModelSelection(): ModelSelectionDisplay {
     providerLabel: picked.providerLabel,
     modelId: picked.modelId,
     modelName: picked.modelName,
+    ...(picked.supportedThinkingLevels
+      ? { supportedThinkingLevels: picked.supportedThinkingLevels }
+      : {}),
   };
 }
 
@@ -2384,15 +2484,28 @@ function footerPermission(targetId: string): AgentEditPermission {
 }
 
 function footerThinking(targetId: string): AgentThinkingLevel {
-  return targetId === "__composer__"
-    ? composerThinkingLevel.value
-    : getThreadThinkingLevel(targetId);
+  const raw =
+    targetId === "__composer__"
+      ? composerThinkingLevel.value
+      : getThreadThinkingLevel(targetId);
+  return clampThinkingToSupported(raw, getSupportedThinkingForTarget(targetId));
 }
 
 function footerModel(targetId: string): ModelSelectionDisplay {
   return targetId === "__composer__"
     ? composerModelSelection.value
     : getThreadModelSelection(targetId);
+}
+
+function getSupportedThinkingForTarget(targetId: string): AgentThinkingLevel[] {
+  const model = footerModel(targetId);
+  if (
+    Array.isArray(model.supportedThinkingLevels) &&
+    model.supportedThinkingLevels.length > 0
+  ) {
+    return model.supportedThinkingLevels;
+  }
+  return ["off", "minimal", "low", "medium", "high"];
 }
 
 /** Compact button text: "<model> · <thinking>" (thinking omitted when off). */
@@ -2407,9 +2520,13 @@ function footerSummary(targetId: string): string {
 }
 
 function footerSettingsTitle(targetId: string): string {
+  const supported = getSupportedThinkingForTarget(targetId);
+  const supportsThinking = supported.some((l) => l !== "off");
   const parts = [
+    ...(supportsThinking
+      ? [`思考强度：${thinkingFullLabel(footerThinking(targetId))}`]
+      : []),
     `授权：${permissionLabel(footerPermission(targetId))}`,
-    `思考强度：${thinkingFullLabel(footerThinking(targetId))}`,
   ];
   const model = footerModel(targetId);
   if (flatModels.value.length > 0 && model.modelId) {
@@ -2435,6 +2552,16 @@ const currentPopoverPermission = computed<AgentEditPermission>(() => {
 const currentPopoverThinking = computed<AgentThinkingLevel>(() => {
   const pop = activeFooterPopover.value;
   return pop ? footerThinking(pop.targetId) : defaultThinkingLevel.value;
+});
+
+const currentPopoverThinkingOptions = computed(() => {
+  const pop = activeFooterPopover.value;
+  if (!pop) return [];
+  const supported = getSupportedThinkingForTarget(pop.targetId);
+  if (supported.length <= 1 && supported[0] === "off") {
+    return [];
+  }
+  return THINKING_OPTIONS.filter((opt) => supported.includes(opt.value));
 });
 
 const currentPopoverModelSelection = computed<ModelSelectionDisplay>(() => {
@@ -2501,6 +2628,9 @@ function applySettingsView(view: AgentSettingsView) {
   appProviderLabel.value =
     view.presets?.find((p) => p.id === view.provider)?.label ?? view.provider;
   appModels.value = view.models?.length ? [...view.models] : [view.model];
+  appModelThinkingLevels.value = view.modelThinkingLevels
+    ? { ...view.modelThinkingLevels }
+    : {};
   appHasApiKey.value = view.hasApiKey;
   defaultThinkingLevel.value = view.thinkingLevel ?? "off";
   defaultModelProvider.value =
@@ -2508,11 +2638,12 @@ function applySettingsView(view: AgentSettingsView) {
   defaultModelId.value =
     view.source === "pi" ? (view.piModel ?? "") : view.model;
   const defSel = resolveDefaultModelSelection();
-  if (!composerVisible.value) {
+  if (!composerMode.value) {
     composerThinkingLevel.value = defaultThinkingLevel.value;
     composerModelProvider.value = defSel.providerId;
     composerModelId.value = defSel.modelId;
   } else if (!composerModelProvider.value || !composerModelId.value) {
+    composerThinkingLevel.value = defaultThinkingLevel.value;
     composerModelProvider.value = defSel.providerId;
     composerModelId.value = defSel.modelId;
   }
@@ -2665,7 +2796,7 @@ async function updateThreadSettings(
   } catch (err) {
     panelErrorsMap.value = {
       ...panelErrorsMap.value,
-      [commentId]: err instanceof Error ? err.message : String(err),
+      [commentId]: formatAgentError(err),
     };
     await loadThreads();
   }
@@ -2890,7 +3021,7 @@ async function submitNewComment() {
   const anchorCopy =
     mode === "selection" ? clonePlainAnchor(props.pendingSelectionAnchor) : null;
   const selectedPerm = composerEditPermission.value;
-  const selectedThinking = composerThinkingLevel.value;
+  const selectedThinking = footerThinking("__composer__");
   const selectedModel =
     composerModelSelection.value;
   const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -2919,12 +3050,23 @@ async function submitNewComment() {
     });
     createdCommentId = detail.id;
     if (docKeyAtSubmit !== props.docKey) return;
+    activeCreatingCommentId.value = null;
+    creatingCommentStreamActive.value = false;
     newCommentPrompt.value = "";
     newCommentAttachments.value = [];
+    composerError.value = "";
     composerDragDepth = 0;
     dragOverComposer.value = false;
-    creatingCommentStreamActive.value = false;
     clearStreamState(streamKey(docKeyAtSubmit, detail.id));
+    const summary = toThreadSummaryFromDetail(detail, false);
+    if (threads.value.some((t) => t.id === detail.id)) {
+      threads.value = threads.value.map((t) =>
+        t.id === detail.id ? summary : t,
+      );
+    } else {
+      threads.value = [summary, ...threads.value];
+    }
+    emit("threads-updated", threads.value);
     emit("clear-document-composer");
     emit("clear-pending-selection");
     detailsMap.value = {
@@ -2935,12 +3077,36 @@ async function submitNewComment() {
     await loadThreads();
     await scrollMessagesToBottom(detail.id, true);
   } catch (err) {
+    const message = formatAgentError(err);
+    const failedId = activeCreatingCommentId.value || createdCommentId;
+    activeCreatingCommentId.value = null;
     creatingCommentStreamActive.value = false;
-    if (createdCommentId && createdCommentId in detailsMap.value) {
-      const { [createdCommentId]: _removed, ...rest } = detailsMap.value;
-      detailsMap.value = rest;
+    if (failedId) {
+      clearStreamState(streamKey(docKeyAtSubmit, failedId));
+      if (failedId in detailsMap.value) {
+        const { [failedId]: _removed, ...rest } = detailsMap.value;
+        detailsMap.value = rest;
+      }
+      if (failedId in panelErrorsMap.value) {
+        const { [failedId]: _removedErr, ...restErrs } = panelErrorsMap.value;
+        panelErrorsMap.value = restErrs;
+      }
+      if (threads.value.some((t) => t.id === failedId)) {
+        threads.value = threads.value.filter((t) => t.id !== failedId);
+        emit("threads-updated", threads.value);
+      }
+      if (props.selectedCommentId === failedId) {
+        emit("select-comment", null);
+      }
     }
-    composerError.value = err instanceof Error ? err.message : String(err);
+    if (docKeyAtSubmit === props.docKey) {
+      if (composerMode.value) {
+        composerError.value = message;
+        void nextTick().then(() => newCommentInputRef.value?.focus());
+      } else {
+        emit("toast", message, "error");
+      }
+    }
   } finally {
     if (pendingClientRequestId.value === reqId) {
       pendingClientRequestId.value = null;
@@ -3007,7 +3173,7 @@ async function executeNormalReply(
     }
     panelErrorsMap.value = {
       ...panelErrorsMap.value,
-      [commentId]: err instanceof Error ? err.message : String(err),
+      [commentId]: formatAgentError(err),
     };
     if (prompt && !(replyPromptsMap.value[commentId] ?? "")) {
       replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: prompt };
@@ -3070,7 +3236,7 @@ async function submitReply(commentId: string) {
     } catch (err) {
       panelErrorsMap.value = {
         ...panelErrorsMap.value,
-        [commentId]: err instanceof Error ? err.message : String(err),
+        [commentId]: formatAgentError(err),
       };
       if (prompt && !(replyPromptsMap.value[commentId] ?? "")) {
         replyPromptsMap.value = { ...replyPromptsMap.value, [commentId]: prompt };
@@ -3140,7 +3306,7 @@ async function resolveThread(commentId: string) {
   } catch (err) {
     panelErrorsMap.value = {
       ...panelErrorsMap.value,
-      [commentId]: err instanceof Error ? err.message : String(err),
+      [commentId]: formatAgentError(err),
     };
   }
 }
@@ -3160,7 +3326,7 @@ async function rejectProposal(commentId: string, proposalId: string) {
   } catch (err) {
     panelErrorsMap.value = {
       ...panelErrorsMap.value,
-      [commentId]: err instanceof Error ? err.message : String(err),
+      [commentId]: formatAgentError(err),
     };
   }
 }
@@ -3213,31 +3379,11 @@ function handleAgentEvent(event: AgentStreamEvent) {
       event.clientRequestId === pendingClientRequestId.value
     ) {
       pendingClientRequestId.value = null;
+      activeCreatingCommentId.value = event.commentId;
       creatingCommentStreamActive.value = true;
-      emit("clear-document-composer");
-      emit("clear-pending-selection");
       if (!threads.value.some((t) => t.id === event.commentId)) {
-        const t = event.thread;
         threads.value = [
-          {
-            id: t.id,
-            docKey: t.docKey,
-            scopeType: t.scopeType,
-            status: t.status,
-            title: t.title,
-            anchor: t.anchor,
-            anchorStatus: t.anchorStatus,
-            editPermission: t.editPermission,
-            thinkingLevel: t.thinkingLevel,
-            modelSource: t.modelSource,
-            modelProvider: t.modelProvider,
-            modelId: t.modelId,
-            pendingProposalCount: t.pendingProposalCount,
-            isStreaming: true,
-            usageStats: t.usageStats,
-            createdAt: t.createdAt,
-            updatedAt: t.updatedAt,
-          },
+          toThreadSummaryFromDetail(event.thread, true),
           ...threads.value,
         ];
         emit("threads-updated", threads.value);
@@ -3447,25 +3593,7 @@ function handleAgentEvent(event: AgentStreamEvent) {
   if (event.type === "turn_end") {
     clearStreamState(key);
     if (event.thread) {
-      const settledSummary: AgentCommentThreadSummary = {
-        id: event.thread.id,
-        docKey: event.thread.docKey,
-        scopeType: event.thread.scopeType,
-        status: event.thread.status,
-        title: event.thread.title,
-        anchor: event.thread.anchor,
-        anchorStatus: event.thread.anchorStatus,
-        editPermission: event.thread.editPermission,
-        thinkingLevel: event.thread.thinkingLevel,
-        modelSource: event.thread.modelSource,
-        modelProvider: event.thread.modelProvider,
-        modelId: event.thread.modelId,
-        pendingProposalCount: event.thread.pendingProposalCount,
-        isStreaming: false,
-        usageStats: event.thread.usageStats,
-        createdAt: event.thread.createdAt,
-        updatedAt: event.thread.updatedAt,
-      };
+      const settledSummary = toThreadSummaryFromDetail(event.thread, false);
       if (threads.value.some((t) => t.id === event.commentId)) {
         threads.value = threads.value.map((t) =>
           t.id === event.commentId ? settledSummary : t,
@@ -3532,6 +3660,8 @@ watch(
     dragOverThreadMap.value = {};
     panelErrorsMap.value = {};
     pendingClientRequestId.value = null;
+    activeCreatingCommentId.value = null;
+    creatingCommentStreamActive.value = false;
 
     if (prevDocKey && prevDocKey !== nextDocKey) {
       const fromPrefix = `${prevDocKey}::`;
@@ -3580,7 +3710,7 @@ watch(
 watch(
   () => props.defaultEditPermission,
   (perm) => {
-    if (!composerVisible.value) {
+    if (!composerMode.value) {
       composerEditPermission.value = perm;
     }
   },
@@ -3593,22 +3723,28 @@ watch(
   },
 );
 
-watch(composerVisible, async (visible) => {
-  if (visible) {
-    composerEditPermission.value = props.defaultEditPermission;
-    composerThinkingLevel.value = defaultThinkingLevel.value;
-    const defSel = resolveDefaultModelSelection();
-    composerModelProvider.value = defSel.providerId;
-    composerModelId.value = defSel.modelId;
-    composerError.value = "";
-    newCommentPrompt.value = "";
-    newCommentAttachments.value = [];
-    composerDragDepth = 0;
-    dragOverComposer.value = false;
-    await nextTick();
-    newCommentInputRef.value?.focus();
-  }
-});
+watch(
+  composerMode,
+  async (mode) => {
+    if (mode) {
+      composerEditPermission.value = props.defaultEditPermission;
+      composerThinkingLevel.value = defaultThinkingLevel.value;
+      const defSel = resolveDefaultModelSelection();
+      composerModelProvider.value = defSel.providerId;
+      composerModelId.value = defSel.modelId;
+      composerError.value = "";
+      newCommentPrompt.value = "";
+      newCommentAttachments.value = [];
+      composerDragDepth = 0;
+      dragOverComposer.value = false;
+      await nextTick();
+      if (composerVisible.value) {
+        newCommentInputRef.value?.focus();
+      }
+    }
+  },
+  { immediate: true },
+);
 
 onMounted(() => {
   void syncSettingsFromBackend();
