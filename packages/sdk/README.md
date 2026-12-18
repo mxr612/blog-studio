@@ -1,8 +1,8 @@
 # `@mxr612/blog-sdk`
 
-Storage-agnostic and renderer-agnostic TypeScript SDK for **Blog Studio Protocol v2**.
+Storage-agnostic and renderer-agnostic TypeScript SDK for **Blog Studio Protocol v3**.
 
-> **v2.0.0 Scope**: Database/SQLite persistence, local upload storage, PoW challenges, rate limiters, RSS generators, Nuxt/H3 adapters, and third-party Markdown/KaTeX/Mermaid rendering live in the host application. `@mxr612/blog-sdk` focuses strictly on the Protocol v2 wire contract, router, BibTeX/CSL citations, and YAML citation frontmatter.
+> **Protocol v3 Scope**: Database/SQLite persistence, local upload storage, PoW challenges, rate limiters, RSS generators, Nuxt/H3 adapters, and third-party Markdown/KaTeX/Mermaid rendering live in the host application. Servers never call an LLM; summaries and opposite-locale translations are client-owned and synced via `PUT /api/admin/posts/:id/translations`, and uploads use deterministic SHA-256 filenames (`/uploads/<sha256>.<ext>`).
 
 ## Installation
 
@@ -16,7 +16,7 @@ pnpm add @mxr612/blog-sdk
 
 - **`@mxr612/blog-sdk`** (`./protocol`): Isomorphic protocol types, Base58 ObjectId URL codec, citation frontmatter codec (`extractCitationFrontmatter`, `stripCitationFrontmatter`, `embedCitationFrontmatter`), pagination, typed public API client (`createPublicBlogClient`), and draft comparison helpers.
 - **`@mxr612/blog-sdk/citations`**: BibTeX parser, Pandoc citation cluster parser/tokenizer, CSL citation renderer (`renderMarkdownWithCitations` requiring a host `renderMarkdown` callback), and YAML citation frontmatter helpers.
-- **`@mxr612/blog-sdk/server`**: Web Standard + Node HTTP router (`createBlogServer` using `BlogStorageAdapter` and optional `BlogUploadAdapter` whose `load?` method is optional for S3/CDN backends), OpenAI-compatible AI enrichment (stripping/preserving citation frontmatter), spam/moderation filters, CLI manifest/bundle helper, and re-exported citation helpers.
+- **`@mxr612/blog-sdk/server`**: Web Standard + Node HTTP router (`createBlogServer` using `BlogStorageAdapter` and optional `BlogUploadAdapter` whose `load?` method is optional for S3/CDN backends), client-owned translation sync (`PUT /api/admin/posts/:id/translations`), SHA-256 upload validation, spam/moderation filters, CLI manifest/bundle helper, and re-exported citation helpers.
 
 ## Quickstart
 

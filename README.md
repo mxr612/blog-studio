@@ -1,47 +1,103 @@
-# Blog Studio
+<div align="center">
+  <img src="./apps/studio/build/icon.png" alt="Blog Studio icon" width="72" height="72" />
+  <h1>Blog Studio</h1>
+  <p><strong>Write in the same draft as your AI agent — and publish to your own blogs and WeChat Official Accounts from one local-first desktop app.</strong></p>
+  <p>
+    <a href="https://github.com/mxr612/blog-studio/releases/latest">Download Desktop App</a> ·
+    <a href="https://www.mxr612.io/en/works/blog-studio">Showcase</a> ·
+    <a href="https://www.npmjs.com/package/@mxr612/blog-cli">CLI on npm</a> ·
+    <a href="./docs/protocol-v2.md">Protocol v3 Spec</a>
+  </p>
+</div>
 
-Open-source monorepo extracting a local-first **Desktop Studio + CLI + AI Agent Skill** and storage-agnostic, renderer-agnostic **Protocol v2 SDKs** for TypeScript and zero-Node PHP websites.
+![Blog Studio workspace with Milkdown WYSIWYG editor, KaTeX math, BibTeX citations, and anchored margin AI agent proposal](./docs/images/studio-workspace.png)
 
-> **Package Distribution**: Published under the `@mxr612/*` npm scope (`@mxr612/blog-sdk`, `@mxr612/blog-cli`, `@mxr612/blog-php-sdk`) and Composer (`mxr612/blog-php-sdk`), while keeping `Blog Studio` / `BlogStudio\Blog` branding and backward compatibility with legacy `X-Mxr612-*` headers and `NUXT_ADMIN_*` environment variables. See [`docs/rebranding-checklist.md`](./docs/rebranding-checklist.md) for customizing brand strings.
+## Who It's For
 
-## Architecture
+Blog Studio is built for independent bloggers, technical writers, and researchers who draft in Markdown alongside AI agents and want a calm desktop editor instead of browser CMS forms. It fits writers who run their own sites (TypeScript/Node or PHP) or publish to WeChat Official Accounts, and who want plain local files, clean citations, and control over what goes live.
 
-```text
-+---------------------------------------------------------------+
-|  apps/studio (Desktop)  +  packages/cli (@mxr612/blog-cli)    |
-|  Electron + Vue 3 + Milkdown Crepe Desktop App                |
-|  + zero-dependency CLI (`blog-studio`) + Agent Skill (`SKILL.md`) |
-+-------------------------------+-------------------------------+
-                                |
-                    Blog Studio Protocol v2
-         (Bearer / Cookie Auth, Staged Drafts, Deferred Slugs,
-          Frontmatter Citations, Spam Rules, Links CRUD)
-                                |
-        +-----------------------+-----------------------+
-        v                                               v
-+-------------------------------+       +-------------------------------+
-|  TypeScript / Node SDK        |       |  Zero-Node PHP SDK            |
-|  - @mxr612/blog-sdk           |       |  - mxr612/blog-php-sdk        |
-|    (., ./protocol, ./citations|       |    (BlogApiRouter, Storage/   |
-|     ./server)                 |       |     Upload Interfaces, AI,    |
-|                               |       |     BibtexCitations,          |
-|                               |       |     assets/citations.js)      |
-+-------------------------------+       +-------------------------------+
+## What You Can Do With It
+
+### Write alongside your AI agent in the same open draft
+
+Blog Studio gives you two ways to work with an agent on the exact draft you have open:
+
+- **Built-in margin agent** — Select a passage (or open a document-wide thread) in the right margin, pick a model and thinking level (Anthropic, OpenAI, Google, DeepSeek, OpenAI-compatible endpoints, or your local Pi config), attach images or files, and accept or reject inline edit and BibTeX proposals right beside your prose.
+- **External CLI agents via Studio Bridge** — Any agent that can run shell commands (Claude Code, Codex, OpenCode, Pi, and similar tools) can install `@mxr612/blog-cli` and its bundled `SKILL.md`, inspect your active draft, and patch it in place through minimal ProseMirror updates without overwriting edits you just typed:
+
+```bash
+blog-studio studio patch \
+  --target "这里需要一个更准确的解释。" \
+  --replacement "而是网络退化：多余的层很难学到恒等映射，而残差路径显著降低了优化难度 [@he2016]。" \
+  --bib-file ./he2016.bib --bib-upsert --json
 ```
 
-## Workspace Layout
+### Academic & technical Markdown without lock-in
+
+- Write in a Milkdown Crepe WYSIWYG editor with an instant Markdown source toggle, document outline, and `Cmd+F` find bar.
+- Render KaTeX math, Mermaid diagrams, and copy selections as rich HTML with rendered formulas, diagrams, and citations preserved.
+- Cite with Pandoc syntax (`[@he2016]`, `[@a; @b, p. 12]`, `[-@key]`) formatted in APA, IEEE, GB/T 7714, or Chicago, and sync collections directly from local Zotero.
+- Tree-shaken BibTeX entries travel inside each post's YAML frontmatter, so references stay with the Markdown file wherever you move it.
+
+### Publish to multiple blogs and WeChat Official Accounts
+
+- Manage several independent sites in one workspace, each with its own local Markdown mirror and fast-forward remote sync.
+- Stage drafts on already-published posts so readers keep seeing the live version until you promote your edits; schedule future publish dates or keep unlisted (`hidden`) link-only posts.
+- **WeChat Official Accounts (微信公众号)** — Connect via QR-code web login (works for uncertified personal subscription accounts as well as enterprise accounts) or Official OpenAPI (with an optional HTTPS IP-whitelist relay). Preview inside a two-column phone frame across five themes (`classic`, `lapis`, `warm`, `minimal`, `academic`) with rendered KaTeX formulas, Mermaid diagrams, and citations, then auto-sync to your WeChat draft box or publish from the CLI.
+
+![Blog Studio WeChat Official Account two-column phone preview with theme switcher and draft-box sync](./docs/images/studio-wechat-preview.png)
+
+### Bring your own site — zero LLM keys on your server
+
+Connect self-hosted websites over **Blog Studio Protocol v3** using either backend SDK:
+
+- **TypeScript / Node** ([`@mxr612/blog-sdk`](./packages/sdk/README.md)) — Storage-agnostic Web Standard `Request`/`Response` and Node HTTP router.
+- **Zero-Node PHP** ([`mxr612/blog-php-sdk`](./sdks/php/README.md)) — Standalone PHP 8.2+ router for shared hosting, with no `PDO` or `DOMDocument` requirement.
+
+In Protocol v3, blog servers never call an LLM. Desktop Studio runs bilingual summaries and opposite-locale translations (`zh` ↔ `en`) in the background locally (without overwriting author-written summaries), and image uploads use deterministic SHA-256 paths (`/uploads/<sha256>.<ext>`) so the same image keeps the same URL across every site. Comment moderation (with cascading spam rules), friend links, and CLI backup/restore live in the same workflow.
+
+## Get Started
+
+### Desktop App
+
+Download installers for **macOS** (`arm64` / `x64`), **Windows** (`x64`), and **Linux** (`x64` / `arm64`) from [GitHub Releases](https://github.com/mxr612/blog-studio/releases/latest).
+
+<details>
+<summary>macOS note for unsigned GitHub Release builds</summary>
+
+Because release builds without an Apple Developer ID certificate are not notarized by Apple, Gatekeeper may quarantine browser-downloaded `.dmg` / `.zip` files. After dragging **Blog Studio.app** to `/Applications`, clear the quarantine flag once:
+
+```bash
+xattr -cr "/Applications/Blog Studio.app"
+```
+
+</details>
+
+### CLI & Agent Skill
+
+You can install both directly from Desktop Studio's account menu, or via npm:
+
+```bash
+npm install -g @mxr612/blog-cli
+blog-studio skill install
+blog-studio login --url https://your-blog.example --alias blog --token "<token>"
+```
+
+### Connect a Website Backend
+
+- [TypeScript SDK guide (`@mxr612/blog-sdk`)](./packages/sdk/README.md)
+- [PHP SDK guide (`mxr612/blog-php-sdk`)](./sdks/php/README.md)
+- [Blog Studio Protocol v3 Specification](./docs/protocol-v2.md)
+
+## Packages & Local Development
 
 | Package / App | Path | Purpose |
 | --- | --- | --- |
-| Desktop Studio App | [`apps/studio`](./apps/studio/package.json) | Electron + Vue 3 + Milkdown writing studio |
-| CLI & Agent Skill | [`packages/cli`](./packages/cli/package.json) | Zero-dependency `@mxr612/blog-cli` (`bin/blog-studio.mjs`, `core/*`, loopback bridge, `skill/SKILL.md`) |
-| TypeScript SDK | [`packages/sdk`](./packages/sdk/package.json) | `@mxr612/blog-sdk`: `.`/`./protocol` (Protocol v2 types, citation frontmatter codec, ObjectId URLs, public client, draft compare), `./citations` (BibTeX/CSL codec & renderer with host `renderMarkdown` callback), `./server` (storage-agnostic Web/Node router `createBlogServer`, AI enrichment, spam/moderation, CLI bundle helper) |
-| PHP SDK | [`sdks/php`](./sdks/php/composer.json) | `mxr612/blog-php-sdk` / `@mxr612/blog-php-sdk` (Composer & npm): standalone PHP 8.2+ storage-agnostic router, `BlogStorageInterface` & `BlogUploadStorageInterface`/`BlogUploadReaderInterface`, citation frontmatter codec & BibTeX/CSL engine (taking host `renderMarkdown`), AI enrichment & `assets/citations.js` |
-| Cross-Stack Suite | [`tests/conformance.test.ts`](./tests/conformance.test.ts) | Live interoperability tests driving `@mxr612/blog-cli` + `@mxr612/blog-sdk` against Node in-memory fixtures and live zero-PDO `php -S` backends |
-
-## Quickstart
-
-### Development & Tests (JS + PHP)
+| Desktop Studio App | [`apps/studio`](./apps/studio/package.json) | Electron + Vue 3 + Milkdown Crepe desktop editor, margin agent, and WeChat preview |
+| CLI & Agent Skill | [`packages/cli`](./packages/cli/package.json) | Zero-dependency `@mxr612/blog-cli` (`bin/blog-studio.mjs`, Studio Bridge, WeChat client, `skill/SKILL.md`) |
+| TypeScript SDK | [`packages/sdk`](./packages/sdk/package.json) | `@mxr612/blog-sdk` (`.`, `./citations`, `./server`) implementing Protocol v3 |
+| PHP SDK | [`sdks/php`](./sdks/php/composer.json) | `mxr612/blog-php-sdk` / `@mxr612/blog-php-sdk` standalone PHP 8.2+ Protocol v3 router & citation engine |
+| Cross-Stack Tests | [`tests/conformance.test.ts`](./tests/conformance.test.ts) | Interoperability tests driving the CLI and TS SDK against Node and live `php -S` backends |
 
 ```bash
 pnpm install
@@ -51,46 +107,21 @@ pnpm build
 pnpm typecheck
 pnpm test
 pnpm test:php
-```
-
-### Run Desktop Studio
-
-```bash
 pnpm studio:start
 ```
 
-### Install CLI & Agent Skill Locally
+<details>
+<summary>Release CI/CD, Package Distribution & Compatibility</summary>
+
+- **Package scope & legacy compatibility**: Packages are published under `@mxr612/*` on npm (`@mxr612/blog-sdk`, `@mxr612/blog-cli`, `@mxr612/blog-php-sdk`) and `mxr612/blog-php-sdk` on Composer. Both SDKs keep `Blog Studio` / `BlogStudio\Blog` branding and backward compatibility with legacy `X-Mxr612-*` headers and `NUXT_ADMIN_*` environment variables. See [`docs/rebranding-checklist.md`](./docs/rebranding-checklist.md) when customizing brand strings.
+- **Release workflow**: Pushing a `v<version>` tag (or triggering the **Release** workflow manually in GitHub Actions) runs JS/TS/PHP checks, publishes npm packages with OIDC Trusted Publishing provenance (or `NPM_TOKEN`), builds macOS (`arm64` + `x64`), Windows (`x64` NSIS + portable), and Linux (`x64` + `arm64` AppImage/deb) installers via `electron-builder`, and attaches them with `SHA256SUMS.txt` to the GitHub Release. Unsigned macOS builds are ad-hoc signed via [`apps/studio/scripts/after-pack.mjs`](./apps/studio/scripts/after-pack.mjs).
 
 ```bash
-pnpm --filter @mxr612/blog-studio setup
-# or directly via npx / global npm install:
-npx -p @mxr612/blog-cli blog-studio skill install
+git tag v3.1.1
+git push origin v3.1.1
 ```
 
-### Release & Publishing (CI/CD)
-
-Pushing a version tag matching `v<version>` (or triggering the **Release** workflow manually via GitHub Actions) runs full JS/TS/PHP checks and then:
-
-1. **Publishes npm packages** (`@mxr612/blog-sdk`, `@mxr612/blog-cli`, `@mxr612/blog-php-sdk`) with provenance using npm Trusted Publishing OIDC (or `NPM_TOKEN` repository secret if configured), skipping versions already live on npmjs.org.
-2. **Builds cross-platform Desktop Studio installers** via `electron-builder` on `macos-15` (`arm64` + `x64` `.dmg`/`.zip`), `windows-latest` (`x64` NSIS + portable `.exe`), and `ubuntu-latest` (`x64` + `arm64` `.AppImage`/`.deb`). When `CSC_LINK` / `CSC_KEY_PASSWORD` secrets are not set, unsigned macOS builds are ad-hoc signed via [`apps/studio/scripts/after-pack.mjs`](./apps/studio/scripts/after-pack.mjs) (`codesign --verify --deep --strict`).
-3. **Publishes GitHub Release assets** with `SHA256SUMS.txt` attached to tag `v<version>`.
-
-> **macOS note for unsigned builds**: Because GitHub Releases without Apple Developer ID certificates are not notarized by Apple, macOS Gatekeeper may quarantine browser-downloaded `.dmg`/`.zip` files. After dragging **Blog Studio.app** to `/Applications`, clear the quarantine attribute once with:
->
-> ```bash
-> xattr -cr "/Applications/Blog Studio.app"
-> ```
-
-```bash
-git tag v2.0.0
-git push origin v2.0.0
-```
-
-### Documentation
-
-- [Blog Studio Protocol v2 Specification](./docs/protocol-v2.md)
-- [Rebranding Checklist](./docs/rebranding-checklist.md)
-- [PHP SDK Guide](./sdks/php/README.md)
+</details>
 
 ## License
 

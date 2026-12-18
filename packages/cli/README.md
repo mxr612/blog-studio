@@ -1,6 +1,6 @@
 # `@mxr612/blog-cli`
 
-Zero-dependency CLI, Protocol v2 admin client, loopback Studio Bridge helper, and bundled AI Agent Skill (`SKILL.md`) for **Blog Studio**.
+Zero-dependency CLI, Protocol v3 admin client, WeChat Official Account client & renderer, loopback Studio Bridge helper, and bundled AI Agent Skill (`SKILL.md`) for **Blog Studio**.
 
 ## Install & Use
 
@@ -16,8 +16,15 @@ npx @mxr612/blog-cli skill install
 ```bash
 npm install -g @mxr612/blog-cli
 blog-studio skill install
-blog-studio login --url https://your-blog.example --token "<token>"
-blog-studio list --json
+blog-studio login --url https://your-blog.example --alias blog --token "<token>"
+blog-studio list --site blog --json
+
+# Live-patch the draft open in Desktop Studio
+blog-studio studio patch --target "Old sentence." --replacement "New sentence [@key]." --bib-file ./ref.bib --bib-upsert --json
+
+# Connect a WeChat Official Account or render WeChat HTML offline
+blog-studio login --provider wechat --app-id "<app-id>" --app-secret "<secret>" --alias wxpub
+blog-studio wechat render ./post.md --theme lapis --out ./post-wechat.html --json
 ```
 
 ### Install AI Agent Skill (`SKILL.md`)
