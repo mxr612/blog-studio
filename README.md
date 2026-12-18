@@ -122,8 +122,8 @@ pnpm studio:start
 - **Release workflow**: Pushing a `v<version>` tag (or triggering the **Release** workflow manually in GitHub Actions) runs JS/TS/PHP checks, publishes npm packages with OIDC Trusted Publishing provenance (or `NPM_TOKEN`), builds macOS (`arm64` + `x64`), Windows (`x64` NSIS + portable), and Linux (`x64` + `arm64` AppImage/deb) installers via `electron-builder`, and attaches them with `SHA256SUMS.txt` to the GitHub Release. Unsigned macOS builds are ad-hoc signed via [`apps/studio/scripts/after-pack.mjs`](./apps/studio/scripts/after-pack.mjs).
 
 ```bash
-git tag v3.1.1
-git push origin v3.1.1
+git tag v3.2.0
+git push origin v3.2.0
 ```
 
 </details>
