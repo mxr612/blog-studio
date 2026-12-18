@@ -1,6 +1,7 @@
 import { Cite } from "@citation-js/core";
 import "@citation-js/plugin-bibtex";
 import CSL from "citeproc";
+import { t } from "../i18n";
 import { CITATION_STYLES, type CitationStyle } from "../types/studio";
 import cslData from "./csl-data.json";
 
@@ -683,7 +684,9 @@ export function formatStudioCitations(
       labelHtmls.push(escapeHtml(fallback));
       tooltips.push(
         items
-          ? `未在当前 .bib 中找到: ${items.map((i) => `@${i.key}`).join(", ")}`
+          ? t("editor.missingBibKeys", {
+              keys: items.map((i) => `@${i.key}`).join(", "),
+            })
           : fallback,
       );
       resolved.push(false);
@@ -712,7 +715,7 @@ export function formatStudioCitations(
 
     const tipParts = items.map((item) => {
       const entry = byKey.get(item.key);
-      if (!entry) return `缺失文献: @${item.key}`;
+      if (!entry) return t("editor.missingBibEntry", { key: item.key });
       const meta = [entry.authorShort, entry.year].filter(Boolean).join(" ");
       return meta ? `${meta} — ${entry.title}` : `${entry.key} — ${entry.title}`;
     });

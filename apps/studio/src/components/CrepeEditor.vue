@@ -7,16 +7,16 @@
       class="citation-autocomplete"
       :style="autocompleteStyle"
       role="listbox"
-      aria-label="插入文献引用"
+      :aria-label="t('editor.insertCitationAria')"
     >
       <div v-if="autocomplete?.mergeInto" class="citation-autocomplete-hint">
-        追加到前一个引用，组成连续引用
+        {{ t("editor.appendCitationHint") }}
       </div>
       <div
         v-if="filteredAutocompleteEntries.length === 0"
         class="citation-autocomplete-empty"
       >
-        未找到匹配文献
+        {{ t("editor.noMatchingRef") }}
       </div>
       <button
         v-for="(entry, idx) in filteredAutocompleteEntries"
@@ -97,7 +97,7 @@
           </template>
           <div v-else class="citation-popover-item-missing">
             <span class="citation-popover-item-key">@{{ item.key }}</span>
-            <span>当前 .bib 中未找到该条目</span>
+            <span>{{ t("editor.bibEntryMissing") }}</span>
           </div>
         </div>
       </div>
@@ -108,6 +108,7 @@
 
 <script setup lang="ts">
 import { Crepe, CrepeFeature } from "@milkdown/crepe";
+import { t, uiLocale } from "../i18n";
 import { codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { trailingConfig } from "@milkdown/kit/plugin/trailing";
 import { editorViewCtx, parserCtx } from "@milkdown/kit/core";
@@ -431,14 +432,14 @@ const editingPreview = computed(() => {
   if (commit.action === "delete") {
     return {
       kind: "empty" as const,
-      text: "清空后将删除此引用",
+      text: t("editor.clearRemovesCitation"),
       entries: emptyEntries,
     };
   }
   if (commit.action === "plain") {
     return {
       kind: "invalid" as const,
-      text: "格式未匹配 @key，完成后将转为普通文本",
+      text: t("editor.invalidCitationFallback"),
       entries: emptyEntries,
     };
   }
@@ -709,19 +710,23 @@ function swapContent(): boolean {
   return true;
 }
 
-async function mountEditor() {
-  if (swapContent()) return;
+async function mountEditor(options?: {
+  forceRebuild?: boolean;
+  initialMarkdown?: string;
+}) {
+  if (!options?.forceRebuild && swapContent()) return;
   const currentMount = ++mountCounter;
   await destroyEditor();
   await nextTick();
   if (!hostRef.value || currentMount !== mountCounter) return;
 
-  lastEmittedMarkdown = props.modelValue;
-  emit("headings", extractHeadings(props.modelValue));
+  const initialMarkdown = options?.initialMarkdown ?? props.modelValue;
+  lastEmittedMarkdown = initialMarkdown;
+  emit("headings", extractHeadings(initialMarkdown));
 
   const instance = new Crepe({
     root: hostRef.value,
-    defaultValue: props.modelValue,
+    defaultValue: initialMarkdown,
     features: {
       [CrepeFeature.Cursor]: true,
       [CrepeFeature.ListItem]: true,
@@ -806,7 +811,7 @@ async function mountEditor() {
         },
       },
       [CrepeFeature.Placeholder]: {
-        text: "输入 / 打开块菜单，@ 插入文献引用，或直接写作与粘贴 $公式$ ...",
+        text: t("editor.placeholder"),
         mode: "doc",
       },
       [CrepeFeature.ImageBlock]: {
@@ -814,8 +819,8 @@ async function mountEditor() {
         inlineOnUpload: uploadImageFile,
         blockOnUpload: uploadImageFile,
         proxyDomURL: resolveDomUrl,
-        inlineUploadPlaceholderText: "粘贴图片 URL 或上传本地图片...",
-        blockUploadPlaceholderText: "粘贴图片 URL 或拖拽/选择本地图片上传...",
+        inlineUploadPlaceholderText: t("editor.inlineUploadPlaceholder"),
+        blockUploadPlaceholderText: t("editor.blockUploadPlaceholder"),
       },
       [CrepeFeature.BlockEdit]: {
         blockHandle: {
@@ -834,9 +839,11 @@ async function mountEditor() {
           const isMac =
             typeof navigator !== "undefined" &&
             /mac/i.test(navigator.platform || navigator.userAgent);
-          builder.addGroup("comment", "批注").addItem("comment", {
-            icon: STUDIO_COMMENT_ICON_SVG,
-            label: "添加批注",
+          builder
+            .addGroup("comment", t("editor.commentGroup"))
+            .addItem("comment", {
+              icon: STUDIO_COMMENT_ICON_SVG,
+              label: t("editor.addComment"),
             shortcut: isMac ? "⌘⇧M" : "Ctrl+Shift+M",
             active: () => false,
             onRun: (ctx) => {
@@ -957,7 +964,7 @@ async function mountEditor() {
   sawUserDocChange = false;
   initialSerializedMarkdown = null;
   const docKeyAtMount = props.docKey;
-  const modelValueAtMount = props.modelValue;
+  const modelValueAtMount = initialMarkdown;
 
   const userEditTrackerPlugin = $prose(() => {
     return new Plugin({
@@ -1069,6 +1076,16 @@ watch(
     void mountEditor();
   },
 );
+
+watch(uiLocale, () => {
+  if (!hostRef.value) return;
+  const currentMarkdown = crepe ? crepe.getMarkdown() : props.modelValue;
+  if (crepe && hasUserEdited && currentMarkdown !== lastEmittedMarkdown) {
+    lastEmittedMarkdown = currentMarkdown;
+    emit("update:modelValue", currentMarkdown);
+  }
+  void mountEditor({ forceRebuild: true, initialMarkdown: currentMarkdown });
+});
 
 watch([() => props.bibliography, () => props.citationStyle], () => {
   citationActions?.refresh();

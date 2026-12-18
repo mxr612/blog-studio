@@ -8,6 +8,7 @@
     <a href="https://www.npmjs.com/package/@mxr612/blog-cli">CLI on npm</a> ·
     <a href="./docs/protocol-v2.md">Protocol v3 Spec</a>
   </p>
+  <p><strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a></p>
 </div>
 
 ![Blog Studio workspace with Milkdown WYSIWYG editor, KaTeX math, BibTeX citations, and anchored margin AI agent proposal](./docs/images/studio-workspace.png)
@@ -27,8 +28,8 @@ Blog Studio gives you two ways to work with an agent on the exact draft you have
 
 ```bash
 blog-studio studio patch \
-  --target "这里需要一个更准确的解释。" \
-  --replacement "而是网络退化：多余的层很难学到恒等映射，而残差路径显著降低了优化难度 [@he2016]。" \
+  --target "The main bottleneck is not overfitting, and we still need a tighter explanation here." \
+  --replacement "Instead, it is degradation: extra layers struggle to approximate an identity mapping, while residual shortcuts make optimization far easier [@he2016]." \
   --bib-file ./he2016.bib --bib-upsert --json
 ```
 
@@ -43,7 +44,7 @@ blog-studio studio patch \
 
 - Manage several independent sites in one workspace, each with its own local Markdown mirror and fast-forward remote sync.
 - Stage drafts on already-published posts so readers keep seeing the live version until you promote your edits; schedule future publish dates or keep unlisted (`hidden`) link-only posts.
-- **WeChat Official Accounts (微信公众号)** — Connect via QR-code web login (works for uncertified personal subscription accounts as well as enterprise accounts) or Official OpenAPI (with an optional HTTPS IP-whitelist relay). Preview inside a two-column phone frame across five themes (`classic`, `lapis`, `warm`, `minimal`, `academic`) with rendered KaTeX formulas, Mermaid diagrams, and citations, then auto-sync to your WeChat draft box or publish from the CLI.
+- **WeChat Official Accounts** — Connect via QR-code web login (works for uncertified personal subscription accounts as well as enterprise accounts) or Official OpenAPI (with an optional HTTPS IP-whitelist relay). Preview inside a two-column phone frame across five themes (`classic`, `lapis`, `warm`, `minimal`, `academic`) with rendered KaTeX formulas, Mermaid diagrams, and citations, then auto-sync to your WeChat draft box or publish from the CLI.
 
 ![Blog Studio WeChat Official Account two-column phone preview with theme switcher and draft-box sync](./docs/images/studio-wechat-preview.png)
 
@@ -55,6 +56,10 @@ Connect self-hosted websites over **Blog Studio Protocol v3** using either backe
 - **Zero-Node PHP** ([`mxr612/blog-php-sdk`](./sdks/php/README.md)) — Standalone PHP 8.2+ router for shared hosting, with no `PDO` or `DOMDocument` requirement.
 
 In Protocol v3, blog servers never call an LLM. Desktop Studio runs bilingual summaries and opposite-locale translations (`zh` ↔ `en`) in the background locally (without overwriting author-written summaries), and image uploads use deterministic SHA-256 paths (`/uploads/<sha256>.<ext>`) so the same image keeps the same URL across every site. Comment moderation (with cascading spam rules), friend links, and CLI backup/restore live in the same workflow.
+
+### Bilingual desktop interface
+
+Desktop Studio ships with both English and Simplified Chinese UI dictionaries. It follows your operating system language by default, and you can switch between `System`, `中文`, and `English` anytime from the account menu without reloading your open draft.
 
 ## Get Started
 

@@ -11,16 +11,16 @@
   >
     <div class="modal-header">
       <h3 id="references-modal-title" class="modal-title">
-        参考文献<span class="modal-title-count">({{
+        {{ t("refs.title") }}<span class="modal-title-count">({{
           citedTotal > 0 && entries.length > citedTotal
-            ? `已引 ${citedTotal} / ${entries.length} 条`
-            : `${entries.length} 条`
+            ? t("refs.citedRatio", { cited: citedTotal, total: entries.length })
+            : t("refs.totalCount", { total: entries.length })
         }})</span>
       </h3>
       <button
         class="btn btn-quiet btn-sm modal-close"
         type="button"
-        aria-label="关闭"
+        :aria-label="t('common.close')"
         @click="emit('close')"
       >
         <X :size="16" aria-hidden="true" />
@@ -31,7 +31,7 @@
 
     <div class="references-controls">
       <label class="references-field">
-        <span class="references-field-label">引用样式</span>
+        <span class="references-field-label">{{ t("refs.styleLabel") }}</span>
         <select
           class="references-select"
           :value="citationStyle"
@@ -61,21 +61,21 @@
           style="flex: 1"
           @click="fileInputRef?.click()"
         >
-          {{ entries.length > 0 ? "上传覆盖 .bib" : "上传 .bib 文件" }}
+          {{ entries.length > 0 ? t("refs.uploadOverwrite") : t("refs.uploadBib") }}
         </button>
         <button
           v-if="(bibliography ?? '').trim()"
           type="button"
           class="btn btn-quiet btn-sm"
-          title="清空当前文章的 .bib 数据"
+          :title="t('refs.clearTitle')"
           @click="emit('clear-bib')"
         >
-          清空
+          {{ t("common.clear") }}
         </button>
       </div>
       <p v-if="uploadError" class="references-error">{{ uploadError }}</p>
       <p v-else-if="entries.length > 0" class="references-hint">
-        仅正文实际引用的条目会随文章保存至同目录 .bib 与站点
+        {{ t("refs.treeShakeHint") }}
       </p>
     </div>
 
@@ -92,20 +92,20 @@
                 (zoteroStatus === 'offline' || zoteroStatus === 'error'),
             }"
           />
-          Zotero 本地联动
+          {{ t("refs.zoteroTitle") }}
         </span>
         <button
           type="button"
           class="btn btn-quiet btn-xs"
           @click="portEditorOpen = !portEditorOpen"
         >
-          端口 {{ portInput }}
+          {{ t("refs.zoteroPort", { port: portInput }) }}
         </button>
       </div>
 
       <div v-if="portEditorOpen" class="zotero-port-row">
         <label class="zotero-port-label">
-          <span>本地端口</span>
+          <span>{{ t("refs.localPort") }}</span>
           <input
             v-model.number="portInput"
             type="number"
@@ -119,7 +119,7 @@
           class="btn btn-quiet btn-xs"
           @click="loadCollections({ autoDiscover: true, ignoreManualPort: true })"
         >
-          自动检测
+          {{ t("refs.autoDetect") }}
         </button>
       </div>
 
@@ -128,17 +128,21 @@
           {{ zoteroBinding.collectionPath || zoteroBinding.collectionKey }}
         </div>
         <div class="zotero-status-line">
-          <span v-if="zoteroStatus === 'syncing'">同步中…</span>
+          <span v-if="zoteroStatus === 'syncing'">{{ t("refs.zoteroSyncing") }}</span>
           <span v-else-if="zoteroStatus === 'synced'">
-            已同步{{ syncedTimeLabel ? ` · ${syncedTimeLabel}` : "" }}
+            {{
+              t("refs.zoteroSynced", {
+                time: syncedTimeLabel ? ` · ${syncedTimeLabel}` : "",
+              })
+            }}
           </span>
           <span v-else-if="zoteroStatus === 'offline'">
-            Zotero 未运行
+            {{ t("refs.zoteroOffline") }}
           </span>
           <span v-else-if="zoteroStatus === 'error'">
-            未找到该文件夹
+            {{ t("refs.zoteroNotFound") }}
           </span>
-          <span v-else>已绑定</span>
+          <span v-else>{{ t("refs.zoteroBound") }}</span>
         </div>
         <div class="zotero-actions">
           <button
@@ -147,21 +151,21 @@
             :disabled="zoteroStatus === 'syncing'"
             @click="emit('sync-zotero')"
           >
-            同步
+            {{ t("refs.sync") }}
           </button>
           <button
             type="button"
             class="btn btn-quiet btn-xs"
             @click="openZoteroPicker"
           >
-            更换
+            {{ t("refs.change") }}
           </button>
           <button
             type="button"
             class="btn btn-quiet btn-xs"
             @click="emit('unbind-zotero')"
           >
-            解绑
+            {{ t("refs.unbind") }}
           </button>
         </div>
       </template>
@@ -173,17 +177,17 @@
           style="width: 100%"
           @click="openZoteroPicker"
         >
-          选择 Zotero 文件夹同步…
+          {{ t("refs.pickCollection") }}
         </button>
       </template>
 
       <div v-else class="zotero-picker">
         <div v-if="loadingCollections" class="muted" style="font-size: 12px">
-          正在读取本地 Zotero 文件夹…
+          {{ t("refs.loadingCollections") }}
         </div>
         <template v-else-if="zoteroOffline">
           <p class="references-hint" style="margin: 0">
-            未连接到本地 Zotero（127.0.0.1:{{ validPort }}），请确认已启动并开启本地 API。
+            {{ t("refs.zoteroConnectHint", { port: validPort }) }}
           </p>
           <div class="zotero-actions">
             <button
@@ -191,14 +195,14 @@
               class="btn btn-xs"
               @click="loadCollections()"
             >
-              重试
+              {{ t("common.retry") }}
             </button>
             <button
               type="button"
               class="btn btn-quiet btn-xs"
               @click="pickerOpen = false"
             >
-              收起
+              {{ t("common.collapse") }}
             </button>
           </div>
         </template>
@@ -206,7 +210,7 @@
           <input
             v-model="collectionQuery"
             class="references-search"
-            placeholder="筛选 Zotero 文件夹..."
+            :placeholder="t('refs.filterCollections')"
           />
           <div class="zotero-collection-list">
             <button
@@ -228,10 +232,10 @@
                 class="zotero-collection-count"
               >
                 <template v-if="col.itemCount !== undefined && col.itemCount > 0">
-                  {{ col.itemCount }} 篇
+                  {{ t("refs.itemCount", { count: col.itemCount }) }}
                 </template>
                 <template v-else-if="col.subcollectionCount">
-                  {{ col.subcollectionCount }} 子目录
+                  {{ t("refs.subcollectionCount", { count: col.subcollectionCount }) }}
                 </template>
               </span>
             </button>
@@ -240,7 +244,7 @@
               class="muted"
               style="font-size: 12px; padding: 6px"
             >
-              无匹配文件夹
+              {{ t("refs.noMatchingCollection") }}
             </div>
           </div>
           <div class="zotero-actions">
@@ -249,14 +253,14 @@
               class="btn btn-quiet btn-xs"
               @click="loadCollections()"
             >
-              刷新
+              {{ t("common.refresh") }}
             </button>
             <button
               type="button"
               class="btn btn-quiet btn-xs"
               @click="pickerOpen = false"
             >
-              取消
+              {{ t("common.cancel") }}
             </button>
           </div>
         </template>
@@ -264,7 +268,7 @@
     </div>
 
     <div v-if="(missingKeys ?? []).length > 0" class="references-missing-box">
-      <div class="references-missing-title">未找到引用</div>
+      <div class="references-missing-title">{{ t("refs.missingTitle") }}</div>
       <div class="references-missing-keys">
         <span
           v-for="k in missingKeys"
@@ -276,20 +280,20 @@
       </div>
     </div>
 
-    <div class="references-list-subhead">文献列表</div>
+    <div class="references-list-subhead">{{ t("refs.listHeading") }}</div>
 
     <div class="references-list-wrap">
       <input
         v-if="entries.length > 0"
         v-model="entryQuery"
         class="references-search"
-        placeholder="搜索 key、标题、作者、年份..."
+        :placeholder="t('refs.searchPlaceholder')"
       />
       <div v-if="entries.length === 0" class="muted references-empty">
-        暂无文献
+        {{ t("refs.empty") }}
       </div>
       <div v-else-if="filteredEntries.length === 0" class="muted references-empty">
-        无匹配文献
+        {{ t("refs.noMatch") }}
       </div>
       <div v-else class="references-entry-list">
         <button
@@ -297,7 +301,7 @@
           :key="entry.key"
           type="button"
           class="references-entry-card"
-          title="点击插入到编辑器光标处"
+          :title="t('refs.insertAtCursor')"
           @click="emit('insert-citation', entry.key)"
         >
           <div class="references-entry-top">
@@ -308,8 +312,8 @@
             >
               {{
                 (citedCounts?.[entry.key] ?? 0) > 0
-                  ? `已引用 ×${citedCounts?.[entry.key]}`
-                  : "未引用"
+                  ? t("refs.citedTimes", { count: citedCounts?.[entry.key] ?? 0 })
+                  : t("refs.uncited")
               }}
             </span>
           </div>
@@ -333,6 +337,7 @@
 
 <script setup lang="ts">
 import { X } from "lucide-vue-next";
+import { t } from "../i18n";
 import { computed, ref, watch } from "vue";
 import {
   CITATION_STYLES,
@@ -439,12 +444,12 @@ async function handleBibText(rawText: string) {
   uploadError.value = "";
   const normalized = rawText.replace(/\r\n?/g, "\n");
   if (!normalized.trim()) {
-    uploadError.value = "所选 .bib 文件为空";
+    uploadError.value = t("refs.errEmptyFile");
     return;
   }
   const check = parseBibtexEntries(normalized);
   if (check.error || check.entries.length === 0) {
-    uploadError.value = "未能从该文件解析出有效 BibTeX 条目";
+    uploadError.value = t("refs.errParseFile");
     return;
   }
   emit("upload-bib", normalized);
@@ -458,7 +463,7 @@ async function onFilePicked(event: Event) {
   try {
     await handleBibText(await file.text());
   } catch {
-    uploadError.value = "读取 .bib 文件失败";
+    uploadError.value = t("refs.errReadFile");
   }
 }
 
@@ -475,13 +480,13 @@ async function onFileDrop(event: DragEvent) {
   const file = event.dataTransfer?.files?.[0];
   if (!file) return;
   if (!/\.(?:bib|bibtex)$/i.test(file.name)) {
-    uploadError.value = "请拖入 .bib 或 .bibtex 文件";
+    uploadError.value = t("refs.errDropExt");
     return;
   }
   try {
     await handleBibText(await file.text());
   } catch {
-    uploadError.value = "读取拖入的 .bib 文件失败";
+    uploadError.value = t("refs.errReadDrop");
   }
 }
 

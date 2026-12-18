@@ -1,7 +1,7 @@
 <template>
   <WorkspaceShell>
     <template #sidebar-header>
-      <div class="sidebar-mode-switch" role="tablist" aria-label="侧栏内容">
+      <div class="sidebar-mode-switch" role="tablist" :aria-label="t('posts.sidebarAria')">
         <button
           class="sidebar-mode-btn"
           :class="{ active: sidebarMode === 'posts' }"
@@ -10,7 +10,7 @@
           type="button"
           @click="sidebarMode = 'posts'"
         >
-          文章
+          {{ t("posts.tabPosts") }}
         </button>
         <button
           class="sidebar-mode-btn"
@@ -18,11 +18,11 @@
           role="tab"
           :aria-selected="sidebarMode === 'outline'"
           :disabled="!hasActiveDoc"
-          :title="hasActiveDoc ? '文档大纲' : '打开文章后可查看大纲'"
+          :title="hasActiveDoc ? t('posts.outlineTitle') : t('posts.outlineDisabledTitle')"
           type="button"
           @click="sidebarMode = 'outline'"
         >
-          大纲
+          {{ t("posts.tabOutline") }}
         </button>
       </div>
       <button
@@ -31,7 +31,7 @@
         type="button"
         @click="createNewDraft"
       >
-        + 新建
+        {{ t("posts.newBtn") }}
       </button>
     </template>
 
@@ -39,7 +39,7 @@
       <input
         v-model="search"
         class="search-input"
-        placeholder="搜索标题或标签..."
+        :placeholder="t('posts.searchPlaceholder')"
       />
       <div class="filter-pills">
         <button
@@ -60,10 +60,10 @@
       <nav
         v-if="sidebarMode === 'outline'"
         class="outline-list"
-        aria-label="文档大纲"
+        :aria-label="t('posts.outlineTitle')"
       >
         <div v-if="headings.length === 0" class="muted outline-empty">
-          添加 # / ## 标题后自动生成大纲
+          {{ t("posts.outlineEmpty") }}
         </div>
         <button
           v-for="(h, idx) in headings"
@@ -78,19 +78,19 @@
               : crepeRef?.scrollToHeading(idx)
           "
         >
-          {{ h.text || "（空标题）" }}
+          {{ h.text || t("posts.emptyHeading") }}
         </button>
       </nav>
       <template v-else>
         <div v-if="loading" class="muted" style="padding: 16px">
-          加载文章列表...
+          {{ t("posts.loadingList") }}
         </div>
         <div
           v-else-if="filteredPosts.length === 0"
           class="muted"
           style="padding: 16px"
         >
-          暂无匹配文章
+          {{ t("posts.noMatch") }}
         </div>
         <button
           v-for="item in filteredPosts"
@@ -105,7 +105,7 @@
           @click="selectPost(item)"
           @contextmenu.prevent="openPostContextMenu($event, item)"
         >
-          <div class="post-item-title">{{ item.title || "无标题" }}</div>
+          <div class="post-item-title">{{ item.title || t("common.untitled") }}</div>
           <div class="post-item-meta">
             <div class="post-item-sites">
               <span
@@ -139,8 +139,8 @@
         class="btn btn-quiet topbar-icon-btn"
         :class="{ active: referencesOpen }"
         type="button"
-        aria-label="参考文献"
-        :title="bibEntryCount > 0 ? `参考文献 (${bibEntryCount})` : '参考文献'"
+        :aria-label="t('posts.refsLabel')"
+        :title="bibEntryCount > 0 ? t('posts.refsWithCount', { count: bibEntryCount }) : t('posts.refsLabel')"
         @click="toggleReferencesPanel"
       >
         <svg
@@ -178,8 +178,8 @@
         class="btn btn-quiet topbar-icon-btn"
         :class="{ active: historyOpen }"
         type="button"
-        aria-label="编辑历史"
-        title="本地编辑历史（不会同步）"
+        :aria-label="t('posts.historyAria')"
+        :title="t('posts.historyTitle')"
         @click="toggleHistoryPanel"
       >
         <svg
@@ -202,11 +202,11 @@
         class="btn btn-quiet topbar-icon-btn"
         :class="{ active: resolvedHistoryOpen }"
         type="button"
-        aria-label="历史会话"
+        :aria-label="t('posts.agentHistoryAria')"
         :title="
           resolvedAgentThreadCount > 0
-            ? `历史会话 (${resolvedAgentThreadCount})`
-            : '历史会话'
+            ? t('posts.agentHistoryWithCount', { count: resolvedAgentThreadCount })
+            : t('posts.agentHistoryAria')
         "
         @click="toggleResolvedHistoryPanel"
       >
@@ -235,10 +235,10 @@
           class="btn btn-quiet btn-sm topbar-wechat-btn"
           :class="{ active: wechatPreviewOpen }"
           type="button"
-          title="微信排版预览与复制富文本"
+          :title="t('posts.wechatPreviewTitle')"
           @click="openWechatPreviewModal()"
         >
-          <span>微信预览</span>
+          <span>{{ t("posts.wechatPreviewBtn") }}</span>
         </button>
         <button
           class="btn btn-quiet btn-sm topbar-mode-btn"
@@ -247,8 +247,8 @@
           :aria-pressed="sourceMode"
           :title="
             sourceMode
-              ? '返回富文本编辑 (Cmd+/)'
-              : '切换为 Markdown 源码 (Cmd+/)'
+              ? t('posts.switchToWysiwyg')
+              : t('posts.switchToSource')
           "
           @click="toggleSourceMode"
         >
@@ -266,13 +266,13 @@
             <polyline points="16 6 22 12 16 18" />
             <line x1="13.5" y1="4" x2="10.5" y2="20" />
           </svg>
-          <span>源码</span>
+          <span>{{ t("posts.sourceBtn") }}</span>
         </button>
         <button
           class="btn btn-primary btn-sm"
           type="button"
           :disabled="pushingRemote"
-          title="发布设置 (Cmd+Shift+S)"
+          :title="t('posts.publishBtnTitle')"
           @click="openPublishModal()"
         >
           {{ publishActionLabel }}
@@ -289,14 +289,14 @@
             type="button"
             @click="reloadFromExternal()"
           >
-            载入外部修改
+            {{ t("posts.loadExternal") }}
           </button>
           <button
             class="btn btn-quiet btn-sm"
             type="button"
             @click="externalNotice = null"
           >
-            忽略
+            {{ t("common.ignore") }}
           </button>
         </div>
       </div>
@@ -304,10 +304,10 @@
 
     <div v-if="!hasActiveDoc" class="empty-state">
       <p style="font-size: 16px; color: var(--text); margin: 0">
-        选择左侧文章开始写作，或新建一篇草稿
+        {{ t("posts.emptyStatePrompt") }}
       </p>
       <button class="btn btn-primary" type="button" @click="createNewDraft">
-        + 新建文章
+        {{ t("posts.newPostBtn") }}
       </button>
     </div>
 
@@ -340,15 +340,15 @@
                 v-model="draft.title"
                 class="doc-title-input"
                 rows="1"
-                placeholder="输入文章标题..."
+                :placeholder="t('posts.titlePlaceholder')"
                 @input="onTitleInput"
                 @keydown="onTitleKeydown"
               />
               <button
                 type="button"
                 class="doc-title-comment-btn"
-                title="针对全文发起对话"
-                aria-label="针对全文发起对话"
+                :title="t('posts.newDocCommentAria')"
+                :aria-label="t('posts.newDocCommentAria')"
                 @click="startDocumentComment"
               >
                 <svg
@@ -370,14 +370,14 @@
               </button>
             </div>
             <div class="doc-meta">
-              <div class="doc-tags-row" aria-label="文章标签">
-                <span class="doc-word-count">{{ wordCount }} 字</span>
+              <div class="doc-tags-row" :aria-label="t('posts.tagsAria')">
+                <span class="doc-word-count">{{ t("posts.wordCount", { count: wordCount }) }}</span>
                 <span v-for="tag in draft.tags" :key="tag" class="doc-tag-chip">
                   <span># {{ tag }}</span>
                   <button
                     class="doc-tag-remove"
                     type="button"
-                    :aria-label="`移除标签 ${tag}`"
+                    :aria-label="t('posts.removeTagAria', { tag })"
                     @click="removeTag(tag)"
                   >
                     ×
@@ -386,13 +386,13 @@
                 <input
                   v-model="tagInput"
                   class="doc-tag-input"
-                  placeholder="+ 添加标签"
+                  :placeholder="t('posts.addTagPlaceholder')"
                   @keydown="onTagKeydown"
                   @blur="commitTagInput"
                 />
               </div>
-              <div class="doc-sites-row" aria-label="目标站点">
-                <span class="doc-sites-label">站点</span>
+              <div class="doc-sites-row" :aria-label="t('posts.sitesAria')">
+                <span class="doc-sites-label">{{ t("posts.sitesLabel") }}</span>
                 <span
                   v-for="b in draft.siteBindings"
                   :key="`bound:${b.siteUrl}`"
@@ -415,7 +415,7 @@
                     "
                     class="doc-site-chip-link"
                     type="button"
-                    title="在浏览器打开"
+                    :title="t('posts.openInBrowser')"
                     @click="openSitePostUrl(b.siteUrl, b.publicPath)"
                   >
                     <ArrowUpRight :size="15" aria-hidden="true" />
@@ -424,11 +424,11 @@
                     class="doc-tag-remove"
                     type="button"
                     :disabled="Boolean(busySiteUrls[b.siteUrl]) || pushingRemote"
-                    :aria-label="`解除绑定 ${siteDisplayForUrl(b.siteUrl)}`"
+                    :aria-label="t('posts.unbindAria', { site: siteDisplayForUrl(b.siteUrl) })"
                     :title="
                       busySiteUrls[b.siteUrl] === 'unbinding'
-                        ? '正在解除绑定...'
-                        : '解除绑定并删除该站点文章'
+                        ? t('posts.unbindingProgress')
+                        : t('posts.unbindAndDeleteTitle')
                     "
                     @click="requestUnbindSite(b.siteUrl)"
                   >
@@ -444,17 +444,17 @@
                       ? 'site-tone-draft'
                       : 'site-tone-pending'
                   "
-                  :title="`${url} (${busySiteUrls[url] === 'binding' ? '同步中...' : '待同步'})`"
+                  :title="`${url} (${busySiteUrls[url] === 'binding' ? t('common.syncing') : t('common.pendingSync')})`"
                 >
                   <span>{{ siteDisplayForUrl(url) }}</span>
                   <span class="doc-site-chip-status">{{
-                    busySiteUrls[url] === "binding" ? "同步中..." : "待同步"
+                    busySiteUrls[url] === "binding" ? t("common.syncing") : t("common.pendingSync")
                   }}</span>
                   <button
                     class="doc-tag-remove"
                     type="button"
                     :disabled="Boolean(busySiteUrls[url]) || pushingRemote"
-                    :aria-label="`取消绑定 ${siteDisplayForUrl(url)}`"
+                    :aria-label="t('posts.cancelBindAria', { site: siteDisplayForUrl(url) })"
                     @click="requestUnbindSite(url)"
                   >
                     ×
@@ -467,7 +467,7 @@
                   "
                   class="doc-site-empty muted"
                 >
-                  仅本地草稿
+                  {{ t("posts.localOnlyDraft") }}
                 </span>
                 <div ref="sitePickerRef" class="doc-site-picker-wrap">
                   <button
@@ -476,20 +476,20 @@
                     :aria-expanded="sitePickerOpen"
                     @click="sitePickerOpen = !sitePickerOpen"
                   >
-                    + 选择站点
+                    {{ t("posts.selectSitesBtn") }}
                   </button>
                   <div
                     v-if="sitePickerOpen"
                     class="site-picker-popover"
                     role="dialog"
-                    aria-label="选择目标站点"
+                    :aria-label="t('posts.selectSitesAria')"
                   >
                     <div
                       v-if="postCapableSites.length === 0"
                       class="muted"
                       style="font-size: 12px; padding: 4px 2px"
                     >
-                      暂无可用站点
+                      {{ t("posts.noSitesAvailable") }}
                     </div>
                     <label
                       v-for="site in postCapableSites"
@@ -520,21 +520,21 @@
                         class="muted"
                         style="font-size: 11px; margin-left: auto"
                       >
-                        需登录
+                        {{ t("publish.needsAuth") }}
                       </span>
                       <span
                         v-else-if="busySiteUrls[site.url] === 'binding'"
                         class="muted"
                         style="font-size: 11px; margin-left: auto"
                       >
-                        同步中...
+                        {{ t("common.syncing") }}
                       </span>
                       <span
                         v-else-if="busySiteUrls[site.url] === 'unbinding'"
                         class="muted"
                         style="font-size: 11px; margin-left: auto"
                       >
-                        解除中...
+                        {{ t("common.unbinding") }}
                       </span>
                       <span
                         v-else-if="bindingForSite(site.url)"
@@ -553,7 +553,7 @@
                         class="muted"
                         style="font-size: 11px; margin-left: auto"
                       >
-                        待同步
+                        {{ t("common.pendingSync") }}
                       </span>
                     </label>
                     <div class="site-picker-footer">
@@ -563,7 +563,7 @@
                         style="width: 100%"
                         @click="onAddSiteFromPicker"
                       >
-                        + 添加新站点
+                        {{ t("posts.addNewSite") }}
                       </button>
                     </div>
                   </div>
@@ -579,25 +579,25 @@
                 class="doc-subline"
               >
                 <span v-if="draft.publishedAt">
-                  {{ isDraftScheduled ? "计划于 " : "发布于 "
+                  {{ isDraftScheduled ? t("posts.scheduledPrefix") : t("posts.publishedPrefix")
                   }}{{ formatDateTimeDisplay(draft.publishedAt) }}
                 </span>
                 <span v-if="draft.publishedAt && draft.hasUnpublishedDraft"
                   >·</span
                 >
-                <span v-if="draft.hasUnpublishedDraft">有未发布草稿</span>
+                <span v-if="draft.hasUnpublishedDraft">{{ t("posts.hasUnpublishedDraft") }}</span>
               </div>
             </div>
 
             <div class="doc-summary-field">
-              <label :for="summaryInputId" class="doc-summary-label">摘要</label>
+              <label :for="summaryInputId" class="doc-summary-label">{{ t("posts.summaryLabel") }}</label>
               <textarea
                 :id="summaryInputId"
                 ref="summaryInputRef"
                 v-model="draft.summary"
                 class="doc-summary-input"
                 rows="1"
-                placeholder="输入文章摘要（可选）..."
+                :placeholder="t('posts.summaryPlaceholder')"
                 @input="onSummaryInput"
               />
             </div>
@@ -659,7 +659,7 @@
                 v-if="citationStats.missingKeys.length > 0"
                 class="doc-references-missing"
               >
-                <span>未找到：</span>
+                <span>{{ t("posts.missingCitationLabel") }}</span>
                 <span
                   v-for="k in citationStats.missingKeys"
                   :key="k"
@@ -739,7 +739,7 @@
           :disabled="pushingRemote"
           @click="openPublishModal(contextMenu.item)"
         >
-          发布…
+          {{ t("posts.publishEllipsis") }}
         </button>
         <template
           v-for="section in contextMenuSections"
@@ -767,7 +767,7 @@
             role="menuitem"
             @click="openSitePostUrl(section.siteUrl, section.publicPath)"
           >
-            打开文章 <ArrowUpRight :size="14" aria-hidden="true" />
+            {{ t("posts.openPost") }} <ArrowUpRight :size="14" aria-hidden="true" />
           </button>
           <button
             v-if="section.canView"
@@ -776,7 +776,7 @@
             role="menuitem"
             @click="copySitePostUrl(section.siteUrl, section.publicPath)"
           >
-            复制链接
+            {{ t("posts.copyLink") }}
           </button>
           <button
             v-if="section.canPublish"
@@ -788,7 +788,7 @@
               openPublishModal(contextMenu.item, { siteUrl: section.siteUrl })
             "
           >
-            发布…
+            {{ t("posts.publishEllipsis") }}
           </button>
           <button
             v-if="section.canUpdate"
@@ -800,7 +800,7 @@
               openPublishModal(contextMenu.item, { siteUrl: section.siteUrl })
             "
           >
-            更新…
+            {{ t("posts.updateEllipsis") }}
           </button>
           <button
             v-if="section.canDiscardDraft"
@@ -810,7 +810,7 @@
             :disabled="pushingRemote"
             @click="discardPublishedDraft(contextMenu.item, [section.siteUrl])"
           >
-            放弃草稿
+            {{ t("posts.discardDraft") }}
           </button>
           <button
             v-if="section.canRevertToDraft"
@@ -820,7 +820,7 @@
             :disabled="pushingRemote"
             @click="setPostStatusDraft(contextMenu.item, [section.siteUrl])"
           >
-            转为草稿
+            {{ t("posts.revertToDraft") }}
           </button>
           <button
             v-if="section.canRemoveFromSite"
@@ -830,7 +830,7 @@
             :disabled="pushingRemote || Boolean(busySiteUrls[section.siteUrl])"
             @click="unbindSiteFromContextMenu(contextMenu.item, section.siteUrl)"
           >
-            从此站点删除
+            {{ t("posts.deleteFromSite") }}
           </button>
           <button
             v-if="section.canCancelTarget"
@@ -840,7 +840,7 @@
             :disabled="pushingRemote || Boolean(busySiteUrls[section.siteUrl])"
             @click="unbindSiteFromContextMenu(contextMenu.item, section.siteUrl)"
           >
-            取消绑定
+            {{ t("posts.cancelBinding") }}
           </button>
         </template>
         <template
@@ -858,7 +858,7 @@
             :disabled="pushingRemote"
             @click="deleteFromContextMenu(contextMenu.item)"
           >
-            {{ contextMenuSections.length > 0 ? "彻底删除" : "删除草稿" }}
+            {{ contextMenuSections.length > 0 ? t("posts.deletePermanently") : t("posts.deleteDraft") }}
           </button>
         </template>
       </div>
@@ -900,7 +900,7 @@
         >
           <div class="modal-header">
             <h3 id="history-modal-title" class="modal-title">
-              编辑历史<span
+              {{ t("posts.editHistoryHeading") }}<span
                 v-if="historyListDesc.length > 0"
                 class="modal-title-count"
               >({{ historyListDesc.length }})</span>
@@ -908,7 +908,7 @@
             <button
               class="btn btn-quiet btn-sm modal-close"
               type="button"
-              aria-label="关闭"
+              :aria-label="t('common.close')"
               @click="historyOpen = false"
             >
               <X :size="16" aria-hidden="true" />
@@ -916,14 +916,14 @@
           </div>
           <div class="history-modal-body">
             <p class="muted history-panel-hint" style="margin-top: 0">
-              仅保存在本机，不会同步。打开、编辑（约每 30 秒一条）以及外部 / AI 修改、恢复、放弃草稿之前都会自动记录。
+              {{ t("posts.editHistoryHint") }}
             </p>
             <div
               v-if="historyListDesc.length === 0"
               class="muted"
               style="font-size: 13px; padding: 20px 0; text-align: center"
             >
-              暂无记录
+              {{ t("posts.noHistory") }}
             </div>
             <div
               v-for="entry in historyListDesc"
@@ -933,7 +933,7 @@
               <div class="history-item-top">
                 <span class="history-item-time">{{ formatHistoryTime(entry.at) }}</span>
                 <span class="badge">{{ historyReasonLabels[entry.reason] ?? entry.reason }}</span>
-                <span class="muted">{{ entry.body.replace(/\s+/g, "").length }} 字</span>
+                <span class="muted">{{ t("posts.wordCount", { count: entry.body.replace(/\s+/g, "").length }) }}</span>
               </div>
               <div class="history-item-actions">
                 <button
@@ -941,14 +941,14 @@
                   type="button"
                   @click="historyPreviewEntry = entry"
                 >
-                  预览
+                  {{ t("common.preview") }}
                 </button>
                 <button
                   class="btn btn-sm"
                   type="button"
                   @click="restoreHistoryEntry(entry)"
                 >
-                  恢复此版本
+                  {{ t("posts.restoreVersion") }}
                 </button>
               </div>
             </div>
@@ -990,7 +990,7 @@
         >
           <div class="modal-header">
             <h3 id="history-preview-title" class="modal-title">
-              历史版本预览 · {{ formatHistoryTime(historyPreviewEntry.at) }}
+              {{ t("posts.historyPreviewTitle", { time: formatHistoryTime(historyPreviewEntry.at) }) }}
               <span class="badge">{{
                 historyReasonLabels[historyPreviewEntry.reason] ??
                 historyPreviewEntry.reason
@@ -999,7 +999,7 @@
             <button
               class="btn btn-quiet btn-sm modal-close"
               type="button"
-              aria-label="关闭"
+              :aria-label="t('common.close')"
               @click="historyPreviewEntry = null"
             >
               <X :size="16" aria-hidden="true" />
@@ -1007,10 +1007,10 @@
           </div>
           <div class="history-preview-body">
             <h1 class="history-preview-title">
-              {{ historyPreviewEntry.title || "无标题" }}
+              {{ historyPreviewEntry.title || t("common.untitled") }}
             </h1>
             <div class="history-preview-meta">
-              <span>{{ historyPreviewEntry.body.replace(/\s+/g, "").length }} 字</span>
+              <span>{{ t("posts.wordCount", { count: historyPreviewEntry.body.replace(/\s+/g, "").length }) }}</span>
               <span
                 v-for="tag in historyPreviewEntry.tags"
                 :key="tag"
@@ -1039,14 +1039,14 @@
               type="button"
               @click="historyPreviewEntry = null"
             >
-              关闭
+              {{ t("common.close") }}
             </button>
             <button
               class="btn btn-primary btn-sm"
               type="button"
               @click="restoreFromPreview"
             >
-              恢复此版本
+              {{ t("posts.restoreVersion") }}
             </button>
           </div>
         </div>
@@ -1161,6 +1161,7 @@ import PublishModal from "./PublishModal.vue";
 import ReferencesPanel from "./ReferencesPanel.vue";
 import WechatPreviewModal from "./WechatPreviewModal.vue";
 import WorkspaceShell from "./WorkspaceShell.vue";
+import { t } from "../i18n";
 import { renderStudioPostForWechat } from "../utils/wechat-preview";
 import { wrapMatchIndex } from "../utils/editor-find";
 import {
@@ -1212,11 +1213,11 @@ const emit = defineEmits<{
   "add-site": [initial?: { url?: string; username?: string }];
 }>();
 
-const statusTabs: { value: PostStatus; label: string }[] = [
-  { value: "draft", label: "草稿" },
-  { value: "published", label: "已发布" },
-  { value: "hidden", label: "已隐藏" },
-];
+const statusTabs = computed<{ value: PostStatus; label: string }[]>(() => [
+  { value: "draft", label: t("common.draft") },
+  { value: "published", label: t("common.published") },
+  { value: "hidden", label: t("common.hidden") },
+]);
 
 function isLiveStatus(status: PostStatus | string): boolean {
   return status === "published" || status === "hidden";
@@ -1754,14 +1755,18 @@ function boundSiteChipState(b: PostSiteBinding): SiteChipVisualState {
 }
 
 function boundSiteChipStatusText(b: PostSiteBinding): string {
-  if (busySiteUrls[b.siteUrl] === "unbinding") return "解除中...";
+  if (busySiteUrls[b.siteUrl] === "unbinding") return t("common.unbinding");
   const state = boundSiteChipState(b);
-  if (state.tone === "pending") return "待同步";
+  if (state.tone === "pending") return t("common.pendingSync");
   if (isWechatSiteUrl(b.siteUrl) && b.status === "draft") {
-    return b.syncState === "modified" ? "草稿箱 · 待同步" : "草稿箱";
+    return b.syncState === "modified"
+      ? t("posts.statusDraftBoxModified")
+      : t("common.draftBox");
   }
   const base = statusLabel(b.status, b.publishedAt);
-  if (isLiveStatus(b.status) && state.dashed) return `${base} · 草稿`;
+  if (isLiveStatus(b.status) && state.dashed) {
+    return t("posts.statusWithDraft", { base });
+  }
   return base;
 }
 
@@ -1774,14 +1779,18 @@ function siteChipTooltip(
   state: SiteChipVisualState,
   statusText: string,
 ): string {
-  if (state.tone === "pending") return `${siteName} · 待同步`;
+  if (state.tone === "pending") return t("posts.siteTitlePending", { site: siteName });
   if (state.tone === "published") {
-    return state.dashed ? `${siteName} · 已发布（有草稿）` : `${siteName} · ${statusText}`;
+    return state.dashed
+      ? t("posts.siteTitlePublishedDraft", { site: siteName })
+      : t("posts.siteTitlePlain", { site: siteName, status: statusText });
   }
   if (state.tone === "hidden") {
-    return state.dashed ? `${siteName} · 已隐藏（有草稿）` : `${siteName} · ${statusText}`;
+    return state.dashed
+      ? t("posts.siteTitleHiddenDraft", { site: siteName })
+      : t("posts.siteTitlePlain", { site: siteName, status: statusText });
   }
-  return `${siteName} · 草稿`;
+  return t("posts.statusWithDraft", { base: siteName });
 }
 
 function itemSiteBadges(item: StudioPostItem): {
@@ -1848,7 +1857,9 @@ function itemSiteBadges(item: StudioPostItem): {
         label,
         tone: state.tone,
         dashed: state.dashed,
-        title: isBinding ? `${label} · 同步中...` : `${label} · 待同步`,
+        title: isBinding
+          ? t("posts.siteTitleSyncing", { site: label })
+          : t("posts.siteTitlePending", { site: label }),
       };
     }),
   ];
@@ -1858,10 +1869,10 @@ function itemSiteBadges(item: StudioPostItem): {
       chips: [
         {
           key: "local",
-          label: "本地",
+          label: t("common.local"),
           tone: state.tone,
           dashed: state.dashed,
-          title: "仅本地草稿（未绑定站点）",
+          title: t("posts.localOnlyTitle"),
         },
       ],
       overflow: 0,
@@ -1993,15 +2004,17 @@ const activeListPost = computed(() => {
 });
 
 const publishActionLabel = computed(() =>
-  pushingRemote.value ? "发布中..." : "发布",
+  pushingRemote.value ? t("posts.publishingBtn") : t("posts.publishBtn"),
 );
 
 function statusLabel(status: PostStatus | string, publishedAt?: string | null) {
   if (status === "published") {
-    return isScheduledTimestamp(status, publishedAt) ? "定时发布" : "已发布";
+    return isScheduledTimestamp(status, publishedAt)
+      ? t("common.scheduled")
+      : t("common.published");
   }
-  if (status === "hidden") return "已隐藏";
-  return "草稿";
+  if (status === "hidden") return t("common.hidden");
+  return t("common.draft");
 }
 
 function clearTimers() {
@@ -2130,16 +2143,16 @@ async function syncActiveZotero(options: { manual: boolean }) {
     if (options.manual) {
       const citedCount = parseBibtexEntries(nextCitedBib).entries.length;
       if (poolCount === 0) {
-        emit("toast", "已连接 Zotero，但该文件夹下暂无文献条目");
+        emit("toast", t("posts.zoteroEmpty"));
       } else if (bibChanged) {
         emit(
           "toast",
-          `已从 Zotero 同步 ${poolCount} 条候选文献（正文已引用 ${citedCount} 条）`,
+          t("posts.zoteroSynced", { pool: poolCount, cited: citedCount }),
         );
       } else {
         emit(
           "toast",
-          `Zotero 文献已是最新（候选 ${poolCount} 条，正文已引用 ${citedCount} 条）`,
+          t("posts.zoteroUpToDate", { pool: poolCount, cited: citedCount }),
         );
       }
     }
@@ -2361,10 +2374,10 @@ function onUploadBib(bibtex: string) {
     }
     emit(
       "toast",
-      `已导入候选 .bib（${count} 条，正文已引用 ${citedCount} 条），并解除 Zotero 文件夹绑定`,
+      t("posts.bibImportedUnbound", { count, cited: citedCount }),
     );
   } else {
-    emit("toast", `已导入候选 .bib（${count} 条，正文已引用 ${citedCount} 条）`);
+    emit("toast", t("posts.bibImported", { count, cited: citedCount }));
   }
 }
 
@@ -2397,7 +2410,7 @@ function onClearBib() {
     draft.bibliography = "";
     markDirty();
   }
-  emit("toast", "已清空当前文章的 .bib 数据");
+  emit("toast", t("posts.bibCleared"));
 }
 
 function onInsertCitation(key: string) {
@@ -2459,7 +2472,7 @@ async function onUnbindZotero() {
       })
       .catch(() => {});
   }
-  emit("toast", "已解除 Zotero 文件夹绑定，已保留当前 .bib");
+  emit("toast", t("posts.zoteroUnbound"));
 }
 
 function resetEditorState() {
@@ -2701,9 +2714,10 @@ async function persistDetachedSnapshot(snap: DocSnapshot) {
     if (!isAuthError(err)) {
       emit(
         "toast",
-        `「${snap.title || "无标题"}」的修改未能写入本地文件，已保留在编辑历史中：${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        t("posts.localSaveFailed", {
+          title: snap.title || t("common.untitled"),
+          error: err instanceof Error ? err.message : String(err),
+        }),
         "error",
       );
     }
@@ -2920,17 +2934,17 @@ function formatHistoryTime(iso: string) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-const historyReasonLabels: Record<EditHistoryReason, string> = {
-  open: "打开",
-  edit: "编辑",
-  "before-external": "外部修改前",
-  "before-bridge": "AI / CLI 修改前",
-  "before-agent": "写作助手修改前",
-  "before-restore": "恢复前",
-  "before-discard": "放弃草稿前",
-  "before-remote": "远端替换前",
-  "before-close": "关闭前",
-};
+const historyReasonLabels = computed<Record<EditHistoryReason, string>>(() => ({
+  open: t("posts.historyReason.open"),
+  edit: t("posts.historyReason.edit"),
+  "before-external": t("posts.historyReason.beforeExternal"),
+  "before-bridge": t("posts.historyReason.beforeBridge"),
+  "before-agent": t("posts.historyReason.beforeAgent"),
+  "before-restore": t("posts.historyReason.beforeRestore"),
+  "before-discard": t("posts.historyReason.beforeDiscard"),
+  "before-remote": t("posts.historyReason.beforeRemote"),
+  "before-close": t("posts.historyReason.beforeClose"),
+}));
 
 const historyListDesc = computed(() => [...historyEntries.value].reverse());
 
@@ -2947,7 +2961,7 @@ function restoreHistoryEntry(entry: EditHistoryEntry) {
   syncLiveEditor();
   const cur = currentContent();
   if (sameContent(entry, cur)) {
-    emit("toast", "当前内容与该版本相同");
+    emit("toast", t("posts.historySame"));
     return;
   }
   recordHistory(activeHistoryKey, "before-restore", cur);
@@ -2955,7 +2969,7 @@ function restoreHistoryEntry(entry: EditHistoryEntry) {
   historyOpen.value = false;
   emit(
     "toast",
-    `已恢复 ${formatHistoryTime(entry.at)} 的版本（恢复前的内容已存入历史）`,
+    t("posts.historyRestored", { time: formatHistoryTime(entry.at) }),
   );
 }
 
@@ -3121,7 +3135,7 @@ function onScrollToAgentAnchor(commentId: string) {
     ? sourceEditorRef.value?.scrollToComment(commentId)
     : crepeRef.value?.scrollToComment(commentId);
   if (!ok) {
-    emit("toast", "当前正文中未定位到该选区", "error");
+    emit("toast", t("posts.anchorNotFound"), "error");
   }
 }
 
@@ -3320,9 +3334,9 @@ async function onApplyAgentProposal(payload: {
     if (activeAgentCommentId.value === payload.commentId) {
       activeAgentCommentId.value = null;
     }
-    emit("toast", "已应用修改并解决评论（可通过本地历史恢复）");
+    emit("toast", t("posts.proposalAppliedResolved"));
   } else {
-    emit("toast", "已应用修改建议（可通过本地历史恢复）");
+    emit("toast", t("posts.proposalApplied"));
   }
 
   await refreshAgentThreadsForActiveDoc();
@@ -3815,11 +3829,11 @@ function validateTargetForPublish(target: {
   body: string;
 }): boolean {
   if (!target.title.trim()) {
-    emit("toast", "请先填写文章标题", "error");
+    emit("toast", t("posts.needTitle"), "error");
     return false;
   }
   if (!target.body.trim()) {
-    emit("toast", "文章正文不能为空", "error");
+    emit("toast", t("posts.needBody"), "error");
     return false;
   }
   return true;
@@ -3842,7 +3856,7 @@ async function bindSiteToDraft(siteUrl: string) {
   if (isBoundToSite(siteUrl)) return;
   const siteMeta = props.config.sites.find((s) => s.url === siteUrl);
   if (siteMeta?.authType === "none") {
-    emit("toast", `请先登录 ${siteDisplayForUrl(siteUrl)}`, "error");
+    emit("toast", t("posts.pleaseSignIn", { site: siteDisplayForUrl(siteUrl) }), "error");
     return;
   }
 
@@ -3964,20 +3978,23 @@ async function bindSiteToDraft(siteUrl: string) {
           updateSiteReachability(siteUrl, false, res.error ?? "offline");
           emit(
             "toast",
-            `无法连接 ${siteDisplayForUrl(siteUrl)}，联网后将自动同步草稿`,
+            t("posts.bindOffline", { site: siteDisplayForUrl(siteUrl) }),
           );
         } else {
-          emit("toast", res.error || "同步草稿到站点失败", "error");
+          emit("toast", res.error || t("posts.bindFailed"), "error");
         }
       } else {
         updateSiteReachability(siteUrl, true);
         if ((res.uploadedImageCount ?? 0) > 0) {
           emit(
             "toast",
-            `已将草稿及 ${res.uploadedImageCount} 张图片同步到 ${siteDisplayForUrl(siteUrl)}`,
+            t("posts.bindSuccessImages", {
+              count: res.uploadedImageCount ?? 0,
+              site: siteDisplayForUrl(siteUrl),
+            }),
           );
         } else if (!res.alreadyBound) {
-          emit("toast", `已将草稿同步到 ${siteDisplayForUrl(siteUrl)}`);
+          emit("toast", t("posts.bindSuccess", { site: siteDisplayForUrl(siteUrl) }));
         }
       }
 
@@ -4011,7 +4028,7 @@ async function requestUnbindSite(
     if (isLiveStatus(binding.status)) {
       if (
         !window.confirm(
-          `确定解除与「${siteDisplayForUrl(siteUrl)}」的绑定吗？这将会删除该站点上已发布的文章，本地文档和其他站点不受影响。`,
+          t("posts.unbindConfirmPublished", { site: siteDisplayForUrl(siteUrl) }),
         )
       ) {
         return;
@@ -4019,7 +4036,7 @@ async function requestUnbindSite(
     } else if (options?.confirmAlways) {
       if (
         !window.confirm(
-          `确定从「${siteDisplayForUrl(siteUrl)}」删除远端草稿并解除绑定吗？本地文档和其他站点不受影响。`,
+          t("posts.unbindConfirmDraft", { site: siteDisplayForUrl(siteUrl) }),
         )
       ) {
         return;
@@ -4055,7 +4072,7 @@ async function requestUnbindSite(
 
       if (!hasActiveDoc.value || docSession !== docSessionSnap) return;
       if (!res.ok) {
-        emit("toast", res.error || "解除绑定失败", "error");
+        emit("toast", res.error || t("posts.unbindFailed"), "error");
         return;
       }
 
@@ -4172,16 +4189,16 @@ async function requestUnbindSite(
       }
 
       if (!binding) {
-        emit("toast", `已取消 ${siteDisplayForUrl(siteUrl)}`);
+        emit("toast", t("posts.unboundCanceled", { site: siteDisplayForUrl(siteUrl) }));
       } else if (isLiveStatus(binding.status)) {
         emit(
           "toast",
-          `已解除与 ${siteDisplayForUrl(siteUrl)} 的绑定并删除该站点文章`,
+          t("posts.unboundPublished", { site: siteDisplayForUrl(siteUrl) }),
         );
       } else {
         emit(
           "toast",
-          `已解除与 ${siteDisplayForUrl(siteUrl)} 的绑定并删除远端草稿`,
+          t("posts.unboundDraft", { site: siteDisplayForUrl(siteUrl) }),
         );
       }
     } catch (err) {
@@ -4635,8 +4652,8 @@ async function onSyncWechatDraftFromPreview(payload: {
       emit(
         "toast",
         r.permissionDenied
-          ? "个人未认证号无官方 API 草稿权限，请改用「扫码登录」接入"
-          : r.error || "同步草稿箱失败",
+          ? t("posts.wechatNoDraftPerm")
+          : r.error || t("posts.wechatSyncFailed"),
         "error",
       );
     } else {
@@ -4644,8 +4661,8 @@ async function onSyncWechatDraftFromPreview(payload: {
       emit(
         "toast",
         site?.wechat?.autoSyncDraft !== false
-          ? "已同步到公众号草稿箱，后续修改将自动同步"
-          : "已同步到公众号草稿箱",
+          ? t("posts.wechatSyncAuto")
+          : t("posts.wechatSyncDone"),
       );
     }
   } catch (err) {
@@ -4896,7 +4913,7 @@ async function onPublishModalSubmit(payload: {
       publishModalOpen.value = false;
       publishModalTarget.value = null;
       publishModalResults.value = null;
-      const suffix = editedMeanwhile ? "（处理期间的新修改已保留为草稿）" : "";
+      const suffix = editedMeanwhile ? t("posts.editedMeanwhileSuffix") : "";
       const allWechatOnly = payload.siteUrls.every((u) => isWechatSiteUrl(u));
       const anyWechatSelected = payload.siteUrls.some((u) => isWechatSiteUrl(u));
       if (allWechatOnly) {
@@ -4904,29 +4921,37 @@ async function onPublishModalSubmit(payload: {
           .filter((r) => r.ok && r.wechatPublish)
           .map((r) => r.wechatPublish!);
         if (wechatPublishes.some((wp) => wp.mode === "mass")) {
-          emit("toast", `已提交微信公众号群发推送任务${suffix}`);
+          emit("toast", t("posts.massSubmitted", { suffix }));
         } else if (wechatPublishes.some((wp) => wp.mode === "freepublish")) {
           const allReady = wechatPublishes.some(
             (wp) => wp.publishState === "published",
           );
           emit(
             "toast",
-            (allReady
-              ? "已直接发表到微信公众号主页"
-              : "已提交微信公众号直接发表（微信审核中，不推送粉丝）") + suffix,
+            allReady
+              ? t("posts.freepublishLive", { suffix })
+              : t("posts.freepublishPending", { suffix }),
           );
         } else {
           emit(
             "toast",
-            (okCount > 1
-              ? `已同步到 ${okCount} 个公众号草稿箱`
-              : "已同步到微信公众号草稿箱") + suffix,
+            okCount > 1
+              ? t("posts.wechatSyncedMany", { count: okCount, suffix })
+              : t("posts.wechatSyncedOne", { suffix }),
           );
         }
       } else if (okCount > 1) {
         emit(
           "toast",
-          `${anyWechatSelected ? "已发布并同步到" : payload.status === "hidden" ? "已隐藏发布到" : "已发布/更新到"} ${okCount} 个站点${suffix}`,
+          t("posts.publishedMulti", {
+            action: anyWechatSelected
+              ? t("posts.actionPubAndSync")
+              : payload.status === "hidden"
+                ? t("posts.actionHidden")
+                : t("posts.actionPubUpdate"),
+            count: okCount,
+            suffix,
+          }),
         );
       } else {
         const isScheduled =
@@ -4935,21 +4960,24 @@ async function onPublishModalSubmit(payload: {
           Date.parse(payload.publishedAt) > Date.now();
         emit(
           "toast",
-          (payload.status === "hidden"
-            ? "文章已设为隐藏"
+          payload.status === "hidden"
+            ? t("posts.postSetHidden", { suffix })
             : isScheduled
-              ? `已设置定时发布（${formatDateTimeDisplay(payload.publishedAt)}）`
-              : "文章已发布") + suffix,
+              ? t("posts.postScheduled", {
+                  time: formatDateTimeDisplay(payload.publishedAt),
+                  suffix,
+                })
+              : t("posts.postPublished", { suffix }),
         );
       }
     } else {
       const hasPermissionDenied = failResults.some((r) => r.permissionDenied);
       const msg =
         okCount > 0
-          ? `${okCount} 个站点成功，${failResults.length} 个站点失败`
+          ? t("posts.partialFailed", { ok: okCount, fail: failResults.length })
           : hasPermissionDenied
-            ? "个人未认证号无官方 API 草稿权限，请改用「扫码登录」接入"
-            : failResults[0]?.error || "发布失败";
+            ? t("posts.wechatNoDraftPerm")
+            : failResults[0]?.error || t("posts.publishFailed");
       emit("toast", msg, "error");
     }
 
@@ -5049,14 +5077,14 @@ function onImageUploaded(payload: {
 }) {
   if (payload.offline) {
     remoteOk.value = false;
-    emit("toast", "当前离线，图片已暂存本地，联网后将自动上传至图床");
+    emit("toast", t("posts.imageStagedOffline"));
     return;
   }
   if (payload.stagedLocal) {
-    emit("toast", "图片已暂存本地，发布时将自动上传到对应站点");
+    emit("toast", t("posts.imageStagedPublish"));
     return;
   }
-  emit("toast", `图片已上传：${payload.url}`);
+  emit("toast", t("posts.imageUploaded", { url: payload.url }));
 }
 
 function onImageUploadError(err: unknown) {
@@ -5305,14 +5333,14 @@ async function refreshList(
                 recordHistory(activeHistoryKey, "edit", incoming);
               }
               if (uploadedStagedImages) {
-                emit("toast", "已自动将本地暂存图片上传至图床");
+                emit("toast", t("posts.autoUploadedStaged"));
               }
             }
           } else if (listIsCurrent && uploadedStagedImages) {
             recordHistory(activeHistoryKey, "before-remote", currentContent());
             draft.body = incoming.body;
             docVersion.value += 1;
-            emit("toast", "已自动将本地暂存图片上传至图床");
+            emit("toast", t("posts.autoUploadedStaged"));
           }
           draft.draftUpdatedAt =
             match.draftUpdatedAt ?? match.draft?.updatedAt ?? null;
@@ -5879,9 +5907,9 @@ async function syncCurrentDraft() {
           ) {
             recordHistory(activeHistoryKey, "before-remote", currentContent());
             draft.body = rewritten;
-            emit("toast", `已自动上传 ${uploadedCount} 张本地暂存图片至图床`);
+            emit("toast", t("posts.autoUploadedCount", { count: uploadedCount }));
           } else if (uploadedCount > 0 && res.results.length > 1) {
-            emit("toast", `已将 ${uploadedCount} 处本地图片上传并同步到对应站点`);
+            emit("toast", t("posts.autoUploadedSites", { count: uploadedCount }));
           }
           if (res.ok) {
             draft.dirty = false;
@@ -6110,8 +6138,8 @@ async function syncWechatDraftsNow(opts?: {
         const failed = res.results.filter((r) => !r.ok);
         if (failed.length > 0) {
           const errMsg = failed[0]?.permissionDenied
-            ? "个人未认证号无官方 API 草稿权限，请改用「扫码登录」接入"
-            : failed[0]?.error || "公众号草稿同步失败";
+            ? t("posts.wechatNoDraftPerm")
+            : failed[0]?.error || t("posts.wechatDraftSyncFailed");
           emit("toast", errMsg, "error");
         }
       }
@@ -6208,10 +6236,10 @@ async function discardPublishedDraft(
       ? siteDisplayForUrl(liveBindings[0]!.siteUrl)
       : null;
   const confirmMessage = singleScopedSiteName
-    ? `确定放弃「${singleScopedSiteName}」上未发布的修改吗？将恢复为该站点已发布版本。`
+    ? t("posts.discardConfirmSite", { site: singleScopedSiteName })
     : targetingActive
-      ? "确定放弃当前未发布的修改吗？将恢复为已发布版本。"
-      : `确定放弃「${explicitItem?.title || "无标题"}」未发布的修改吗？将恢复为已发布版本。`;
+      ? t("posts.discardConfirmCurrent")
+      : t("posts.discardConfirmOther", { title: explicitItem?.title || t("common.untitled") });
   if (!window.confirm(confirmMessage)) {
     return false;
   }
@@ -6256,11 +6284,11 @@ async function discardPublishedDraft(
       );
     }
     if (res.errors && res.errors.length > 0) {
-      emit("toast", res.errors[0]?.error || "部分站点放弃草稿失败", "error");
+      emit("toast", res.errors[0]?.error || t("posts.discardPartialFailed"), "error");
     } else if (singleScopedSiteName) {
-      emit("toast", `已放弃「${singleScopedSiteName}」上的未发布草稿`);
+      emit("toast", t("posts.discardedSite", { site: singleScopedSiteName }));
     } else {
-      emit("toast", "已恢复为已发布版本");
+      emit("toast", t("posts.discardedLive"));
     }
     await refreshList(true, true);
     return Boolean(res.ok);
@@ -6328,11 +6356,11 @@ async function setPostStatusDraft(
       ? siteDisplayForUrl(targetLiveBindings[0]!.siteUrl)
       : null;
   const titleLabel = targetingActive
-    ? draft.title || "无标题"
-    : explicitItem?.title || "无标题";
+    ? draft.title || t("common.untitled")
+    : explicitItem?.title || t("common.untitled");
   const confirmMessage = singleScopedSiteName
-    ? `确定将在「${singleScopedSiteName}」发布的「${titleLabel}」撤回为草稿吗？该站点将不再对外可访问。`
-    : `确定撤回「${titleLabel}」为草稿吗？文章将不再对外可访问。`;
+    ? t("posts.revertConfirmSite", { site: singleScopedSiteName, title: titleLabel })
+    : t("posts.revertConfirmAll", { title: titleLabel });
   if (!window.confirm(confirmMessage)) {
     return false;
   }
@@ -6351,7 +6379,7 @@ async function setPostStatusDraft(
     const res = await window.studio.publishMulti({
       docId: target.docId || null,
       localFilePath: target.localFilePath,
-      title: target.title.trim() || "无标题",
+      title: target.title.trim() || t("common.untitled"),
       summary: target.summary,
       body: target.body,
       status: "draft",
@@ -6382,11 +6410,11 @@ async function setPostStatusDraft(
     }
     const fail = res.results.find((r) => !r.ok);
     if (fail) {
-      emit("toast", fail.error || "部分站点撤回草稿失败", "error");
+      emit("toast", fail.error || t("posts.revertPartialFailed"), "error");
     } else if (singleScopedSiteName) {
-      emit("toast", `已将「${singleScopedSiteName}」中的文章转为草稿`);
+      emit("toast", t("posts.revertedSite", { site: singleScopedSiteName }));
     } else {
-      emit("toast", "已转为草稿");
+      emit("toast", t("posts.reverted"));
     }
     await refreshList(true, true);
     return res.ok;
@@ -6430,8 +6458,8 @@ async function unbindSiteFromContextMenu(
   const siteName = siteDisplayForUrl(siteUrl);
   if (binding) {
     const confirmMsg = isLiveStatus(binding.status)
-      ? `确定从「${siteName}」删除这篇文章吗？本地文档和其他站点不受影响。`
-      : `确定从「${siteName}」删除远端草稿并解除绑定吗？本地文档和其他站点不受影响。`;
+      ? t("posts.deleteSiteConfirmPublished", { site: siteName })
+      : t("posts.deleteSiteConfirmDraft", { site: siteName });
     if (!window.confirm(confirmMsg)) return;
   }
 
@@ -6469,15 +6497,15 @@ async function unbindSiteFromContextMenu(
       existingBindings,
     });
     if (!res.ok) {
-      emit("toast", res.error || "解除绑定失败", "error");
+      emit("toast", res.error || t("posts.unbindFailed"), "error");
       return;
     }
     if (!binding) {
-      emit("toast", `已取消 ${siteName}`);
+      emit("toast", t("posts.unboundCanceled", { site: siteName }));
     } else if (isLiveStatus(binding.status)) {
-      emit("toast", `已从「${siteName}」删除文章`);
+      emit("toast", t("posts.deletedFromSite", { site: siteName }));
     } else {
-      emit("toast", `已从「${siteName}」删除远端草稿`);
+      emit("toast", t("posts.deletedDraftFromSite", { site: siteName }));
     }
     await refreshList(true, true);
   } catch (err) {
@@ -6521,7 +6549,7 @@ async function reloadFromExternal(
       // Edited in the meantime: never auto-overwrite, ask instead.
       externalNotice.value = {
         filePath: targetPath,
-        message: `检测到 ${shortFilename(targetPath)} 被外部 CLI 或 AI 工具修改。`,
+        message: t("posts.externalChanged", { filename: shortFilename(targetPath) }),
       };
       return;
     }
@@ -6562,7 +6590,7 @@ async function reloadFromExternal(
     if (contentChanged) {
       recordHistory(activeHistoryKey, "edit", incoming);
     }
-    if (!auto) emit("toast", "已载入外部修改（可 Cmd+Z 撤回）");
+    if (!auto) emit("toast", t("posts.externalLoaded"));
   } catch (err) {
     if (!auto) {
       emit("toast", err instanceof Error ? err.message : String(err), "error");
@@ -6578,7 +6606,7 @@ async function deleteFromContextMenu(item: StudioPostItem) {
   }
   if (
     !window.confirm(
-      `确定删除「${item.title || "无标题"}」吗？删除后将不再在客户端和公开页面显示。`,
+      t("posts.deletePostConfirm", { title: item.title || t("common.untitled") }),
     )
   ) {
     return;
@@ -6605,9 +6633,9 @@ async function deleteFromContextMenu(item: StudioPostItem) {
         })),
       });
       if (res.errors && res.errors.length > 0) {
-        emit("toast", res.errors[0]?.error || "部分站点删除失败", "error");
+        emit("toast", res.errors[0]?.error || t("posts.deletePartialFailed"), "error");
       } else {
-        emit("toast", "文章已删除");
+        emit("toast", t("posts.deletedPost"));
       }
     } else if (item.id) {
       await window.studio.archivePost({
@@ -6615,10 +6643,10 @@ async function deleteFromContextMenu(item: StudioPostItem) {
         id: item.id,
         localFilePath: item.localFilePath,
       });
-      emit("toast", "文章已删除");
+      emit("toast", t("posts.deletedPost"));
     } else if (item.localFilePath) {
       await window.studio.deleteLocalFile(item.localFilePath);
-      emit("toast", "草稿已删除");
+      emit("toast", t("posts.deletedDraft"));
     }
     if (targetingActive) {
       resetEditorState();
@@ -6669,9 +6697,9 @@ async function copySitePostUrl(
   }
   try {
     await navigator.clipboard.writeText(fullUrl);
-    emit("toast", "链接已复制");
+    emit("toast", t("posts.linkCopied"));
   } catch {
-    emit("toast", "复制链接失败", "error");
+    emit("toast", t("posts.linkCopyFailed"), "error");
   }
 }
 
@@ -6721,7 +6749,7 @@ async function applyRendererBridgeDraftPatch(patch: Record<string, unknown>) {
       ok: false as const,
       code: "VALIDATION_ERROR",
       status: 400,
-      error: "不能同时传入 body 与局部替换字段（edits / targetText）。",
+      error: t("proposal.mutuallyExclusive"),
     };
   }
   if (!hasActiveDoc.value) {
@@ -6730,7 +6758,7 @@ async function applyRendererBridgeDraftPatch(patch: Record<string, unknown>) {
         ok: false as const,
         code: "CONFLICT",
         status: 409,
-        error: "Desktop Studio 当前没有打开的文章，无法执行局部替换。",
+        error: t("posts.bridgeNoOpenDoc"),
       };
     }
     const stamp = Date.now();
@@ -6837,7 +6865,7 @@ async function applyRendererBridgeDraftPatch(patch: Record<string, unknown>) {
     void nextTick().then(scheduleMeasureCommentAnchors);
   }
   markDirty();
-  emit("toast", "AI / CLI Bridge 已更新当前草稿");
+  emit("toast", t("posts.bridgeUpdated"));
   return {
     ok: true as const,
     activeDraft: buildActiveDraftMirrorSnapshot(),
@@ -7072,7 +7100,7 @@ onMounted(() => {
         } else {
           externalNotice.value = {
             filePath: payload.filePath,
-            message: `检测到 ${payload.filename} 被外部 CLI 或 AI 工具修改。`,
+            message: t("posts.externalChanged", { filename: payload.filename }),
           };
         }
       }
@@ -7110,8 +7138,7 @@ onMounted(() => {
               ok: false,
               activeDocMatched: false,
               reason: "inactive_doc",
-              message:
-                "当前编辑器已切换到其他文章或关闭了该文档，无法直接修改原正文。",
+              message: t("posts.editorSwitchedDoc"),
             };
           }
           syncLiveEditor();

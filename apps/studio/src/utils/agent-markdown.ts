@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 const CARET_HTML = '<span class="agent-typing-caret" aria-hidden="true"></span>';
 
 function escapeHtml(raw: string): string {
@@ -97,7 +99,7 @@ function renderCodeBlock(lang: string, code: string, withCaret: boolean): string
     `<div class="agent-code-wrap">`,
     `<div class="agent-code-head">`,
     `<span class="agent-code-lang">${displayLang}</span>`,
-    `<button type="button" class="agent-code-copy" data-copy-code="${escapeAttr(code)}">复制</button>`,
+    `<button type="button" class="agent-code-copy" data-copy-code="${escapeAttr(code)}">${escapeHtml(t("common.copy"))}</button>`,
     `</div>`,
     `<pre class="agent-code-pre"><code>${escapedCode}${caret}</code></pre>`,
     `</div>`,

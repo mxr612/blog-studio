@@ -2,6 +2,8 @@ export type PostStatus = "draft" | "published" | "hidden" | "archived";
 export type Locale = "zh" | "en";
 export type SyncState = "synced" | "modified" | "local-only" | "remote-only";
 export type ThemePreference = "system" | "light" | "dark";
+export type LocalePreference = "system" | "zh" | "en";
+export type UiLocale = "zh" | "en";
 export const CITATION_STYLES = ["apa", "ieee", "gb-t-7714", "chicago"] as const;
 export type CitationStyle = (typeof CITATION_STYLES)[number];
 
@@ -64,6 +66,8 @@ export interface WechatPublishResultInfo {
 export interface StudioPreferencesView {
   theme: ThemePreference;
   shouldUseDarkColors: boolean;
+  locale?: LocalePreference;
+  resolvedLocale?: UiLocale;
 }
 
 export interface PostTranslation {
@@ -916,6 +920,7 @@ export interface UpdateState {
 export interface StudioApi {
   getPreferences: () => Promise<StudioPreferencesView>;
   setTheme: (theme: ThemePreference) => Promise<StudioPreferencesView>;
+  setLocale?: (locale: LocalePreference) => Promise<StudioPreferencesView>;
   getConfig: () => Promise<StudioConfigView>;
   probeSite: (url: string) => Promise<{ ok: boolean; baseUrl: string }>;
   loginWithPassword: (payload: {
@@ -1457,6 +1462,9 @@ export interface StudioApi {
 
   onConfigChanged: (cb: (config: StudioConfigView) => void) => () => void;
   onThemeUpdated: (cb: (prefs: StudioPreferencesView) => void) => () => void;
+  onPreferencesUpdated?: (
+    cb: (prefs: StudioPreferencesView) => void,
+  ) => () => void;
   onWorkspaceChanged: (
     cb: (payload: { type: string; filePath: string; filename: string }) => void,
   ) => () => void;

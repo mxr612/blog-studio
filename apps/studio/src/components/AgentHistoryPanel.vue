@@ -7,7 +7,7 @@
   >
     <div class="modal-header">
       <h3 id="agent-history-modal-title" class="modal-title">
-        历史会话<span
+        {{ t("agentHistory.title") }}<span
           v-if="resolvedThreads.length > 0"
           class="modal-title-count"
         >({{ resolvedThreads.length }})</span>
@@ -16,15 +16,15 @@
         <button
           class="btn btn-quiet btn-xs"
           type="button"
-          title="针对全文新建会话"
+          :title="t('agentHistory.newDocTitle')"
           @click="emit('start-document-comment')"
         >
-          + 全文
+          {{ t("agentHistory.newDocBtn") }}
         </button>
         <button
           class="btn btn-quiet btn-xs"
           type="button"
-          title="模型与授权设置"
+          :title="t('agentHistory.settingsTitle')"
           @click="emit('open-settings')"
         >
           <Settings :size="15" aria-hidden="true" />
@@ -32,7 +32,7 @@
         <button
           class="btn btn-quiet btn-sm modal-close"
           type="button"
-          aria-label="关闭历史会话"
+          :aria-label="t('agentHistory.closeAria')"
           @click="emit('close')"
         >
           <X :size="16" aria-hidden="true" />
@@ -42,14 +42,14 @@
 
     <div v-if="!settingsConfigured" class="agent-unconfigured-banner" style="margin: 10px 12px 0">
       <p class="agent-unconfigured-text">
-        尚未配置写作助手模型或 API Key。
+        {{ t("agent.unconfigured") }}
       </p>
       <button
         class="btn btn-primary btn-xs"
         type="button"
         @click="emit('open-settings')"
       >
-        前往配置…
+        {{ t("agent.goConfigure") }}
       </button>
     </div>
 
@@ -61,7 +61,7 @@
           type="button"
           @click="selectedDetail = null"
         >
-          <ArrowLeft :size="14" aria-hidden="true" /> 返回
+          <ArrowLeft :size="14" aria-hidden="true" /> {{ t("agentHistory.back") }}
         </button>
         <div class="agent-detail-actions">
           <button
@@ -69,15 +69,15 @@
             type="button"
             @click="onReopen(selectedDetail.id)"
           >
-            重新打开
+            {{ t("agentHistory.reopen") }}
           </button>
           <button
             class="btn btn-quiet btn-xs"
             type="button"
-            title="删除历史会话"
+            :title="t('agentHistory.deleteTitle')"
             @click="onDelete(selectedDetail.id)"
           >
-            删除
+            {{ t("common.delete") }}
           </button>
         </div>
       </div>
@@ -88,8 +88,8 @@
         :class="{ clickable: selectedDetail.anchorStatus === 'attached' }"
         :title="
           selectedDetail.anchorStatus === 'attached'
-            ? '点击定位到正文选区'
-            : '原文选区已改动'
+            ? t('agentHistory.jumpToSelection')
+            : t('agentHistory.selectionChanged')
         "
         @click="
           selectedDetail.anchorStatus === 'attached' &&
@@ -97,36 +97,36 @@
         "
       >
         <div class="agent-detail-anchor-meta">
-          <span class="badge">选区</span>
+          <span class="badge">{{ t("agent.selectionBadge") }}</span>
           <span
             v-if="selectedDetail.anchorStatus === 'detached'"
             class="badge badge-modified"
           >
-            原文已变动
+            {{ t("agentHistory.anchorChanged") }}
           </span>
-          <span class="badge badge-published">已解决</span>
+          <span class="badge badge-published">{{ t("agent.resolved") }}</span>
         </div>
         <div class="agent-anchor-quote">
           {{
             selectedDetail.anchor.exact.trim()
               ? truncateText(selectedDetail.anchor.exact, 140)
-              : "（选区内容已删除，批注保留在原位置）"
+              : t("agentHistory.anchorDeletedNote")
           }}
         </div>
       </div>
       <div v-else class="agent-detail-anchor">
         <div class="agent-detail-anchor-meta">
-          <span class="badge">全文</span>
-          <span class="badge badge-published">已解决</span>
+          <span class="badge">{{ t("agent.docBadge") }}</span>
+          <span class="badge badge-published">{{ t("agent.resolved") }}</span>
         </div>
         <div class="agent-thread-title" style="font-size: 12px">
-          {{ selectedDetail.title || "全文讨论" }}
+          {{ selectedDetail.title || t("agent.docThreadFallback") }}
         </div>
       </div>
 
       <div class="agent-history-messages">
         <div v-if="loadingDetail" class="muted" style="font-size: 12px">
-          正在加载对话…
+          {{ t("agent.loadingThread") }}
         </div>
         <div v-else-if="detailError" class="agent-error-text">
           {{ detailError }}
@@ -140,7 +140,7 @@
           >
             <div class="agent-msg-head">
               <span class="agent-msg-role">
-                {{ msg.role === "user" ? "我" : "助手" }}
+                {{ msg.role === "user" ? t("agent.roleUser") : t("agent.roleAssistant") }}
               </span>
               <button
                 v-if="msg.role === 'assistant' && msg.text"
@@ -148,7 +148,7 @@
                 class="agent-msg-copy-btn"
                 @click="copyReplyText(msg.id, msg.text)"
               >
-                {{ copiedMessageId === msg.id ? "已复制" : "复制" }}
+                {{ copiedMessageId === msg.id ? t("common.copied") : t("common.copy") }}
               </button>
             </div>
 
@@ -223,7 +223,7 @@
                           @click="toggleExpand(expandedThinkingIds, pBlock.id)"
                         >
                           <span class="agent-thinking-dot" />
-                          <span>深度思考</span>
+                          <span>{{ t("agent.deepThinking") }}</span>
                           <span class="agent-chevron">
                             <ChevronDown v-if="expandedThinkingIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                           </span>
@@ -253,7 +253,7 @@
                           <span class="agent-tool-status-icon" aria-hidden="true">
                             <CircleAlert v-if="pBlock.status === 'error'" :size="12" aria-hidden="true" /><Check v-else :size="12" aria-hidden="true" />
                           </span>
-                          <span class="agent-tool-name">{{ pBlock.label }}</span>
+                          <span class="agent-tool-name">{{ agentToolLabel(pBlock.name, pBlock.label) }}</span>
                           <span
                             v-if="pBlock.argSummary"
                             class="agent-tool-arg truncate"
@@ -315,7 +315,7 @@
                         @click="toggleExpand(expandedProposalIds, prop.id)"
                       >
                         <span class="agent-diff-title">{{
-                          prop.targetText ? "修改建议" : "写入正文"
+                          prop.targetText ? t("agent.propEditTitle") : t("agent.propInsertTitle")
                         }}</span>
                         <span
                           class="badge"
@@ -349,7 +349,7 @@
                         </div>
                         <div class="agent-diff-block is-add">
                           <span class="agent-diff-sign">+</span>
-                          <pre>{{ prop.replacement || "（删除该段）" }}</pre>
+                          <pre>{{ prop.replacement || t("agent.deleteParagraph") }}</pre>
                         </div>
                       </template>
                     </div>
@@ -374,12 +374,12 @@
     <!-- Resolved Threads List -->
     <div v-else class="agent-history-list">
       <p class="muted history-panel-hint" style="margin-top: 0">
-        存放已解决的历史会话。点击任意卡片可回看记录，或重新打开回到右侧栏继续对话。
+        {{ t("agentHistory.intro") }}
       </p>
 
       <div v-if="resolvedThreads.length === 0" class="agent-empty-state">
         <p class="muted" style="margin: 0; font-size: 12px; line-height: 1.55">
-          暂无已解决的历史会话。
+          {{ t("agentHistory.empty") }}
         </p>
       </div>
 
@@ -394,20 +394,20 @@
       >
         <div class="agent-thread-top">
           <span class="badge">
-            {{ thread.scopeType === "selection" ? "选区" : "全文" }}
+            {{ thread.scopeType === "selection" ? t("agent.selectionBadge") : t("agent.docBadge") }}
           </span>
           <span
             v-if="thread.anchorStatus === 'detached'"
             class="badge"
-            title="原锚定文本已被改动"
+            :title="t('agentHistory.anchorChangedTitle')"
           >
-            原文已变动
+            {{ t("agentHistory.anchorChanged") }}
           </span>
           <span class="muted" style="font-size: 11px; margin-left: auto">
             {{ formatShortTime(thread.updatedAt) }}
           </span>
         </div>
-        <div class="agent-thread-title">{{ thread.title || "未命名对话" }}</div>
+        <div class="agent-thread-title">{{ thread.title || t("agent.unnamedThread") }}</div>
         <div v-if="thread.anchor?.exact" class="agent-thread-quote">
           “{{ truncateText(thread.anchor.exact, 64) }}”
         </div>
@@ -417,14 +417,14 @@
             class="btn btn-sm btn-xs"
             @click="onReopen(thread.id)"
           >
-            重新打开
+            {{ t("agentHistory.reopen") }}
           </button>
           <button
             type="button"
             class="btn btn-quiet btn-xs"
             @click="onDelete(thread.id)"
           >
-            删除
+            {{ t("common.delete") }}
           </button>
         </div>
       </div>
@@ -441,6 +441,7 @@ import type {
   AgentEditProposal,
   AgentTurnBlock,
 } from "../types/studio";
+import { agentToolLabel, t } from "../i18n";
 import { formatAttachmentSize } from "../utils/agent-attachments";
 import { renderAgentMarkdown } from "../utils/agent-markdown";
 
@@ -513,15 +514,15 @@ function formatProcessSummary(processBlocks: ProcessBlock[]): string {
   const hasThinking = processBlocks.some((b) => b.type === "thinking");
   const toolCount = processBlocks.filter((b) => b.type === "tool").length;
   if (hasThinking && toolCount > 0) {
-    return `已思考 · 调用了 ${toolCount} 个工具`;
+    return t("agent.thoughtAndTools", { count: toolCount });
   }
   if (toolCount > 0) {
-    return `调用了 ${toolCount} 个工具`;
+    return t("agent.usedTools", { count: toolCount });
   }
   if (hasThinking) {
-    return "深度思考过程";
+    return t("agent.deepThinkingProcess");
   }
-  return `过程记录（${processBlocks.length} 步）`;
+  return t("agent.processSteps", { count: processBlocks.length });
 }
 
 function toggleExpand(mapRef: Record<string, boolean>, id: string) {
@@ -546,10 +547,10 @@ function formatDuration(ms: number) {
 }
 
 function proposalStatusLabel(status: AgentEditProposal["status"]) {
-  if (status === "accepted") return "已应用";
-  if (status === "rejected") return "已忽略";
-  if (status === "outdated") return "正文已变动";
-  return "待审阅";
+  if (status === "accepted") return t("agent.propStatusAccepted");
+  if (status === "rejected") return t("agent.propStatusRejected");
+  if (status === "outdated") return t("agent.propStatusOutdated");
+  return t("agent.propStatusPending");
 }
 
 function proposalBadgeClass(status: AgentEditProposal["status"]) {
@@ -584,9 +585,9 @@ async function onMarkdownClick(event: MouseEvent) {
   const code = copyBtn.getAttribute("data-copy-code") ?? "";
   try {
     await copyText(code);
-    copyBtn.textContent = "已复制";
+    copyBtn.textContent = t("common.copied");
     setTimeout(() => {
-      copyBtn.textContent = "复制";
+      copyBtn.textContent = t("common.copy");
     }, 1400);
   } catch {
     // Ignore clipboard errors

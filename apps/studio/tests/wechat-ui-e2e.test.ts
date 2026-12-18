@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from "@vue/test-utils";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyLocalePreference, resetLocaleState } from "../src/i18n";
 
 vi.mock("../src/utils/clipboard-visuals", async (importOriginal) => {
   const actual = await importOriginal<
@@ -83,7 +84,12 @@ const BLOG_SITE: StudioSiteEntry = {
 };
 
 describe("WeChat rendering bounds & UI E2E flows", () => {
+  beforeEach(() => {
+    applyLocalePreference("zh");
+  });
+
   afterEach(() => {
+    resetLocaleState();
     document.body.innerHTML = "";
     delete (window as unknown as { studio?: unknown }).studio;
     vi.clearAllMocks();

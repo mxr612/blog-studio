@@ -1,15 +1,15 @@
 <template>
-  <aside class="agent-margin" aria-label="写作助手未解决对话">
+  <aside class="agent-margin" :aria-label="t('agent.marginAria')">
     <div v-if="!settingsConfigured" class="agent-unconfigured-banner">
       <p class="agent-unconfigured-text">
-        尚未配置写作助手模型或 API Key。
+        {{ t("agent.unconfigured") }}
       </p>
       <button
         class="btn btn-primary btn-xs"
         type="button"
         @click="emit('open-settings')"
       >
-        前往配置…
+        {{ t("agent.goConfigure") }}
       </button>
     </div>
 
@@ -37,7 +37,7 @@
           @drop="onComposerDrop"
         >
           <div v-if="composerMode === 'document'" class="agent-composer-top">
-            <span class="badge">全文评论</span>
+            <span class="badge">{{ t("agent.docCommentBadge") }}</span>
           </div>
 
           <div v-if="newCommentAttachments.length > 0" class="agent-attachment-strip">
@@ -64,7 +64,7 @@
               <button
                 type="button"
                 class="agent-attachment-remove"
-                aria-label="移除附件"
+                :aria-label="t('agent.removeAttachmentAria')"
                 @click="removeNewCommentAttachment(att.id)"
               >
                 ×
@@ -79,8 +79,8 @@
             rows="3"
             :placeholder="
               composerMode === 'selection'
-                ? '输入针对该段选区的修改意见或提问，可直接粘贴或拖入图片/文件（Enter 发送）...'
-                : '输入针对全篇文章的审校或风格问题，可直接粘贴或拖入图片/文件（Enter 发送）...'
+                ? t('agent.composerSelectionPlaceholder')
+                : t('agent.composerDocPlaceholder')
             "
             :disabled="creatingComment"
             @keydown="onNewCommentKeydown"
@@ -130,7 +130,7 @@
                 type="button"
                 @click="cancelComposer"
               >
-                取消
+                {{ t("common.cancel") }}
               </button>
               <button
                 class="btn btn-primary btn-xs"
@@ -140,7 +140,7 @@
                   (!newCommentPrompt.trim() && newCommentAttachments.length === 0)
                 "
               >
-                {{ creatingComment ? "发送中..." : "发送" }}
+                {{ creatingComment ? t("common.sending") : t("common.send") }}
               </button>
             </div>
           </div>
@@ -177,9 +177,9 @@
             class="agent-detail-anchor"
           >
             <div class="agent-detail-anchor-meta">
-              <span class="badge">全文</span>
+              <span class="badge">{{ t("agent.docBadge") }}</span>
               <span class="agent-thread-title truncate" style="font-size: 12px">
-                {{ thread.title || "全文讨论" }}
+                {{ thread.title || t("agent.docThreadFallback") }}
               </span>
             </div>
           </div>
@@ -195,7 +195,7 @@
                 class="muted"
                 style="font-size: 12px; padding: 4px 2px"
               >
-                正在加载对话…
+                {{ t("agent.loadingThread") }}
               </div>
 
               <template v-for="detail in [getDetail(thread.id)]" :key="thread.id">
@@ -208,7 +208,7 @@
                   >
                     <div class="agent-msg-head">
                       <span class="agent-msg-role">
-                        {{ msg.role === "user" ? "我" : "助手" }}
+                        {{ msg.role === "user" ? t("agent.roleUser") : t("agent.roleAssistant") }}
                       </span>
                       <button
                         v-if="msg.role === 'assistant' && msg.text"
@@ -216,7 +216,7 @@
                         class="agent-msg-copy-btn"
                         @click="copyReplyText(msg.id, msg.text)"
                       >
-                        {{ copiedMessageId === msg.id ? "已复制" : "复制" }}
+                        {{ copiedMessageId === msg.id ? t("common.copied") : t("common.copy") }}
                       </button>
                     </div>
 
@@ -298,7 +298,7 @@
                                   "
                                 >
                                   <span class="agent-thinking-dot" />
-                                  <span>深度思考</span>
+                                  <span>{{ t("agent.deepThinking") }}</span>
                                   <span class="agent-chevron">
                                     <ChevronDown v-if="expandedThinkingIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                                   </span>
@@ -332,7 +332,7 @@
                                     <CircleAlert v-if="pBlock.status === 'error'" :size="12" aria-hidden="true" /><Check v-else :size="12" aria-hidden="true" />
                                   </span>
                                   <span class="agent-tool-name">{{
-                                    pBlock.label
+                                    agentToolLabel(pBlock.name, pBlock.label)
                                   }}</span>
                                   <span
                                     v-if="pBlock.argSummary"
@@ -413,7 +413,7 @@
                                   "
                                 >
                                   <span class="agent-diff-title">{{
-                                    prop.targetText ? "修改建议" : "写入正文"
+                                    prop.targetText ? t("agent.propEditTitle") : t("agent.propInsertTitle")
                                   }}</span>
                                   <span
                                     class="badge"
@@ -433,7 +433,7 @@
                               <template v-else>
                                 <div class="agent-diff-head">
                                   <span class="agent-diff-title">{{
-                                    prop.targetText ? "修改建议" : "写入正文"
+                                    prop.targetText ? t("agent.propEditTitle") : t("agent.propInsertTitle")
                                   }}</span>
                                   <div class="field-row" style="gap: 4px">
                                     <span
@@ -450,7 +450,7 @@
                                         toggleExpand(expandedProposalIds, prop.id)
                                       "
                                     >
-                                      收起
+                                      {{ t("common.collapse") }}
                                     </button>
                                   </div>
                                 </div>
@@ -470,7 +470,7 @@
                                 <div class="agent-diff-block is-add">
                                   <span class="agent-diff-sign">+</span>
                                   <pre>{{
-                                    prop.replacement || "（删除该段）"
+                                    prop.replacement || t("agent.deleteParagraph")
                                   }}</pre>
                                 </div>
                                 <div
@@ -496,7 +496,7 @@
                                     "
                                   >
                                     {{
-                                      prop.targetText ? "接受并解决" : "写入并解决"
+                                      prop.targetText ? t("agent.acceptAndResolve") : t("agent.insertAndResolve")
                                     }}
                                   </button>
                                   <button
@@ -511,7 +511,7 @@
                                     "
                                   >
                                     {{
-                                      prop.targetText ? "接受修改" : "写入正文"
+                                      prop.targetText ? t("agent.acceptEdit") : t("agent.propInsertTitle")
                                     }}
                                   </button>
                                   <button
@@ -519,7 +519,7 @@
                                     class="btn btn-quiet btn-xs"
                                     @click="rejectProposal(thread.id, prop.id)"
                                   >
-                                    忽略
+                                    {{ t("common.ignore") }}
                                   </button>
                                 </div>
                               </template>
@@ -541,7 +541,7 @@
                           @click="toggleExpand(expandedProcessIds, msg.id)"
                         >
                           <span class="agent-tool-status-icon"><Check :size="12" aria-hidden="true" /></span>
-                          <span>调用了 {{ msg.tools.length }} 个工具</span>
+                          <span>{{ t("agent.usedTools", { count: msg.tools.length }) }}</span>
                           <span class="agent-chevron">
                             <ChevronDown v-if="expandedProcessIds[msg.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                           </span>
@@ -557,7 +557,7 @@
                           >
                             <div class="agent-tool-row-head">
                               <span class="agent-tool-status-icon"><Check :size="12" aria-hidden="true" /></span>
-                              <span class="agent-tool-name">{{ tool.label }}</span>
+                              <span class="agent-tool-name">{{ agentToolLabel(tool.name, tool.label) }}</span>
                               <span
                                 v-if="tool.argSummary"
                                 class="agent-tool-arg truncate"
@@ -588,7 +588,7 @@
                   >
                     <div class="agent-diff-head">
                       <span class="agent-diff-title">{{
-                        proposal.targetText ? "修改建议" : "写入正文"
+                        proposal.targetText ? t("agent.propEditTitle") : t("agent.propInsertTitle")
                       }}</span>
                       <span
                         class="badge"
@@ -609,7 +609,7 @@
                     </div>
                     <div class="agent-diff-block is-add">
                       <span class="agent-diff-sign">+</span>
-                      <pre>{{ proposal.replacement || "（删除该段）" }}</pre>
+                      <pre>{{ proposal.replacement || t("agent.deleteParagraph") }}</pre>
                     </div>
                     <div
                       v-if="proposal.bibtex"
@@ -633,7 +633,7 @@
                           })
                         "
                       >
-                        {{ proposal.targetText ? "接受并解决" : "写入并解决" }}
+                        {{ proposal.targetText ? t("agent.acceptAndResolve") : t("agent.insertAndResolve") }}
                       </button>
                       <button
                         type="button"
@@ -646,14 +646,14 @@
                           })
                         "
                       >
-                        {{ proposal.targetText ? "接受修改" : "写入正文" }}
+                        {{ proposal.targetText ? t("agent.acceptEdit") : t("agent.propInsertTitle") }}
                       </button>
                       <button
                         type="button"
                         class="btn btn-quiet btn-xs"
                         @click="rejectProposal(thread.id, proposal.id)"
                       >
-                        忽略
+                        {{ t("common.ignore") }}
                       </button>
                     </div>
                   </div>
@@ -670,7 +670,7 @@
                 >
                   <div class="agent-msg-head">
                     <span class="agent-msg-role">
-                      {{ item.role === "user" ? "我" : "助手" }}
+                      {{ item.role === "user" ? t("agent.roleUser") : t("agent.roleAssistant") }}
                     </span>
                   </div>
                   <template v-if="item.role === 'user'">
@@ -747,7 +747,7 @@
                                 "
                               >
                                 <span class="agent-thinking-dot" />
-                                <span>深度思考</span>
+                                <span>{{ t("agent.deepThinking") }}</span>
                                 <span class="agent-chevron">
                                   <ChevronDown v-if="expandedThinkingIds[pBlock.id]" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" />
                                 </span>
@@ -781,7 +781,7 @@
                                   <CircleAlert v-if="pBlock.status === 'error'" :size="12" aria-hidden="true" /><Check v-else :size="12" aria-hidden="true" />
                                 </span>
                                 <span class="agent-tool-name">{{
-                                  pBlock.label
+                                  agentToolLabel(pBlock.name, pBlock.label)
                                 }}</span>
                                 <span
                                   v-if="pBlock.argSummary"
@@ -837,10 +837,10 @@
               >
                 <div class="agent-msg-head">
                   <span class="agent-msg-role">
-                    助手
+                    {{ t("agent.roleAssistant") }}
                     <span class="agent-streaming-pill">
                       <span class="agent-pulse-dot" />
-                      生成中
+                      {{ t("agent.generating") }}
                     </span>
                   </span>
                 </div>
@@ -852,8 +852,8 @@
                   <span class="agent-pulse-dot" />
                   <span>{{
                     getLiveHistory(thread.id).length > 0
-                      ? "正在根据插话继续生成…"
-                      : "正在分析大纲与上下文…"
+                      ? t("agent.steerContinuing")
+                      : t("agent.analyzingContext")
                   }}</span>
                 </div>
 
@@ -875,7 +875,7 @@
                         :class="{ 'is-active': !liveHasTextStarted(thread.id) }"
                       />
                       <span>{{
-                        liveHasTextStarted(thread.id) ? "深度思考" : "深度思考中…"
+                        liveHasTextStarted(thread.id) ? t("agent.deepThinking") : t("agent.deepThinkingActive")
                       }}</span>
                       <span class="agent-chevron">
                         <ChevronRight v-if="block.collapsed" :size="12" aria-hidden="true" /><ChevronDown v-else :size="12" aria-hidden="true" />
@@ -917,7 +917,7 @@
                       >
                         <CircleAlert v-if="block.status === 'error'" :size="12" aria-hidden="true" /><Check v-else :size="12" aria-hidden="true" />
                       </span>
-                      <span class="agent-tool-name">{{ block.label }}</span>
+                      <span class="agent-tool-name">{{ agentToolLabel(block.name, block.label) }}</span>
                       <span
                         v-if="block.argSummary"
                         class="agent-tool-arg truncate"
@@ -925,7 +925,7 @@
                         {{ block.argSummary }}
                       </span>
                       <span class="agent-tool-meta">
-                        <span v-if="block.status === 'running'">执行中…</span>
+                        <span v-if="block.status === 'running'">{{ t("agent.running") }}</span>
                         <template v-else>
                           <span v-if="block.resultSummary">{{
                             block.resultSummary
@@ -971,11 +971,11 @@
                 >
                   <template v-if="req.kind === 'bash'">
                     <div class="agent-diff-head">
-                      <span class="agent-diff-title">请求执行本地命令</span>
-                      <span class="badge badge-modified">待确认</span>
+                      <span class="agent-diff-title">{{ t("agent.approvalBash") }}</span>
+                      <span class="badge badge-modified">{{ t("agent.pendingConfirm") }}</span>
                     </div>
                     <div v-if="req.cwd" class="agent-diff-rationale">
-                      目录：{{ req.cwd }}
+                      {{ t("agent.cwdLabel", { cwd: req.cwd }) }}
                     </div>
                     <div class="agent-diff-block is-cmd">
                       <span class="agent-diff-sign">$</span>
@@ -986,10 +986,10 @@
                     <div class="agent-diff-head">
                       <span class="agent-diff-title">{{
                         req.bibAction === "remove"
-                          ? "请求移除参考文献"
-                          : "请求写入参考文献"
+                          ? t("agent.approvalBibRemove")
+                          : t("agent.approvalBibUpsert")
                       }}</span>
-                      <span class="badge badge-modified">待确认</span>
+                      <span class="badge badge-modified">{{ t("agent.pendingConfirm") }}</span>
                     </div>
                     <div v-if="req.rationale" class="agent-diff-rationale">
                       {{ req.rationale }}
@@ -1010,8 +1010,8 @@
                   </template>
                   <template v-else>
                     <div class="agent-diff-head">
-                      <span class="agent-diff-title">请求直接编辑正文</span>
-                      <span class="badge badge-modified">待确认</span>
+                      <span class="agent-diff-title">{{ t("agent.approvalEdit") }}</span>
+                      <span class="badge badge-modified">{{ t("agent.pendingConfirm") }}</span>
                     </div>
                     <div v-if="req.rationale" class="agent-diff-rationale">
                       {{ req.rationale }}
@@ -1022,7 +1022,7 @@
                     </div>
                     <div class="agent-diff-block is-add">
                       <span class="agent-diff-sign">+</span>
-                      <pre>{{ req.replacement || "（删除该段）" }}</pre>
+                      <pre>{{ req.replacement || t("agent.deleteParagraph") }}</pre>
                     </div>
                   </template>
                   <div class="agent-diff-actions">
@@ -1031,21 +1031,21 @@
                       class="btn btn-primary btn-xs"
                       @click="respondApproval(req.requestId, true, false)"
                     >
-                      允许本次
+                      {{ t("agent.allowOnce") }}
                     </button>
                     <button
                       type="button"
                       class="btn btn-sm"
                       @click="respondApproval(req.requestId, true, true)"
                     >
-                      本轮自动允许
+                      {{ t("agent.allowTurn") }}
                     </button>
                     <button
                       type="button"
                       class="btn btn-quiet btn-xs"
                       @click="respondApproval(req.requestId, false, false)"
                     >
-                      拒绝
+                      {{ t("agent.reject") }}
                     </button>
                   </div>
                 </div>
@@ -1060,8 +1060,8 @@
                 >
                   <div class="agent-msg-head">
                     <span class="agent-msg-role">
-                      我
-                      <span class="agent-steer-pill">待插入 · 本轮调用结束后</span>
+                      {{ t("agent.roleUser") }}
+                      <span class="agent-steer-pill">{{ t("agent.steerQueuedBadge") }}</span>
                     </span>
                   </div>
                   <div v-if="steer.text" class="agent-msg-body">{{ steer.text }}</div>
@@ -1102,7 +1102,7 @@
               class="agent-scroll-bottom-btn"
               @click="jumpToBottom(thread.id)"
             >
-              <ArrowDown :size="14" aria-hidden="true" /> 最新回复
+              <ArrowDown :size="14" aria-hidden="true" /> {{ t("agent.scrollToLatest") }}
             </button>
           </div>
 
@@ -1140,7 +1140,7 @@
                 <button
                   type="button"
                   class="agent-attachment-remove"
-                  aria-label="移除附件"
+                  :aria-label="t('agent.removeAttachmentAria')"
                   @click="removeReplyAttachment(thread.id, att.id)"
                 >
                   ×
@@ -1153,8 +1153,8 @@
               rows="2"
               :placeholder="
                 isThreadStreaming(thread.id)
-                  ? '生成中可直接插话，可粘贴或拖入图片/文件（Enter 发送）...'
-                  : '继续回复或补充要求，可粘贴或拖入图片/文件（Enter 发送）...'
+                  ? t('agent.replySteerPlaceholder')
+                  : t('agent.replyPlaceholder')
               "
               @input="onReplyInput(thread.id, $event)"
               @keydown="onReplyKeydown(thread.id, $event)"
@@ -1168,7 +1168,7 @@
               class="muted"
               style="font-size: 11px"
             >
-              已排队 {{ getQueuedSteers(thread.id).length }} 条插话
+              {{ t("agent.steerQueuedCount", { count: getQueuedSteers(thread.id).length }) }}
             </div>
             <div class="agent-composer-footer">
               <div class="agent-footer-controls">
@@ -1212,7 +1212,7 @@
                   class="btn btn-danger btn-xs"
                   @click="stopCurrentTurn(thread.id)"
                 >
-                  停止生成
+                  {{ t("agent.stopGenerating") }}
                 </button>
                 <button
                   v-else
@@ -1220,7 +1220,7 @@
                   class="btn btn-xs"
                   @click="resolveThread(thread.id)"
                 >
-                  已解决
+                  {{ t("agent.resolved") }}
                 </button>
                 <button
                   type="submit"
@@ -1230,7 +1230,7 @@
                     (replyAttachmentsMap[thread.id] ?? []).length === 0
                   "
                 >
-                  {{ isThreadStreaming(thread.id) ? "插话" : "发送" }}
+                  {{ isThreadStreaming(thread.id) ? t("agent.steerBtn") : t("common.send") }}
                 </button>
               </div>
             </div>
@@ -1250,10 +1250,10 @@
           top: `${activeFooterPopover.top}px`,
         }"
         role="dialog"
-        aria-label="会话设置"
+        :aria-label="t('agent.sessionSettingsAria')"
       >
         <template v-if="flatModels.length > 0">
-          <div class="agent-footer-popover-head">模型</div>
+          <div class="agent-footer-popover-head">{{ t("agent.modelHeading") }}</div>
           <div class="agent-settings-popover-models" role="menu">
             <button
               v-for="opt in flatModels"
@@ -1290,7 +1290,7 @@
               </svg>
               <span class="agent-footer-popover-title">{{ opt.modelName }}</span>
               <span class="agent-footer-popover-meta">
-                {{ opt.providerLabel }}{{ opt.hasAuth ? "" : " · 缺少凭据" }}
+                {{ opt.providerLabel }}{{ opt.hasAuth ? "" : t("agent.missingAuthSuffix") }}
               </span>
             </button>
           </div>
@@ -1298,8 +1298,8 @@
         </template>
 
         <template v-if="currentPopoverThinkingOptions.length > 0">
-          <div class="agent-footer-popover-head">思考强度</div>
-          <div class="agent-settings-popover-segmented" role="radiogroup" aria-label="思考强度">
+          <div class="agent-footer-popover-head">{{ t("agent.thinkingHeading") }}</div>
+          <div class="agent-settings-popover-segmented" role="radiogroup" :aria-label="t('agent.thinkingHeading')">
             <button
               v-for="opt in currentPopoverThinkingOptions"
               :key="opt.value"
@@ -1315,8 +1315,8 @@
           </div>
         </template>
 
-        <div class="agent-footer-popover-head">授权</div>
-        <div class="agent-settings-popover-segmented" role="radiogroup" aria-label="授权级别">
+        <div class="agent-footer-popover-head">{{ t("agent.permissionHeading") }}</div>
+        <div class="agent-settings-popover-segmented" role="radiogroup" :aria-label="t('agent.permissionAria')">
           <button
             v-for="opt in PERMISSION_OPTIONS"
             :key="opt.value"
@@ -1380,6 +1380,7 @@ import {
   computeAnchoredCommentLayout,
   type AnchoredCommentLayoutItem,
 } from "../utils/comment-layout";
+import { agentProviderLabel, agentToolLabel, t } from "../i18n";
 import { stepTypewriterLength } from "../utils/typewriter";
 
 /** Distinct stroke icons per edit permission: propose = speech bubble, ask = shield-question, auto = bolt. */
@@ -1549,71 +1550,75 @@ const composerThinkingLevel = ref<AgentThinkingLevel>("off");
 const composerModelProvider = ref("");
 const composerModelId = ref("");
 
-const PERMISSION_OPTIONS: ReadonlyArray<{
-  value: AgentEditPermission;
-  label: string;
-  desc: string;
-}> = [
+const PERMISSION_OPTIONS = computed<
+  ReadonlyArray<{
+    value: AgentEditPermission;
+    label: string;
+    desc: string;
+  }>
+>(() => [
   {
     value: "propose",
-    label: "建议",
-    desc: "仅生成正文修改建议卡片，只读本地文件与 Skill",
+    label: t("agent.perm.propose.label"),
+    desc: t("agent.perm.propose.desc"),
   },
   {
     value: "ask",
-    label: "询问",
-    desc: "改写正文或执行本地命令前弹出确认",
+    label: t("agent.perm.ask.label"),
+    desc: t("agent.perm.ask.desc"),
   },
   {
     value: "auto",
-    label: "自动",
-    desc: "直接改写正文并执行本地命令（改前留存历史）",
+    label: t("agent.perm.auto.label"),
+    desc: t("agent.perm.auto.desc"),
   },
-];
+]);
 
-const THINKING_OPTIONS: ReadonlyArray<{
-  value: AgentThinkingLevel;
-  label: string;
-  shortLabel: string;
-  desc: string;
-}> = [
+const THINKING_OPTIONS = computed<
+  ReadonlyArray<{
+    value: AgentThinkingLevel;
+    label: string;
+    shortLabel: string;
+    desc: string;
+  }>
+>(() => [
   {
     value: "off",
-    label: "关闭",
-    shortLabel: "关",
-    desc: "响应最快，不开启深度思考",
+    label: t("agent.think.off.label"),
+    shortLabel: t("agent.think.off.short"),
+    desc: t("agent.think.off.desc"),
   },
   {
     value: "minimal",
-    label: "极简",
-    shortLabel: "极简",
-    desc: "极少量推理步骤",
+    label: t("agent.think.minimal.label"),
+    shortLabel: t("agent.think.minimal.short"),
+    desc: t("agent.think.minimal.desc"),
   },
   {
     value: "low",
-    label: "低",
-    shortLabel: "低",
-    desc: "轻量思考，兼顾速度",
+    label: t("agent.think.low.label"),
+    shortLabel: t("agent.think.low.short"),
+    desc: t("agent.think.low.desc"),
   },
   {
     value: "medium",
-    label: "中",
-    shortLabel: "中",
-    desc: "平衡推理深度与耗时",
+    label: t("agent.think.medium.label"),
+    shortLabel: t("agent.think.medium.short"),
+    desc: t("agent.think.medium.desc"),
   },
   {
     value: "high",
-    label: "高",
-    shortLabel: "高",
-    desc: "深度推理，适合复杂结构与长文",
+    label: t("agent.think.high.label"),
+    shortLabel: t("agent.think.high.short"),
+    desc: t("agent.think.high.desc"),
   },
   {
     value: "xhigh",
-    label: "极高",
-    shortLabel: "极高",
-    desc: "最高推理深度，适合复杂难题",
+    label: t("agent.think.xhigh.label"),
+    shortLabel: t("agent.think.xhigh.short"),
+    desc: t("agent.think.xhigh.desc"),
   },
-];
+]);
 
 const THINKING_LEVEL_ORDER: ReadonlyArray<AgentThinkingLevel> = [
   "off",
@@ -1648,7 +1653,7 @@ function formatAgentError(err: unknown): string {
   const cleaned = raw
     .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "")
     .trim();
-  return cleaned || "请求失败，请重试。";
+  return cleaned || t("agent.requestFailed");
 }
 
 function toThreadSummaryFromDetail(
@@ -1928,7 +1933,7 @@ const flatModels = computed<FlatModelOption[]>(() => {
       return {
         key: `${appProvider.value}::${id}`,
         providerId: appProvider.value,
-        providerLabel: appProviderLabel.value,
+        providerLabel: agentProviderLabel(appProvider.value, appProviderLabel.value),
         modelId: id,
         modelName: id,
         reasoning: normalizedSupported
@@ -1978,7 +1983,10 @@ function resolveDefaultModelSelection(): ModelSelectionDisplay {
   if (list.length === 0) {
     return {
       providerId: "",
-      providerLabel: agentSource.value === "pi" ? "本机 Pi" : appProviderLabel.value,
+      providerLabel:
+        agentSource.value === "pi"
+          ? t("agent.localPiLabel")
+          : agentProviderLabel(appProvider.value, appProviderLabel.value),
       modelId: "",
       modelName: "",
     };
@@ -2055,7 +2063,7 @@ function getThreadModelSelection(commentId: string): ModelSelectionDisplay {
       providerId: reqProvider,
       providerLabel:
         agentSource.value === "app"
-          ? appProviderLabel.value
+          ? agentProviderLabel(appProvider.value, appProviderLabel.value)
           : providerMeta?.label || reqProvider,
       modelId: reqModel,
       modelName: reqModel,
@@ -2152,15 +2160,15 @@ function formatProcessSummary(
   const hasThinking = processBlocks.some((b) => b.type === "thinking");
   const toolCount = processBlocks.filter((b) => b.type === "tool").length;
   if (hasThinking && toolCount > 0) {
-    return `已思考 · 调用了 ${toolCount} 个工具`;
+    return t("agent.thoughtAndTools", { count: toolCount });
   }
   if (toolCount > 0) {
-    return `调用了 ${toolCount} 个工具`;
+    return t("agent.usedTools", { count: toolCount });
   }
   if (hasThinking) {
-    return "深度思考过程";
+    return t("agent.deepThinkingProcess");
   }
-  return `过程记录（${processBlocks.length} 步）`;
+  return t("agent.processSteps", { count: processBlocks.length });
 }
 
 function toggleExpand(mapRef: Record<string, boolean>, id: string) {
@@ -2302,9 +2310,9 @@ async function onMarkdownClick(event: MouseEvent) {
   const code = copyBtn.getAttribute("data-copy-code") ?? "";
   try {
     await copyText(code);
-    copyBtn.textContent = "已复制";
+    copyBtn.textContent = t("common.copied");
     setTimeout(() => {
-      copyBtn.textContent = "复制";
+      copyBtn.textContent = t("common.copy");
     }, 1400);
   } catch {
     // Ignore clipboard errors
@@ -2331,10 +2339,10 @@ function formatDuration(ms: number) {
 }
 
 function proposalStatusLabel(status: AgentEditProposal["status"]) {
-  if (status === "accepted") return "已应用";
-  if (status === "rejected") return "已忽略";
-  if (status === "outdated") return "正文已变动";
-  return "待审阅";
+  if (status === "accepted") return t("agent.propStatusAccepted");
+  if (status === "rejected") return t("agent.propStatusRejected");
+  if (status === "outdated") return t("agent.propStatusOutdated");
+  return t("agent.propStatusPending");
 }
 
 function proposalBadgeClass(status: AgentEditProposal["status"]) {
@@ -2455,26 +2463,31 @@ function setComposerPermission(permission: AgentEditPermission) {
 
 function permissionLabel(perm: AgentEditPermission): string {
   return (
-    PERMISSION_OPTIONS.find((item) => item.value === perm)?.label ?? "建议"
+    PERMISSION_OPTIONS.value.find((item) => item.value === perm)?.label ??
+    t("agent.perm.propose.label")
   );
 }
 
 function thinkingShortLabel(level: AgentThinkingLevel): string {
   return (
-    THINKING_OPTIONS.find((item) => item.value === level)?.shortLabel ?? "关"
+    THINKING_OPTIONS.value.find((item) => item.value === level)?.shortLabel ??
+    t("agent.think.off.short")
   );
 }
 
 function thinkingFullLabel(level: AgentThinkingLevel): string {
-  return THINKING_OPTIONS.find((item) => item.value === level)?.label ?? "关闭";
+  return (
+    THINKING_OPTIONS.value.find((item) => item.value === level)?.label ??
+    t("agent.think.off.label")
+  );
 }
 
 function modelShortLabel(selection: ModelSelectionDisplay): string {
-  return selection.modelName || selection.modelId || "选择模型";
+  return selection.modelName || selection.modelId || t("agent.chooseModel");
 }
 
 function permissionDesc(perm: AgentEditPermission): string {
-  return PERMISSION_OPTIONS.find((item) => item.value === perm)?.desc ?? "";
+  return PERMISSION_OPTIONS.value.find((item) => item.value === perm)?.desc ?? "";
 }
 
 function footerPermission(targetId: string): AgentEditPermission {
@@ -2513,7 +2526,7 @@ function footerSummary(targetId: string): string {
   const level = footerThinking(targetId);
   const thinking = level === "off" ? "" : thinkingShortLabel(level);
   if (flatModels.value.length === 0) {
-    return thinking ? `思考 ${thinking}` : "设置";
+    return thinking ? t("agent.footerThinking", { level: thinking }) : t("agent.footerSettings");
   }
   const model = modelShortLabel(footerModel(targetId));
   return thinking ? `${model} · ${thinking}` : model;
@@ -2524,13 +2537,18 @@ function footerSettingsTitle(targetId: string): string {
   const supportsThinking = supported.some((l) => l !== "off");
   const parts = [
     ...(supportsThinking
-      ? [`思考强度：${thinkingFullLabel(footerThinking(targetId))}`]
+      ? [t("agent.footerTitleThinking", { level: thinkingFullLabel(footerThinking(targetId)) })]
       : []),
-    `授权：${permissionLabel(footerPermission(targetId))}`,
+    t("agent.footerTitlePermission", { perm: permissionLabel(footerPermission(targetId)) }),
   ];
   const model = footerModel(targetId);
   if (flatModels.value.length > 0 && model.modelId) {
-    parts.unshift(`模型：${model.providerLabel} · ${model.modelName}`);
+    parts.unshift(
+      t("agent.footerTitleModel", {
+        provider: model.providerLabel,
+        model: model.modelName,
+      }),
+    );
   }
   return parts.join("\n");
 }
@@ -2561,7 +2579,7 @@ const currentPopoverThinkingOptions = computed(() => {
   if (supported.length <= 1 && supported[0] === "off") {
     return [];
   }
-  return THINKING_OPTIONS.filter((opt) => supported.includes(opt.value));
+  return THINKING_OPTIONS.value.filter((opt) => supported.includes(opt.value));
 });
 
 const currentPopoverModelSelection = computed<ModelSelectionDisplay>(() => {

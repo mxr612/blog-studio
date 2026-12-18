@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { applyLocalePreference, resetLocaleState } from "../src/i18n";
 import {
   buildPostContextMenuSections,
   hasPendingDraftItems,
@@ -9,6 +10,14 @@ import {
   resolveZoteroSyncDecision,
   shouldSyncActiveDocOnFlush,
 } from "../src/utils/post-sync";
+
+beforeEach(() => {
+  applyLocalePreference("zh");
+});
+
+afterEach(() => {
+  resetLocaleState();
+});
 
 describe("isStagedAssetTarget and hasStagedLocalImagesInMarkdown", () => {
   it("matches only Studio-managed .assets paths outside code blocks", () => {

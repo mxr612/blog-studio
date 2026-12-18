@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { Schema } from "@milkdown/kit/prose/model";
 import { flushPromises, mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { applyLocalePreference, resetLocaleState } from "../src/i18n";
 import EditorFindBar from "../src/components/EditorFindBar.vue";
 import MarkdownSourceEditor from "../src/components/MarkdownSourceEditor.vue";
 import {
@@ -21,6 +22,14 @@ const testSchema = new Schema({
     strong: {},
     em: {},
   },
+});
+
+beforeEach(() => {
+  applyLocalePreference("zh");
+});
+
+afterEach(() => {
+  resetLocaleState();
 });
 
 describe("editor-find helpers", () => {

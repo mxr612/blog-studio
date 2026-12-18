@@ -1,15 +1,15 @@
 <template>
-  <div class="editor-find-bar" role="search" aria-label="在文章中查找">
+  <div class="editor-find-bar" role="search" :aria-label="t('find.aria')">
     <div class="editor-find-input-wrap">
       <input
         ref="inputRef"
         :value="modelValue"
         class="editor-find-input"
         type="text"
-        placeholder="在文章中查找..."
+        :placeholder="t('find.placeholder')"
         autocomplete="off"
         spellcheck="false"
-        aria-label="查找关键词"
+        :aria-label="t('find.inputAria')"
         @input="onInput"
         @keydown="onKeydown"
       />
@@ -28,8 +28,8 @@
         class="editor-find-btn editor-find-case-btn"
         :class="{ active: caseSensitive }"
         :aria-pressed="caseSensitive"
-        title="区分大小写"
-        aria-label="区分大小写"
+        :title="t('find.matchCase')"
+        :aria-label="t('find.matchCase')"
         @click="emit('update:caseSensitive', !caseSensitive)"
       >
         Aa
@@ -38,8 +38,8 @@
         type="button"
         class="editor-find-btn"
         :disabled="total === 0"
-        title="上一个 (Shift+Enter)"
-        aria-label="上一个匹配"
+        :title="t('find.prevTitle')"
+        :aria-label="t('find.prevAria')"
         @click="emit('prev')"
       >
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -57,8 +57,8 @@
         type="button"
         class="editor-find-btn"
         :disabled="total === 0"
-        title="下一个 (Enter)"
-        aria-label="下一个匹配"
+        :title="t('find.nextTitle')"
+        :aria-label="t('find.nextAria')"
         @click="emit('next')"
       >
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -75,8 +75,8 @@
       <button
         type="button"
         class="editor-find-btn"
-        title="关闭 (Esc)"
-        aria-label="关闭查找"
+        :title="t('find.closeTitle')"
+        :aria-label="t('find.closeAria')"
         @click="emit('close')"
       >
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -95,6 +95,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { t } from "../i18n";
 
 const props = defineProps<{
   modelValue: string;
@@ -115,7 +116,7 @@ const inputRef = ref<HTMLInputElement | null>(null);
 
 const countText = computed(() => {
   if (!props.modelValue) return "";
-  if (props.total <= 0) return "无结果";
+  if (props.total <= 0) return t("find.noResults");
   const current =
     props.activeIndex >= 0 && props.activeIndex < props.total
       ? props.activeIndex + 1

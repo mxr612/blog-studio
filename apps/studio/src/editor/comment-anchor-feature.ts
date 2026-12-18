@@ -3,6 +3,7 @@ import type { Node as ProseNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { t } from "../i18n";
 import type { SelectionAnchor } from "../types/studio";
 import {
   consumeActivePasteClipboardMeta,
@@ -1488,7 +1489,7 @@ export function buildCommentDecorations(
                 : "studio-comment-point";
               el.setAttribute("data-comment-id", id);
               el.setAttribute("contenteditable", "false");
-              el.title = "批注原文已删除，批注保留在此处";
+              el.title = t("editor.anchorDeletedTitle");
               return el;
             },
             {
@@ -2665,8 +2666,8 @@ export function createCommentAnchorProsePlugin(
           commentBtnEl = document.createElement("button");
           commentBtnEl.type = "button";
           commentBtnEl.className = "operation-item";
-          commentBtnEl.title = "针对该段添加批注";
-          commentBtnEl.setAttribute("aria-label", "针对该段添加批注");
+          commentBtnEl.title = t("editor.commentParagraphTitle");
+          commentBtnEl.setAttribute("aria-label", t("editor.commentParagraphTitle"));
           commentBtnEl.innerHTML = STUDIO_COMMENT_ICON_SVG;
           handleEl.appendChild(commentBtnEl);
 

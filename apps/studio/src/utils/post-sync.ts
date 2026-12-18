@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { PostStatus, SyncState } from "../types/studio";
 
 function isLivePostStatus(status: PostStatus | string): boolean {
@@ -399,14 +400,15 @@ export function buildPostContextMenuSections(params: {
     });
     const live = isLivePostStatus(b.status);
     const scheduled = live && params.isScheduled(b.status, b.publishedAt);
-    let statusText = "草稿";
+    let statusText = t("common.draft");
     if (chipState.tone === "pending") {
-      statusText = "待同步";
+      statusText = t("common.pendingSync");
     } else if (b.status === "published") {
-      const base = scheduled ? "定时发布" : "已发布";
-      statusText = hasDraft ? `${base} · 草稿` : base;
+      const base = scheduled ? t("common.scheduled") : t("common.published");
+      statusText = hasDraft ? t("posts.statusWithDraft", { base }) : base;
     } else if (b.status === "hidden") {
-      statusText = hasDraft ? "已隐藏 · 草稿" : "已隐藏";
+      const base = t("common.hidden");
+      statusText = hasDraft ? t("posts.statusWithDraft", { base }) : base;
     }
     const publicPath = b.publicPath ?? "";
     sections.push({
@@ -448,7 +450,7 @@ export function buildPostContextMenuSections(params: {
         bound: false,
         syncing: isBinding,
       }),
-      statusText: isBinding ? "同步中..." : "待同步",
+      statusText: isBinding ? t("common.syncing") : t("common.pendingSync"),
       canView: false,
       canPublish: false,
       canUpdate: false,

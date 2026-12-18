@@ -70,9 +70,10 @@ ipcRenderer.on("app:flush-edits", async (_event, payload) => {
 });
 
 contextBridge.exposeInMainWorld("studio", {
-  // Preferences & Theme
+  // Preferences, Theme & Locale
   getPreferences: () => ipcRenderer.invoke("prefs:get"),
   setTheme: (theme) => ipcRenderer.invoke("prefs:setTheme", theme),
+  setLocale: (locale) => ipcRenderer.invoke("prefs:setLocale", locale),
 
   // Config & Connection
   getConfig: () => ipcRenderer.invoke("config:get"),
@@ -212,6 +213,7 @@ contextBridge.exposeInMainWorld("studio", {
   // Push events from main process
   onConfigChanged: (cb) => subscribe("config:changed", cb),
   onThemeUpdated: (cb) => subscribe("theme:updated", cb),
+  onPreferencesUpdated: (cb) => subscribe("prefs:updated", cb),
   onWorkspaceChanged: (cb) => subscribe("workspace:changed", cb),
   onBridgeDraftPatch: (cb) => subscribe("bridge:draft-patch", cb),
   onBridgeRefresh: (cb) => subscribe("bridge:refresh", cb),

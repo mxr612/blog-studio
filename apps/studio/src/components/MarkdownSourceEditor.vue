@@ -9,7 +9,7 @@
       autocomplete="off"
       autocorrect="off"
       autocapitalize="off"
-      placeholder="直接编辑 Markdown 源码（支持 Tab 缩进、粘贴/拖入图片、Cmd+Shift+M 选中批注）..."
+      :placeholder="t('editor.sourcePlaceholder')"
       @input="onInput"
       @keydown="onKeydown"
       @paste="onPaste"
@@ -38,6 +38,7 @@ import {
   extractMarkdownHeadingsWithOffsets,
   locateAnchorOffsetInMarkdown,
 } from "../utils/markdown-source";
+import { t } from "../i18n";
 import type { CitationStatsPayload, HeadingItem } from "./CrepeEditor.vue";
 
 const props = defineProps<{

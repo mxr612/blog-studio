@@ -47,6 +47,7 @@ import {
   isWechatSiteUrl,
   listSavedSites,
   normalizeBaseUrl,
+  normalizeLocalePreference,
   normalizeSiteAlias,
   normalizeThemePreference,
   normalizeWechatSiteUrl,
@@ -242,8 +243,27 @@ const unsupportedSlugSyncKeys = new Set();
 const unsupportedDraftSummarySites = new Set();
 /** @type {Promise<unknown>} */
 let startupInstallSyncPromise = Promise.resolve();
+import { mainT, resolveMainUiLocale } from "./i18n.mjs";
+
 /** @type {"system" | "light" | "dark"} */
 let currentThemePreference = "system";
+/** @type {"system" | "zh" | "en"} */
+let currentLocalePreference = "system";
+
+function resolveCurrentUiLocale() {
+  let systemLocale = "";
+  try {
+    systemLocale = typeof app?.getLocale === "function" ? app.getLocale() : "";
+  } catch {
+    systemLocale = "";
+  }
+  return resolveMainUiLocale(currentLocalePreference, systemLocale);
+}
+
+/** @param {string} key @param {Record<string, string | number>} [params] */
+function mT(key, params) {
+  return mainT(resolveCurrentUiLocale(), /** @type {any} */ (key), params);
+}
 
 /** @param {unknown} theme */
 function applyNativeTheme(theme) {
@@ -252,16 +272,26 @@ function applyNativeTheme(theme) {
   return currentThemePreference;
 }
 
+/** @param {unknown} locale */
+function applyLocalePreferenceMain(locale) {
+  currentLocalePreference = normalizeLocalePreference(locale);
+  return currentLocalePreference;
+}
+
 function currentThemeSnapshot() {
   return {
     theme: currentThemePreference,
     shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+    locale: currentLocalePreference,
+    resolvedLocale: resolveCurrentUiLocale(),
   };
 }
 
 function broadcastThemeUpdated() {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("theme:updated", currentThemeSnapshot());
+    const snapshot = currentThemeSnapshot();
+    mainWindow.webContents.send("theme:updated", snapshot);
+    mainWindow.webContents.send("prefs:updated", snapshot);
   }
 }
 
@@ -446,8 +476,8 @@ function isAuthFailure(error) {
 }
 
 function formatSiteConnectionError(error) {
-  if (isAuthFailure(error)) return "站点登录已失效，请重新登录";
-  if (isNetworkFailure(error)) return "无法连接到站点（离线或服务未启动）";
+  if (isAuthFailure(error)) return mT("err.authExpired");
+  if (isNetworkFailure(error)) return mT("err.offline");
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -456,7 +486,7 @@ function assertPathInDir(workspaceDir, targetPath) {
   const resolvedTarget = path.resolve(String(targetPath));
   const rel = path.relative(resolvedDir, resolvedTarget);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new Error("文件路径不属于当前工作区");
+    throw new Error(mT("err.outsideWorkspace"));
   }
   return resolvedTarget;
 }
@@ -1877,7 +1907,13 @@ function updateWindowTitle(sitesList = []) {
       `${APP_DISPLAY_NAME} — ${siteDisplayName(only.url, only.alias)}`,
     );
   } else {
-    mainWindow.setTitle(`${APP_DISPLAY_NAME} — ${authed.length} 个站点`);
+    mainWindow.setTitle(
+      mT("title.sites", {
+        appName: APP_DISPLAY_NAME,
+        count: authed.length,
+        unit: authed.length === 1 ? "site" : "sites",
+      }),
+    );
   }
 }
 
@@ -2039,7 +2075,7 @@ function scheduleUpdateChecks() {
 function registerAppMenu() {
   const sendCmd = (name) => mainWindow?.webContents.send("menu:command", name);
   const checkUpdatesItem = {
-    label: "Check for Updates...",
+    label: mT("menu.checkUpdates"),
     click: () => sendCmd("check-updates"),
   };
   const template = [
@@ -2052,7 +2088,7 @@ function registerAppMenu() {
               checkUpdatesItem,
               { type: "separator" },
               {
-                label: "Settings...",
+                label: mT("menu.settings"),
                 accelerator: "CmdOrCtrl+,",
                 click: () => sendCmd("open-settings"),
               },
@@ -2067,24 +2103,24 @@ function registerAppMenu() {
         ]
       : []),
     {
-      label: "File",
+      label: mT("menu.file"),
       submenu: [
         {
-          label: "New Post",
+          label: mT("menu.newPost"),
           accelerator: "CmdOrCtrl+N",
           click: () => sendCmd("new-post"),
         },
         {
-          label: "Add Site...",
+          label: mT("menu.addSite"),
           click: () => sendCmd("add-site"),
         },
         {
-          label: "Save Local Draft",
+          label: mT("menu.saveLocal"),
           accelerator: "CmdOrCtrl+S",
           click: () => sendCmd("save-local"),
         },
         {
-          label: "Publish...",
+          label: mT("menu.publish"),
           accelerator: "CmdOrCtrl+Shift+S",
           click: () => sendCmd("push-remote"),
         },
@@ -2092,7 +2128,7 @@ function registerAppMenu() {
       ],
     },
     {
-      label: "Edit",
+      label: mT("menu.edit"),
       submenu: [
         { role: "undo" },
         { role: "redo" },
@@ -2103,18 +2139,18 @@ function registerAppMenu() {
         { role: "selectAll" },
         { type: "separator" },
         {
-          label: "Find...",
+          label: mT("menu.find"),
           accelerator: "CmdOrCtrl+F",
           click: () => sendCmd("find"),
         },
       ],
     },
     {
-      label: "View",
+      label: mT("menu.view"),
       submenu: [{ role: "reload" }, { role: "toggleDevTools" }],
     },
     ...(process.platform !== "darwin"
-      ? [{ label: "Help", submenu: [checkUpdatesItem] }]
+      ? [{ label: mT("menu.help"), submenu: [checkUpdatesItem] }]
       : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -2269,6 +2305,11 @@ function registerIpcHandlers() {
     if (prefs.theme !== currentThemePreference) {
       applyNativeTheme(prefs.theme);
     }
+    const nextLocale = normalizeLocalePreference(prefs.locale);
+    if (nextLocale !== currentLocalePreference) {
+      applyLocalePreferenceMain(nextLocale);
+      registerAppMenu();
+    }
     return currentThemeSnapshot();
   });
 
@@ -2278,6 +2319,21 @@ function registerIpcHandlers() {
       { theme: normalizeThemePreference(rawTheme) },
     );
     applyNativeTheme(saved.theme);
+    const snapshot = currentThemeSnapshot();
+    broadcastThemeUpdated();
+    return snapshot;
+  });
+
+  ipcMain.handle("prefs:setLocale", async (_event, rawLocale) => {
+    const saved = await writeStudioPreferences(
+      defaultPreferencesPath(process.env),
+      { locale: normalizeLocalePreference(rawLocale) },
+    );
+    applyLocalePreferenceMain(saved.locale);
+    registerAppMenu();
+    void listAllStudioSites()
+      .then((sites) => updateWindowTitle(sites))
+      .catch(() => {});
     const snapshot = currentThemeSnapshot();
     broadcastThemeUpdated();
     return snapshot;
@@ -2393,7 +2449,7 @@ function registerIpcHandlers() {
     const baseUrl = normalizeBaseUrl(String(input?.url ?? ""));
     const token = String(input?.token ?? "").trim();
     if (!token) {
-      throw new Error("API Token 不能为空");
+      throw new Error(mT("err.emptyToken"));
     }
     const hasAliasInput = input?.alias !== undefined;
     const normalizedAlias = hasAliasInput
@@ -2426,7 +2482,7 @@ function registerIpcHandlers() {
     const appId = String(input?.appId ?? "").trim();
     const appSecret = String(input?.appSecret ?? "").trim();
     if (!appId || !appSecret) {
-      throw new Error("AppID 和 AppSecret 不能为空");
+      throw new Error(mT("err.emptyWechatCreds"));
     }
     const baseUrl = normalizeWechatSiteUrl(appId);
     const proxyUrl = String(input?.proxyUrl ?? "").trim();
@@ -2583,14 +2639,14 @@ function registerIpcHandlers() {
   ipcMain.handle("config:updateWechatSite", async (_event, input) => {
     const siteUrl = normalizeBaseUrl(String(input?.siteUrl ?? ""));
     if (!isWechatSiteUrl(siteUrl)) {
-      throw new Error("目标站点不是微信公众号");
+      throw new Error(mT("err.notWechatSite"));
     }
     const configPath = defaultConfigPath(process.env);
     await runWithConfigLock(async () => {
       const current = await readConfig(configPath);
       const existing = current.sites?.[siteUrl];
       if (!existing) {
-        throw new Error("未找到对应的微信公众号配置");
+        throw new Error(mT("err.wechatConfigMissing"));
       }
       const nextWechat = { ...(existing.wechat ?? {}) };
       if (input?.defaultAuthor !== undefined) {
@@ -2743,7 +2799,7 @@ function registerIpcHandlers() {
     if (!siteUrl || !isWechatSiteUrl(siteUrl)) {
       return {
         ok: false,
-        error: "目标站点不是微信公众号",
+        error: mT("err.notWechatSite"),
         items: [],
       };
     }
@@ -2752,7 +2808,7 @@ function registerIpcHandlers() {
       return {
         ok: false,
         authInvalid: true,
-        error: "站点未登录或凭证已失效",
+        error: mT("err.notAuthenticated"),
         items: [],
       };
     }
@@ -2763,7 +2819,7 @@ function registerIpcHandlers() {
       return {
         ok: false,
         unsupported: true,
-        error: "扫码登录模式不支持 OpenAPI 额度查询",
+        error: mT("err.wechatWebQuotaUnsupported"),
         items: [],
       };
     }
@@ -2775,7 +2831,7 @@ function registerIpcHandlers() {
         return {
           ok: false,
           authInvalid: true,
-          error: "站点登录已失效，请重新登录",
+          error: mT("err.authExpired"),
           items: [],
         };
       }
@@ -2867,7 +2923,7 @@ function registerIpcHandlers() {
           postCount: null,
           features: resolveEffectiveSiteFeatures(null, null),
           authRequired: true,
-          error: "请指定要测试的站点",
+          error: mT("err.missingTestSite"),
         };
       }
     }
@@ -2921,7 +2977,7 @@ function registerIpcHandlers() {
         features: resolveEffectiveSiteFeatures(null, null),
         ...(authRequired ? { authRequired: true } : { offline: true }),
         error: authRequired
-          ? "站点登录已失效，请重新登录"
+          ? mT("err.authExpired")
           : formatSiteConnectionError(error),
       };
     }
@@ -5141,7 +5197,7 @@ function registerIpcHandlers() {
         }
       }
       if (uniqueSiteUrls.length === 0) {
-        throw new Error("请至少选择一个发布站点");
+        throw new Error(mT("err.selectAtLeastOneSite"));
       }
 
       const validatedLocalPath = input?.localFilePath
@@ -5258,7 +5314,7 @@ function registerIpcHandlers() {
               siteUrl,
               ok: false,
               authInvalid: true,
-              error: "站点未登录或凭证已失效",
+              error: mT("err.notAuthenticated"),
             };
           }
 
@@ -5428,7 +5484,7 @@ function registerIpcHandlers() {
                 ok: false,
                 isWechat: false,
                 authInvalid: true,
-                error: "站点登录已失效，请重新登录",
+                error: mT("err.authExpired"),
               };
             }
             return {
@@ -5489,7 +5545,7 @@ function registerIpcHandlers() {
             ok: false,
             isWechat: true,
             authInvalid: true,
-            error: "站点未登录或凭证已失效",
+            error: mT("err.notAuthenticated"),
           });
           continue;
         }
@@ -5548,7 +5604,7 @@ function registerIpcHandlers() {
               isWechat: true,
               authInvalid: true,
               permissionDenied,
-              error: "站点登录已失效，请重新登录",
+              error: mT("err.authExpired"),
             });
           } else {
             wechatResults.push({
@@ -6122,7 +6178,7 @@ function registerIpcHandlers() {
         return {
           ok: false,
           authInvalid: true,
-          error: "站点未登录或凭证已失效",
+          error: mT("err.notAuthenticated"),
           docId: cleaned ? cleaned.docId : null,
           localFilePath: targetLocalPath,
           targetSites: cleaned?.targetSites ?? [],
@@ -6419,7 +6475,7 @@ function registerIpcHandlers() {
           return {
             ok: false,
             authInvalid: true,
-            error: "站点登录已失效，请重新登录",
+            error: mT("err.authExpired"),
             docId: cleaned ? cleaned.docId : null,
             localFilePath: targetLocalPath,
             targetSites: cleaned?.targetSites ?? [],
@@ -6503,7 +6559,7 @@ function registerIpcHandlers() {
           return {
             ok: false,
             authInvalid: true,
-            error: "站点未登录或凭证已失效，无法删除远端文章",
+            error: mT("err.notAuthenticatedNoDelete"),
             docId: initialRecord?.docId ?? null,
             localFilePath: validatedLocalPath,
             targetSites: [],
@@ -6521,7 +6577,7 @@ function registerIpcHandlers() {
             return {
               ok: false,
               authInvalid: true,
-              error: "站点登录已失效，无法删除远端文章",
+              error: mT("err.authExpiredNoDelete"),
               docId: initialRecord?.docId ?? null,
               localFilePath: validatedLocalPath,
               targetSites: [],
@@ -6836,7 +6892,7 @@ function registerIpcHandlers() {
               siteUrl,
               ok: false,
               authInvalid: true,
-              error: "站点未登录或凭证已失效",
+              error: mT("err.notAuthenticated"),
             };
           }
           try {
@@ -6963,7 +7019,7 @@ function registerIpcHandlers() {
                 siteUrl,
                 ok: false,
                 authInvalid: true,
-                error: "站点登录已失效",
+                error: mT("err.authExpiredShort"),
               };
             }
             return {
@@ -7366,7 +7422,7 @@ function registerIpcHandlers() {
             siteUrl,
             ok: false,
             authInvalid: true,
-            error: "站点未登录或凭证已失效",
+            error: mT("err.notAuthenticated"),
           });
           continue;
         }
@@ -7442,7 +7498,7 @@ function registerIpcHandlers() {
               ok: false,
               authInvalid: true,
               permissionDenied,
-              error: "站点登录已失效，请重新登录",
+              error: mT("err.authExpired"),
             });
           } else {
             results.push({
@@ -7568,7 +7624,7 @@ function registerIpcHandlers() {
         : null;
       const bindingsInput = Array.isArray(input?.bindings) ? input.bindings : [];
       if (bindingsInput.length === 0) {
-        throw new Error("没有可放弃草稿的远程文章绑定");
+        throw new Error(mT("err.noDiscardBindings"));
       }
 
       const sites = await listAllStudioSites();
@@ -7589,7 +7645,7 @@ function registerIpcHandlers() {
         const siteMeta = sitesByUrl.get(siteUrl) ?? { url: siteUrl, alias: null };
         const { conn, client } = await getSiteClientContext(siteUrl);
         if (!isAuthConnection(conn)) {
-          errors.push({ siteUrl, error: "站点未登录或凭证已失效" });
+          errors.push({ siteUrl, error: mT("err.notAuthenticated") });
           continue;
         }
         try {
@@ -8406,7 +8462,7 @@ function registerIpcHandlers() {
         items: [],
         ...(authRequired ? { authRequired: true } : { offline: true }),
         error: authRequired
-          ? "站点登录已失效，请重新登录"
+          ? mT("err.authExpired")
           : formatSiteConnectionError(error),
       };
     }
@@ -8629,7 +8685,7 @@ function registerIpcHandlers() {
         res.result ?? {
           ok: false,
           reason: "edit_failed",
-          message: res.error || "未知错误",
+          message: res.error || mT("err.unknown"),
         }
       );
     },
@@ -8938,6 +8994,7 @@ app.whenReady().then(async () => {
     defaultPreferencesPath(process.env),
   );
   applyNativeTheme(initialPrefs.theme);
+  applyLocalePreferenceMain(initialPrefs.locale);
   nativeTheme.on("updated", broadcastThemeUpdated);
 
   registerAppMenu();

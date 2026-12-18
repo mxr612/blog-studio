@@ -13,12 +13,12 @@
       >
         <div class="modal-header">
           <h3 id="agent-settings-modal-title" class="modal-title">
-            写作助手模型设置
+            {{ t("agentSettings.title") }}
           </h3>
           <button
             class="btn btn-quiet btn-sm modal-close"
             type="button"
-            aria-label="关闭"
+            :aria-label="t('common.close')"
             @click="emit('close')"
           >
             <X :size="16" aria-hidden="true" />
@@ -32,7 +32,7 @@
 
           <!-- 1. Vendor type (local Pi is the default option) -->
           <div class="field-group">
-            <label class="field-label" for="agent-vendor-select">模型供应商</label>
+            <label class="field-label" for="agent-vendor-select">{{ t("agentSettings.vendorLabel") }}</label>
             <select
               id="agent-vendor-select"
               :value="vendor"
@@ -40,10 +40,13 @@
               @change="onVendorChange(($event.target as HTMLSelectElement).value)"
             >
               <option value="pi">
-                本机 Pi（默认）{{
-                  localPi && localPi.providers.length > 0
-                    ? ` · ${localPi.providers.length} 个服务商`
-                    : ""
+                {{
+                  t("agentSettings.localPiOption", {
+                    suffix:
+                      localPi && localPi.providers.length > 0
+                        ? t("agentSettings.localPiProviderCount", { count: localPi.providers.length })
+                        : "",
+                  })
                 }}
               </option>
               <option
@@ -51,7 +54,7 @@
                 :key="preset.id"
                 :value="preset.id"
               >
-                {{ preset.label }}
+                {{ agentProviderLabel(preset.id, preset.label) }}
               </option>
             </select>
           </div>
@@ -69,12 +72,12 @@
                   :disabled="rescanning"
                   @click="rescanPi"
                 >
-                  {{ rescanning ? "扫描中..." : "重新扫描" }}
+                  {{ rescanning ? t("agentSettings.rescanning") : t("agentSettings.rescan") }}
                 </button>
               </div>
               <div class="agent-field-hint">
-                实时读取本机 <code>settings.json</code> / <code>auth.json</code> /
-                <code>models.json</code>，不会把密钥复制到 App 配置中。
+                {{ t("agentSettings.localPiHintPrefix") }}<code>settings.json</code> / <code>auth.json</code> /
+                <code>models.json</code>{{ t("agentSettings.localPiHintSuffix") }}
               </div>
             </div>
 
@@ -82,14 +85,16 @@
               v-if="!localPi || localPi.providers.length === 0"
               class="agent-settings-note error"
             >
-              未在本机 <code>~/.pi/agent</code> 中发现可用模型配置。请确认存在
-              <code>models.json</code> 或 <code>auth.json</code>，或改选其他模型供应商。
+              {{ t("agentSettings.localPiMissing") }}
             </div>
             <div v-else class="agent-field-hint">
-              已扫描到 {{ localPi.providers.length }} 个服务商（{{
-                piAuthedProviderCount
+              {{
+                t("agentSettings.localPiSummary", {
+                  providers: localPi.providers.length,
+                  authed: piAuthedProviderCount,
+                  models: piModelCount,
+                })
               }}
-              个已鉴权）、共 {{ piModelCount }} 个模型。模型可在评论会话底部切换，新建会话默认沿用上次手动选择。
             </div>
           </template>
 
@@ -98,7 +103,11 @@
             <!-- 2. Base URL -->
             <div class="field-group">
               <label class="field-label" for="agent-baseurl-input">
-                Base URL{{ vendor === "openai-compatible" ? "（必填）" : "（可选，代理或自定义端点）" }}
+                Base URL{{
+                  vendor === "openai-compatible"
+                    ? t("agentSettings.baseUrlRequired")
+                    : t("agentSettings.baseUrlOptional")
+                }}
               </label>
               <input
                 id="agent-baseurl-input"
@@ -119,7 +128,7 @@
                   class="btn btn-quiet btn-xs"
                   @click="markClearKey"
                 >
-                  清除已存 Key
+                  {{ t("agentSettings.clearKey") }}
                 </button>
               </div>
               <input
@@ -132,7 +141,7 @@
                 @input="clearApiKey = false"
               />
               <span class="agent-field-hint">
-                仅保存在本机 <code>~/.config/blog-studio/agent-settings.json</code>（0600 权限）。
+                {{ t("agentSettings.keyStorageHintPrefix") }}<code>~/.config/blog-studio/agent-settings.json</code>{{ t("agentSettings.keyStorageHintSuffix") }}
               </span>
             </div>
 
@@ -140,7 +149,7 @@
             <div class="field-group">
               <div class="field-row" style="justify-content: space-between">
                 <label class="field-label" for="agent-model-input">
-                  模型（{{ models.length }}）
+                  {{ t("agentSettings.modelsCount", { count: models.length }) }}
                 </label>
                 <button
                   type="button"
@@ -148,7 +157,7 @@
                   :disabled="fetchingModels"
                   @click="fetchUpstreamModels"
                 >
-                  {{ fetchingModels ? "获取中..." : "获取模型列表" }}
+                  {{ fetchingModels ? t("agentSettings.fetchingModels") : t("agentSettings.fetchModels") }}
                 </button>
               </div>
               <div v-if="models.length > 0" class="agent-model-chips">
@@ -157,7 +166,7 @@
                   <button
                     type="button"
                     class="agent-model-chip-remove"
-                    :aria-label="`移除 ${m}`"
+                    :aria-label="t('agentSettings.removeModelAria', { model: m })"
                     @click="removeModel(m)"
                   >
                     <X :size="16" aria-hidden="true" />
@@ -168,7 +177,7 @@
                 id="agent-model-input"
                 v-model="modelInput"
                 class="field-input"
-                placeholder="输入模型 ID 回车添加，或筛选下方候选"
+                :placeholder="t('agentSettings.modelInputPlaceholder')"
                 @keydown.enter.prevent="addModel(modelInput)"
               />
               <div v-if="candidateModels.length > 0" class="agent-model-candidates">
@@ -183,35 +192,35 @@
                 </button>
               </div>
               <span class="agent-field-hint">
-                可添加多个模型，在评论会话底部切换使用。
+                {{ t("agentSettings.multiModelHint") }}
               </span>
             </div>
           </template>
 
           <!-- 5. Prompt cache -->
           <div class="field-group">
-            <span class="field-label">Prompt Cache 策略</span>
-            <div class="segmented segmented-full" role="group" aria-label="Prompt Cache 策略">
+            <span class="field-label">{{ t("agentSettings.cacheLabel") }}</span>
+            <div class="segmented segmented-full" role="group" :aria-label="t('agentSettings.cacheLabel')">
               <button
                 type="button"
                 :class="{ active: cacheRetention === 'short' }"
                 @click="cacheRetention = 'short'"
               >
-                标准 (5m)
+                {{ t("agentSettings.cacheShort") }}
               </button>
               <button
                 type="button"
                 :class="{ active: cacheRetention === 'long' }"
                 @click="cacheRetention = 'long'"
               >
-                长效 (1h)
+                {{ t("agentSettings.cacheLong") }}
               </button>
               <button
                 type="button"
                 :class="{ active: cacheRetention === 'none' }"
                 @click="cacheRetention = 'none'"
               >
-                关闭
+                {{ t("agentSettings.cacheNone") }}
               </button>
             </div>
           </div>
@@ -223,7 +232,7 @@
               :disabled="testing || saving"
               @click="testConnection"
             >
-              {{ testing ? "测试中..." : "测试连接" }}
+              {{ testing ? t("agentSettings.testing") : t("agentSettings.testConnection") }}
             </button>
             <span style="flex: 1" />
             <button
@@ -232,14 +241,14 @@
               :disabled="saving"
               @click="emit('close')"
             >
-              取消
+              {{ t("common.cancel") }}
             </button>
             <button
               type="submit"
               class="btn btn-primary btn-sm"
               :disabled="saving || testing"
             >
-              {{ saving ? "保存中..." : "保存设置" }}
+              {{ saving ? t("common.saving") : t("agentSettings.saveSettings") }}
             </button>
           </div>
         </form>
@@ -251,6 +260,7 @@
 <script setup lang="ts">
 import { X } from "lucide-vue-next";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { agentProviderLabel, t } from "../i18n";
 import type {
   AgentCacheRetention,
   AgentProviderId,
@@ -331,11 +341,11 @@ const candidateModels = computed(() => {
 });
 
 const apiKeyPlaceholder = computed(() => {
-  if (clearApiKey.value) return "将清除已保存的 API Key，可输入新 Key";
+  if (clearApiKey.value) return t("agentSettings.keyWillClear");
   if (hasSavedApiKey.value) {
-    return `已保存 ${savedApiKeyMask.value}（留空保持不变）`;
+    return t("agentSettings.keySaved", { mask: savedApiKeyMask.value });
   }
-  return "输入 API Key";
+  return t("agentSettings.keyPlaceholder");
 });
 
 function applyAppConfig(provider: AgentProviderId) {
@@ -403,8 +413,11 @@ async function rescanPi() {
       kind: localPi.value && localPi.value.providers.length > 0 ? "ok" : "error",
       message:
         localPi.value && localPi.value.providers.length > 0
-          ? `已扫描到 ${localPi.value.providers.length} 个服务商、${piModelCount.value} 个模型`
-          : "未在 ~/.pi/agent 中扫描到可用服务商",
+          ? t("agentSettings.rescannedOk", {
+              providers: localPi.value.providers.length,
+              models: piModelCount.value,
+            })
+          : t("agentSettings.rescannedEmpty"),
     };
   } catch (err) {
     statusNotice.value = {
@@ -457,7 +470,7 @@ function buildPayload(): AgentSettingsInput {
 
 function validateAppModels(): boolean {
   if (vendor.value !== "pi" && models.value.length === 0) {
-    statusNotice.value = { kind: "error", message: "请至少添加一个模型。" };
+    statusNotice.value = { kind: "error", message: t("agentSettings.needOneModel") };
     return false;
   }
   return true;
@@ -477,10 +490,10 @@ async function fetchUpstreamModels() {
       fetchedModels.value = res.models;
       statusNotice.value = {
         kind: "ok",
-        message: `已获取 ${res.models.length} 个上游模型，点击下方候选添加。`,
+        message: t("agentSettings.fetchedModels", { count: res.models.length }),
       };
     } else {
-      statusNotice.value = { kind: "error", message: res.error || "获取失败" };
+      statusNotice.value = { kind: "error", message: res.error || t("agentSettings.fetchFailed") };
     }
   } catch (err) {
     statusNotice.value = {
@@ -501,9 +514,12 @@ async function testConnection() {
     statusNotice.value = res.ok
       ? {
           kind: "ok",
-          message: `连接成功（${res.provider ?? ""} · ${res.model ?? ""}）`,
+          message: t("agentSettings.testOk", {
+            provider: res.provider ?? "",
+            model: res.model ?? "",
+          }),
         }
-      : { kind: "error", message: res.error || "连接失败" };
+      : { kind: "error", message: res.error || t("agentSettings.testFailed") };
   } catch (err) {
     statusNotice.value = {
       kind: "error",

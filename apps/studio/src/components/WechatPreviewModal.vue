@@ -14,7 +14,7 @@
         <div class="modal-header">
           <div style="min-width: 0">
             <h3 id="wechat-preview-title" class="modal-title">
-              微信公众号排版与设置
+              {{ t("wechat.title") }}
             </h3>
             <div v-if="title" class="muted truncate" style="font-size: 12px; margin-top: 2px">
               {{ title }}
@@ -23,7 +23,7 @@
           <button
             class="btn btn-quiet btn-sm modal-close"
             type="button"
-            aria-label="关闭"
+            :aria-label="t('common.close')"
             @click="onClose"
           >
             <X :size="16" aria-hidden="true" />
@@ -39,10 +39,10 @@
               <div class="wechat-phone-screen">
                 <div class="wechat-article-sheet">
                   <h1 class="wechat-article-title">
-                    {{ title.trim() || "无标题文章" }}
+                    {{ title.trim() || t("common.untitledArticle") }}
                   </h1>
                   <div v-if="rendering" class="wechat-render-loading">
-                    正在渲染公式与图表...
+                    {{ t("wechat.rendering") }}
                   </div>
                   <div
                     class="wechat-article-content"
@@ -63,7 +63,7 @@
                 class="field-group"
                 style="flex: 1; min-width: 0"
               >
-                <label class="field-label">目标公众号</label>
+                <label class="field-label">{{ t("wechat.targetAccount") }}</label>
                 <select
                   v-model="selectedWechatSiteUrl"
                   class="field-input field-input-sm"
@@ -74,9 +74,9 @@
                     :key="site.url"
                     :value="site.url"
                   >
-                    {{ siteDisplayName(site.url, site.alias) }}（{{
-                      site.wechat?.authMode === "web" ? "扫码" : "API"
-                    }}）
+                    {{ siteDisplayName(site.url, site.alias) }} ({{
+                      site.wechat?.authMode === "web" ? t("common.qrShort") : t("common.apiShort")
+                    }})
                   </option>
                 </select>
               </div>
@@ -86,44 +86,44 @@
               >
                 {{
                   activeWechatSite?.wechat?.autoSyncDraft !== false
-                    ? "已关联草稿箱 · 修改自动同步"
-                    : "已关联草稿箱"
+                    ? t("wechat.linkedAutoSync")
+                    : t("wechat.linkedDraftBox")
                 }}
               </div>
             </div>
 
             <div class="field-group">
-              <label class="field-label">排版主题</label>
-              <div class="wechat-theme-chips" role="group" aria-label="排版主题">
+              <label class="field-label">{{ t("wechat.themeLabel") }}</label>
+              <div class="wechat-theme-chips" role="group" :aria-label="t('wechat.themeLabel')">
                 <button
-                  v-for="t in WECHAT_THEMES"
-                  :key="t.id"
+                  v-for="themeItem in WECHAT_THEMES"
+                  :key="themeItem.id"
                   class="wechat-theme-chip"
-                  :class="{ active: selectedTheme === t.id }"
+                  :class="{ active: selectedTheme === themeItem.id }"
                   type="button"
-                  @click="selectTheme(t.id)"
+                  @click="selectTheme(themeItem.id)"
                 >
                   <span
                     class="wechat-theme-swatch"
-                    :style="{ backgroundColor: t.accentColor }"
+                    :style="{ backgroundColor: themeItem.accentColor }"
                     aria-hidden="true"
                   />
-                  <span>{{ t.label }}</span>
+                  <span>{{ wechatThemeLabel(themeItem.id) }}</span>
                 </button>
               </div>
             </div>
 
             <div class="field-group">
-              <label class="field-label">文章封面</label>
+              <label class="field-label">{{ t("wechat.coverLabel") }}</label>
               <div class="publish-wechat-cover-row">
                 <div class="publish-wechat-cover-thumb">
                   <img
                     v-if="coverPreviewUrl"
                     :src="coverPreviewUrl"
-                    alt="公众号封面预览"
+                    :alt="t('wechat.coverAlt')"
                   />
                   <span v-else class="muted" style="font-size: 11px">
-                    自动封面
+                    {{ t("wechat.autoCover") }}
                   </span>
                 </div>
                 <div class="publish-wechat-cover-info">
@@ -136,10 +136,10 @@
                     >
                       {{
                         pickingCover
-                          ? "导入中..."
+                          ? t("wechat.importing")
                           : wechatCoverImage
-                            ? "更换封面图"
-                            : "选择封面图"
+                            ? t("wechat.changeCover")
+                            : t("wechat.chooseCover")
                       }}
                     </button>
                     <button
@@ -148,30 +148,30 @@
                       type="button"
                       @click="clearCoverImage"
                     >
-                      自动选取
+                      {{ t("wechat.autoPickCover") }}
                     </button>
                   </div>
                   <div class="muted" style="font-size: 11px; line-height: 1.45">
-                    未设置时自动提取正文首图或生成纯色封面（自动兼容 WebP 转 PNG）。
+                    {{ t("wechat.coverHint") }}
                   </div>
                 </div>
               </div>
             </div>
 
             <div class="field-group">
-              <label class="field-label">作者</label>
+              <label class="field-label">{{ t("wechat.authorLabel") }}</label>
               <input
                 v-model="wechatAuthor"
                 class="field-input field-input-sm"
                 maxlength="16"
-                :placeholder="defaultWechatSiteAuthor || '最多 16 字（可选）'"
+                :placeholder="defaultWechatSiteAuthor || t('wechat.authorPlaceholder')"
                 @input="scheduleMetaEmit()"
                 @blur="flushPendingMetaEmit()"
               />
             </div>
 
             <div class="field-group">
-              <label class="field-label">阅读原文链接</label>
+              <label class="field-label">{{ t("wechat.sourceUrlLabel") }}</label>
               <div class="publish-wechat-source">
                 <label class="publish-wechat-check">
                   <input
@@ -179,7 +179,7 @@
                     type="checkbox"
                     @change="emitMetaNow()"
                   />
-                  <span>自动填入博客原文链接（「阅读原文」）</span>
+                  <span>{{ t("wechat.autoSourceUrl") }}</span>
                 </label>
                 <div
                   v-if="!wechatAutoSourceUrl"
@@ -190,7 +190,7 @@
                     v-model="wechatCustomSourceUrl"
                     class="field-input field-input-sm"
                     style="flex: 1; min-width: 0"
-                    placeholder="自定义原文 URL（https://...，留空则不设置）"
+                    :placeholder="t('wechat.customSourceUrlPlaceholder')"
                     @input="scheduleMetaEmit()"
                     @blur="flushPendingMetaEmit()"
                   />
@@ -198,10 +198,10 @@
                     v-if="validCustomSourceUrl"
                     class="btn btn-quiet btn-xs"
                     type="button"
-                    title="在浏览器中打开原文链接"
+                    :title="t('wechat.openSourceUrlTitle')"
                     @click="openExternalHttpUrl(validCustomSourceUrl)"
                   >
-                    <span>打开</span>
+                    <span>{{ t("common.open") }}</span>
                     <ArrowUpRight :size="12" aria-hidden="true" />
                   </button>
                 </div>
@@ -209,7 +209,7 @@
             </div>
 
             <div class="field-group">
-              <label class="field-label">正文与留言</label>
+              <label class="field-label">{{ t("wechat.bodyAndComments") }}</label>
               <div class="publish-wechat-toggles">
                 <label class="publish-wechat-check">
                   <input
@@ -217,7 +217,7 @@
                     type="checkbox"
                     @change="emitMetaNow()"
                   />
-                  <span>外链转文末脚注</span>
+                  <span>{{ t("wechat.footnoteLinks") }}</span>
                 </label>
                 <label class="publish-wechat-check">
                   <input
@@ -225,7 +225,7 @@
                     type="checkbox"
                     @change="onNeedOpenCommentChange()"
                   />
-                  <span>开启留言</span>
+                  <span>{{ t("wechat.openComments") }}</span>
                 </label>
                 <label class="publish-wechat-check">
                   <input
@@ -234,30 +234,30 @@
                     :disabled="!wechatNeedOpenComment"
                     @change="emitMetaNow()"
                   />
-                  <span>仅粉丝可留言</span>
+                  <span>{{ t("wechat.onlyFansComment") }}</span>
                 </label>
               </div>
             </div>
 
             <div class="muted" style="font-size: 11px; line-height: 1.5; margin-top: auto">
-              可在
+              {{ t("wechat.footerOpenPrefix") }}
               <button
                 class="field-link-btn field-link-inline"
                 type="button"
-                title="在浏览器中打开微信公众平台后台"
+                :title="t('publish.openMpBackendTitle')"
                 @click="openExternalHttpUrl(WECHAT_MP_CONSOLE_URL)"
               >
-                <span>微信公众平台后台</span>
+                <span>{{ t("common.wechatConsole") }}</span>
                 <ArrowUpRight :size="11" aria-hidden="true" />
               </button>
-              查看草稿箱、发表记录或完成群发安全确认。
+              {{ t("wechat.footerOpenSuffix") }}
             </div>
           </div>
         </div>
 
         <div class="modal-footer wechat-preview-footer">
           <div class="muted" style="font-size: 11.5px">
-            样式与设置自动保存，正文样式已全部内联
+            {{ t("wechat.footerSavedHint") }}
           </div>
           <div class="field-row">
             <button
@@ -267,7 +267,7 @@
               @click="copyRichHtml"
             >
               <Copy :size="14" aria-hidden="true" />
-              <span>{{ copied ? "已复制富文本" : copying ? "复制中..." : "复制微信富文本" }}</span>
+              <span>{{ copied ? t("wechat.copiedRich") : copying ? t("wechat.copying") : t("wechat.copyRich") }}</span>
             </button>
             <button
               v-if="hasWechatSites && selectedWechatSiteUrl"
@@ -278,10 +278,10 @@
             >
               {{
                 syncingDraft
-                  ? "同步中..."
+                  ? t("common.syncing")
                   : activeDraftBinding
-                    ? "更新草稿箱"
-                    : "同步草稿箱"
+                    ? t("wechat.updateDraftBox")
+                    : t("wechat.syncDraftBox")
               }}
             </button>
             <button
@@ -291,7 +291,7 @@
               :disabled="rendering"
               @click="onOpenPublishClick"
             >
-              {{ fromPublishModal ? "返回发布" : "去发布…" }}
+              {{ fromPublishModal ? t("wechat.backToPublish") : t("wechat.goPublish") }}
             </button>
           </div>
         </div>
@@ -302,6 +302,7 @@
 
 <script setup lang="ts">
 import { ArrowUpRight, Copy, X } from "lucide-vue-next";
+import { t, wechatThemeLabel } from "../i18n";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   normalizeWechatThemeId,
@@ -341,7 +342,7 @@ const props = withDefaults(
   {
     bibliography: "",
     citationStyle: "apa",
-    referencesHeading: "参考文献",
+    referencesHeading: undefined,
     baseUrl: null,
     localFilePath: null,
     initialWechatMeta: null,
@@ -657,7 +658,7 @@ async function copyRichHtml() {
     copiedTimer = setTimeout(() => {
       copied.value = false;
     }, 2000);
-    emit("toast", "已复制微信富文本，可直接在公众号后台粘贴");
+    emit("toast", t("wechat.copiedToast"));
   } catch (err) {
     emit("toast", err instanceof Error ? err.message : String(err), "error");
   } finally {
