@@ -2,7 +2,11 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { clampThinkingLevel, getModel } from "@mariozechner/pi-ai";
+import {
+  clampThinkingLevel,
+  getModel,
+  getSupportedThinkingLevels,
+} from "@mariozechner/pi-ai";
 import { CONFIG_DIR_NAME } from "@mxr612/blog-cli/brand";
 import {
   defaultPiAgentDir,
@@ -80,6 +84,7 @@ const VALID_THINKING_LEVELS = new Set([
   "low",
   "medium",
   "high",
+  "xhigh",
 ]);
 const VALID_EDIT_PERMISSIONS = new Set(["propose", "ask", "auto"]);
 
@@ -153,7 +158,7 @@ export function normalizeModelList(value) {
 
 /**
  * @param {unknown} value
- * @returns {"off" | "minimal" | "low" | "medium" | "high"}
+ * @returns {"off" | "minimal" | "low" | "medium" | "high" | "xhigh"}
  */
 export function normalizeThinkingLevel(value) {
   const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -187,7 +192,7 @@ export function normalizeEditPermission(value) {
  *   piProvider: string,
  *   piModel: string,
  *   cacheRetention: "short" | "long" | "none",
- *   thinkingLevel: "off" | "minimal" | "low" | "medium" | "high",
+ *   thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh",
  *   editPermission: "propose" | "ask" | "auto",
  * }}
  */
@@ -346,8 +351,7 @@ export function resolveEffectiveAgentRuntime(settings, options = {}) {
       model: selection.model,
       apiKey: selection.apiKey,
       cacheRetention: norm.cacheRetention,
-      thinkingLevel:
-        effectiveThinking === "xhigh" ? "high" : effectiveThinking,
+      thinkingLevel: effectiveThinking,
       editPermission: norm.editPermission,
       displayProvider: selection.providerLabel || selection.providerId,
       displayModel: selection.model.name || selection.model.id,
@@ -372,7 +376,7 @@ export function resolveEffectiveAgentRuntime(settings, options = {}) {
     model,
     apiKey: norm.apiKey,
     cacheRetention: norm.cacheRetention,
-    thinkingLevel: effectiveThinking === "xhigh" ? "high" : effectiveThinking,
+    thinkingLevel: effectiveThinking,
     editPermission: norm.editPermission,
     displayProvider: norm.provider,
     displayModel: norm.model,
@@ -427,11 +431,19 @@ export function toPublicAgentSettings(settings, options = {}) {
     activeModelLabel = selection.model?.name || selection.model?.id || "未选择";
   }
 
+  const modelThinkingLevels = Object.fromEntries(
+    norm.models.map((modelId) => {
+      const resolved = resolvePiModel({ ...norm, model: modelId });
+      return [modelId, getSupportedThinkingLevels(resolved)];
+    }),
+  );
+
   return {
     source: norm.source,
     provider: norm.provider,
     model: norm.model,
     models: [...norm.models],
+    modelThinkingLevels,
     baseUrl: norm.baseUrl,
     piProvider: norm.piProvider,
     piModel: norm.piModel,

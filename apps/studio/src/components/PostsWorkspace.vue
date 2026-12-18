@@ -717,6 +717,7 @@
             @threads-updated="agentThreads = $event"
             @apply-proposal="onApplyAgentProposal"
             @scroll-to-anchor="onScrollToAgentAnchor"
+            @toast="(message, kind) => emit('toast', message, kind)"
           />
         </div>
       </div>

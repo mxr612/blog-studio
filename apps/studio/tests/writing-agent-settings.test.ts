@@ -177,6 +177,19 @@ describe("writing-agent private settings & Pi model resolution", () => {
                   max: "max",
                 },
               },
+              {
+                id: "minimax-m4",
+                name: "MiniMax-M4",
+                reasoning: true,
+                thinkingLevelMap: {
+                  off: null,
+                  minimal: null,
+                  low: "low",
+                  medium: "medium",
+                  high: "high",
+                  xhigh: "xhigh",
+                },
+              },
             ],
           },
           "env-provider": {
@@ -221,13 +234,24 @@ describe("writing-agent private settings & Pi model resolution", () => {
     expect(envProv?.authSource).toBe("env");
     expect(envProv?.apiKey).toBe("sk-from-env-secret");
 
-    // Public view MUST strip all secrets
+    // Public view MUST strip all secrets and expose supported thinking levels
     const pubPi = toPublicPiConfigView(localPi);
     const pubJson = JSON.stringify(pubPi);
     expect(pubJson).not.toContain("sk-models-literal-secret");
     expect(pubJson).not.toContain("sk-auth-openai-secret");
     expect(pubJson).not.toContain("oauth-token-secret");
     expect(pubJson).not.toContain("sk-from-env-secret");
+    const pubPsm = pubPi.providers.find((p) => p.id === "psm");
+    expect(
+      pubPsm?.models.find((m) => m.id === "deepseek-flash")
+        ?.supportedThinkingLevels,
+    ).toEqual(["low", "high"]);
+    expect(
+      pubPsm?.models.find((m) => m.id === "minimax-m4")
+        ?.supportedThinkingLevels,
+    ).toEqual(["low", "medium", "high", "xhigh"]);
+    const pubEnv = pubPi.providers.find((p) => p.id === "env-provider");
+    expect(pubEnv?.models[0]?.supportedThinkingLevels).toEqual(["off"]);
 
     // Default selection picks psm / deepseek-flash
     const sel = resolveActivePiSelection(localPi);
@@ -265,6 +289,19 @@ describe("writing-agent private settings & Pi model resolution", () => {
     // 'medium' is null in deepseek-flash's thinkingLevelMap -> clamped cleanly to 'high'
     expect(runtime.thinkingLevel).toBe("high");
 
+    // MiniMax-M4 disallows off/minimal (clamped to low) and preserves xhigh
+    const m4OffRuntime = resolveEffectiveAgentRuntime(
+      { ...piSaved, piModel: "minimax-m4", thinkingLevel: "off" },
+      { piAgentDir: piDir, env: {} },
+    );
+    expect(m4OffRuntime.thinkingLevel).toBe("low");
+
+    const m4XhighRuntime = resolveEffectiveAgentRuntime(
+      { ...piSaved, piModel: "minimax-m4", thinkingLevel: "xhigh" },
+      { piAgentDir: piDir, env: {} },
+    );
+    expect(m4XhighRuntime.thinkingLevel).toBe("xhigh");
+
     const pubSettings = toPublicAgentSettings(piSaved, { localPi });
     expect(pubSettings.source).toBe("pi");
     expect(pubSettings.configured).toBe(true);
@@ -296,7 +333,16 @@ describe("writing-agent private settings & Pi model resolution", () => {
     expect(saved.source).toBe("app");
     expect(saved.models).toEqual(["gpt-4.1", "o3"]);
     expect(saved.model).toBe("o3");
-    expect(toPublicAgentSettings(saved).models).toEqual(["gpt-4.1", "o3"]);
+    const pubApp = toPublicAgentSettings(saved);
+    expect(pubApp.models).toEqual(["gpt-4.1", "o3"]);
+    expect(pubApp.modelThinkingLevels?.["gpt-4.1"]).toEqual(["off"]);
+    expect(pubApp.modelThinkingLevels?.["o3"]).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+    ]);
 
     // Manually picking a model keeps the list intact
     const picked = await writeAgentSettings(settingsPath, { model: "gpt-4.1" });

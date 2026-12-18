@@ -550,7 +550,13 @@ export type AgentProviderId =
   | "openai-compatible";
 
 export type AgentCacheRetention = "short" | "long" | "none";
-export type AgentThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
+export type AgentThinkingLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh";
 export type AgentEditPermission = "propose" | "ask" | "auto";
 
 export interface AgentProviderPreset {
@@ -565,6 +571,7 @@ export interface LocalPiModelView {
   id: string;
   name: string;
   reasoning: boolean;
+  supportedThinkingLevels?: AgentThinkingLevel[];
 }
 
 export interface LocalPiProviderView {
@@ -590,6 +597,7 @@ export interface AgentSettingsView {
   provider: AgentProviderId;
   model: string;
   models: string[];
+  modelThinkingLevels?: Record<string, AgentThinkingLevel[]>;
   baseUrl: string;
   piProvider: string;
   piModel: string;
