@@ -45,4 +45,4 @@ See the [Blog Studio Protocol Specification](../../docs/protocol.md) and [`skill
 
 ## License
 
-MIT
+[MITNC-1.0 (MIT + NO CLAUDE)](./LICENSE) (`LicenseRef-MITNC-1.0`)

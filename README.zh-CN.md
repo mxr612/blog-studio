@@ -9,6 +9,7 @@
     <a href="./docs/protocol.md">Protocol v3 协议文档</a>
   </p>
   <p><a href="./README.md">English</a> · <strong>简体中文</strong></p>
+  <p><a href="./LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a></p>
 </div>
 
 ![Blog Studio 工作区：Milkdown 所见即所得编辑器、KaTeX 公式、BibTeX 引用与右侧页边 AI 修订建议](./docs/images/studio-workspace-zh.png)
@@ -129,6 +130,6 @@ git push origin v<version>
 
 </details>
 
-## 开源协议
+## 许可协议
 
-[MIT](./LICENSE)
+[MITNC-1.0（MIT + NO CLAUDE）](./LICENSE)（`LicenseRef-MITNC-1.0`）

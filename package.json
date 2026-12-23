@@ -2,7 +2,7 @@
   "name": "blog-studio-monorepo",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "packageManager": "pnpm@11.21.0",
   "engines": {
     "node": ">=22.5.0"

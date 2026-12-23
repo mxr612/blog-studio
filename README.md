@@ -9,6 +9,7 @@
     <a href="./docs/protocol.md">Protocol v3 Spec</a>
   </p>
   <p><strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a></p>
+  <p><a href="./LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a></p>
 </div>
 
 ![Blog Studio workspace with Milkdown WYSIWYG editor, KaTeX math, BibTeX citations, and anchored margin AI agent proposal](./docs/images/studio-workspace.png)
@@ -131,4 +132,4 @@ git push origin v<version>
 
 ## License
 
-[MIT](./LICENSE)
+[MITNC-1.0 (MIT + NO CLAUDE)](./LICENSE) (`LicenseRef-MITNC-1.0`)

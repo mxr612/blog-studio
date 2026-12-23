@@ -3,7 +3,7 @@
   "version": "3.2.1",
   "description": "Storage-agnostic, renderer-agnostic TypeScript SDK for Blog Studio Protocol v3: isomorphic protocol client, citation frontmatter/CSL renderer, and pluggable Web Standard/Node server handler",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://github.com/mxr612/blog-studio#readme",
   "repository": {
     "type": "git",

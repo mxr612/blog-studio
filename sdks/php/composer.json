@@ -2,7 +2,7 @@
   "name": "mxr612/blog-php-sdk",
   "description": "Zero-Node standalone PHP SDK (storage-agnostic REST router and BibTeX/CSL citations codec & renderer) for Blog Studio Protocol v3.",
   "type": "library",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "require": {
     "php": ">=8.2",
     "ext-json": "*",
