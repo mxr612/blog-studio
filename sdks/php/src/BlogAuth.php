@@ -14,6 +14,7 @@ use BlogStudio\Blog\Storage\BlogStorageInterface;
 final class BlogAuth
 {
     public const COOKIE_NAME = 'admin_session';
+    public const API_KEY_PREFIX = 'bsk1';
     public const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
     public const SESSION_REFRESH_THRESHOLD_SECONDS = 60 * 60 * 24;
 
@@ -60,6 +61,88 @@ final class BlogAuth
         $sig = hash_hmac('sha256', $payload, $this->getSessionSecret());
 
         return $payload . '.' . $sig;
+    }
+
+    public function createApiKeyToken(string $username, ?int $nowSeconds = null, ?string $nonceHex = null): string
+    {
+        $cleanUser = trim($username);
+        if ($cleanUser === '') {
+            throw new \InvalidArgumentException('username is required to create an API key token');
+        }
+        $secret = $this->getSessionSecret();
+        if (trim($secret) === '') {
+            throw new \InvalidArgumentException('session secret is required to create an API key token');
+        }
+        $issuedAt = $nowSeconds ?? time();
+        if ($issuedAt <= 0) {
+            throw new \InvalidArgumentException('nowSeconds must be a positive integer');
+        }
+        $nonce = $nonceHex !== null ? strtolower($nonceHex) : bin2hex(random_bytes(8));
+        if (preg_match('/\A[0-9a-f]{16}\z/', $nonce) !== 1) {
+            throw new \InvalidArgumentException('nonceHex must be a 16-character hex string');
+        }
+
+        $userB64Url = self::base64UrlEncode($cleanUser);
+        $payload = self::API_KEY_PREFIX . '.' . $userB64Url . '.' . $issuedAt . '.' . $nonce;
+        $sig = hash_hmac('sha256', $payload, $secret);
+
+        return $payload . '.' . $sig;
+    }
+
+    /**
+     * @return array{username:string,authType:'bearer',issuedAt:int,needsRefresh:bool}|null
+     */
+    public function verifyApiKeyToken(?string $rawToken): ?array
+    {
+        if (!is_string($rawToken) || $rawToken === '') {
+            return null;
+        }
+        $secret = $this->getSessionSecret();
+        if (trim($secret) === '') {
+            return null;
+        }
+        $parts = explode('.', $rawToken);
+        if (count($parts) !== 5) {
+            return null;
+        }
+        [$prefix, $userB64Url, $issuedStr, $nonce, $sig] = $parts;
+        if ($prefix !== self::API_KEY_PREFIX) {
+            return null;
+        }
+        if ($userB64Url === '' || preg_match('/\A[A-Za-z0-9_-]+\z/', $userB64Url) !== 1) {
+            return null;
+        }
+        if ($issuedStr === '' || !ctype_digit($issuedStr)) {
+            return null;
+        }
+        $issuedAt = (int) $issuedStr;
+        if ($issuedAt <= 0) {
+            return null;
+        }
+        if ($nonce === '' || preg_match('/\A[0-9a-f]{16}\z/i', $nonce) !== 1) {
+            return null;
+        }
+        if ($sig === '' || preg_match('/\A[0-9a-f]{64}\z/i', $sig) !== 1) {
+            return null;
+        }
+
+        $payload = $prefix . '.' . $userB64Url . '.' . $issuedStr . '.' . $nonce;
+        $expected = hash_hmac('sha256', $payload, $secret);
+        if (!hash_equals($expected, strtolower($sig))) {
+            return null;
+        }
+
+        $decodedUser = self::base64UrlDecode($userB64Url);
+        if ($decodedUser === null || trim($decodedUser) === '') {
+            return null;
+        }
+
+        return [
+            'username' => trim($decodedUser),
+            'authType' => 'bearer',
+            'issuedAt' => $issuedAt,
+            'needsRefresh' => false,
+        ];
     }
 
     /**
@@ -119,28 +202,29 @@ final class BlogAuth
     }
 
     /**
-     * @return array{username:string,authType:'bearer',needsRefresh:bool}|null
+     * @return array{username:string,authType:'bearer',needsRefresh:bool}|array{username:string,authType:'bearer',issuedAt:int,needsRefresh:bool}|null
      */
     public function authenticateBearer(?string $authHeader): ?array
     {
-        $expected = trim($this->config->apiToken);
-        if ($expected === '' || !is_string($authHeader)) {
+        if (!is_string($authHeader)) {
             return null;
         }
         if (preg_match('/\ABearer\s+(\S+)\z/i', trim($authHeader), $m) !== 1) {
             return null;
         }
-        if (!hash_equals($expected, $m[1])) {
-            return null;
+        $presented = $m[1];
+        $expected = trim($this->config->apiToken);
+        if ($expected !== '' && hash_equals($expected, $presented)) {
+            return ['username' => 'api', 'authType' => 'bearer', 'needsRefresh' => false];
         }
 
-        return ['username' => 'api', 'authType' => 'bearer', 'needsRefresh' => false];
+        return $this->verifyApiKeyToken($presented);
     }
 
     /**
      * @param array<string,mixed> $server
      * @param array<string,mixed> $cookies
-     * @return array{username:string,authType:'bearer',needsRefresh:bool}|array{username:string,authType:'session',issuedAt:int,needsRefresh:bool}|null
+     * @return array{username:string,authType:'bearer',needsRefresh:bool}|array{username:string,authType:'bearer',issuedAt:int,needsRefresh:bool}|array{username:string,authType:'session',issuedAt:int,needsRefresh:bool}|null
      */
     public function authenticateRequest(array $server, array $cookies = [], ?int $nowSeconds = null): ?array
     {
@@ -185,6 +269,35 @@ final class BlogAuth
         }
 
         return implode('; ', $parts);
+    }
+
+    private static function base64UrlEncode(string $raw): string
+    {
+        return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+    }
+
+    private static function base64UrlDecode(string $encoded): ?string
+    {
+        if ($encoded === '' || preg_match('/\A[A-Za-z0-9_-]+\z/', $encoded) !== 1) {
+            return null;
+        }
+        $padded = strtr($encoded, '-_', '+/');
+        $rem = strlen($padded) % 4;
+        if ($rem === 1) {
+            return null;
+        }
+        if ($rem > 0) {
+            $padded .= str_repeat('=', 4 - $rem);
+        }
+        $decoded = base64_decode($padded, true);
+        if (!is_string($decoded)) {
+            return null;
+        }
+        if (self::base64UrlEncode($decoded) !== $encoded) {
+            return null;
+        }
+
+        return $decoded;
     }
 
     /**

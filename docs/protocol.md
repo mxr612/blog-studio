@@ -22,10 +22,11 @@ Clients check both prefixes using `readProtocolHeader` (`@mxr612/blog-cli/brand`
 ## 2. Authentication & Rate Limiting
 
 - **Authentication & Optional Rate Limiting**:
-  - **Bearer API Token**: `Authorization: Bearer <token>` verified via constant-time equality.
-  - **Session Cookie**: `POST /api/admin/login` (`{ username, password }`) sets an HMAC-SHA256 signed `admin_session` cookie (7-day TTL, `Max-Age=604800`, `HttpOnly; Path=/`, `SameSite=Strict` in the TypeScript SDK or `SameSite=Lax` in the PHP SDK, and `Secure` over HTTPS). Hosts may inject rate limiting via router hooks (`checkRateLimit` / `clearRateLimit`).
+  - **Static Bearer API Token**: `Authorization: Bearer <token>` verified via constant-time equality when configured.
+  - **Long-Lived Signed Bearer Key**: `POST /api/admin/login` (`{ username, password }`) returns `Cache-Control: no-store` and a stateless, non-expiring HMAC-SHA256 signed Bearer key in JSON (`{ ok: true, token, tokenType: "Bearer", username, expiresAt: null }`). Format: `bsk1.<userB64Url>.<issuedAtSec>.<nonceHex16>.<sigHex64>` signed over `"bsk1.<userB64Url>.<issuedAtSec>.<nonceHex16>"` using the server's `sessionSecret` (domain-separated from cookies via the `bsk1.` prefix; valid until `sessionSecret` is rotated). Hosts may inject rate limiting via router hooks (`checkRateLimit` / `clearRateLimit`).
+  - **Legacy Session Cookie Compatibility**: `POST /api/admin/login` also sets an HMAC-SHA256 signed `admin_session` cookie (7-day TTL, `Max-Age=604800`, `HttpOnly; Path=/`, `SameSite=Strict` in the TypeScript SDK or `SameSite=Lax` in the PHP SDK, and `Secure` over HTTPS) for older clients. Clients prefer JSON `token` when present and fall back to `admin_session` against legacy servers.
   - **Sliding Session Refresh**: When a valid `admin_session` cookie is at least 24 hours old (and still within the 7-day TTL), authenticated non-`401` `/api/admin/*` responses emit a refreshed `Set-Cookie` header (with `Cache-Control: no-store`), and clients persist the newer cookie.
-  - **Logout**: `POST /api/admin/logout` clears `admin_session`.
+  - **Logout**: `POST /api/admin/logout` clears `admin_session` (clients using stateless `bsk1.` keys remove the key locally; rotating `sessionSecret` revokes all signed keys server-side).
 
 ## 3. Site Features & Manifest
 

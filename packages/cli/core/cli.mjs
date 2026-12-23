@@ -138,8 +138,8 @@ export const CLI_SCHEMA = {
       POST_CLI_URL: `Target site base URL (e.g. ${EXAMPLE_SITE_URL})`,
       POST_CLI_TOKEN:
         "Static Bearer API token matching server BLOG_ADMIN_API_TOKEN (or NUXT_ADMIN_API_TOKEN)",
-      POST_CLI_USERNAME: "Admin username for cookie login",
-      POST_CLI_PASSWORD: "Admin password for cookie login",
+      POST_CLI_USERNAME: "Admin username for login (exchanges for a long-lived Bearer key, or cookie on legacy servers)",
+      POST_CLI_PASSWORD: "Admin password for login (exchanges for a long-lived Bearer key, or cookie on legacy servers)",
       POST_CLI_CONFIG: "Override path for persisted config JSON",
       WECHAT_APP_ID: "WeChat Official Account AppID",
       WECHAT_APP_SECRET: "WeChat Official Account AppSecret",
@@ -148,12 +148,14 @@ export const CLI_SCHEMA = {
     bearerAuth: {
       header: "Authorization: Bearer <token>",
       serverEnvVar: "BLOG_ADMIN_API_TOKEN",
+      signedKeyPrefix: "bsk1",
       disabledWhenUnset: true,
     },
     cookieAuth: {
       loginEndpoint: "POST /api/admin/login",
       logoutEndpoint: "POST /api/admin/logout",
       cookieName: "admin_session",
+      note: "Password login returns a stateless non-expiring Bearer key (`bsk1.`) and also sets a legacy `admin_session` cookie for older clients.",
     },
   },
   frontmatter: {
@@ -699,7 +701,7 @@ Usage:
   ${CLI_NAME} <command> [arguments] [options]
 
 Commands:
-  login                         Save cookie, Bearer token, or WeChat credentials (--alias, --provider)
+  login                         Exchange credentials for a long-lived Bearer key, or save token/WeChat creds (--alias, --provider)
   logout [site]                 Remove saved credentials (--all clears all sites)
   whoami | status               Check target site, auth source, and connectivity
   sites <subcmd>                Manage saved sites (list|current|alias|features|remove|add)
@@ -2231,6 +2233,21 @@ export async function runCli(argv, io = {}) {
     const makeClient = (
       /** @type {Awaited<ReturnType<typeof loadConnection>>} */ conn,
     ) => {
+      const persistToken = async (
+        /** @type {string} */ nextToken,
+        /** @type {string} */ nextUser,
+      ) => {
+        if (conn.authSource !== "config") return;
+        const fresh = await readConfig(conn.configPath);
+        if (!Object.hasOwn(fresh.sites, conn.baseUrl)) return;
+        const upserted = upsertSiteConfig(fresh, conn.baseUrl, {
+          token: nextToken,
+          username: nextUser || conn.username,
+          updatedAt: new Date().toISOString(),
+        });
+        await writeConfig(conn.configPath, upserted.config);
+      };
+
       const persistCookie = async (
         /** @type {string} */ nextCookie,
         /** @type {"login" | "refresh"} */ reason,
@@ -2274,6 +2291,7 @@ export async function runCli(argv, io = {}) {
         username: conn.username,
         password: conn.password,
         fetchImpl,
+        onTokenUpdate: (nextToken, nextUser) => persistToken(nextToken, nextUser),
         onCookieUpdate: (nextCookie) => persistCookie(nextCookie, "login"),
         onCookieRefresh: (nextCookie) => persistCookie(nextCookie, "refresh"),
       });
@@ -2596,7 +2614,8 @@ export async function runCli(argv, io = {}) {
       }
 
       const client = createPostsClient({ baseUrl: conn.baseUrl, fetchImpl });
-      const { cookie } = await client.login(username, password);
+      const loginResult = await client.login(username, password);
+      const authType = loginResult.token ? "bearer" : "cookie";
       let detectedFeatures =
         /** @type {Partial<Record<"posts" | "comments" | "links", boolean>> | null} */ (
           null
@@ -2618,7 +2637,9 @@ export async function runCli(argv, io = {}) {
             next,
             conn.baseUrl,
             {
-              cookie,
+              ...(loginResult.token
+                ? { token: loginResult.token }
+                : { cookie: loginResult.cookie }),
               username,
               updatedAt: new Date().toISOString(),
               ...(detectedFeatures ? { detectedFeatures } : {}),
@@ -2637,7 +2658,7 @@ export async function runCli(argv, io = {}) {
         ok: true,
         baseUrl: conn.baseUrl,
         ...(savedAlias ? { alias: savedAlias } : {}),
-        authType: "cookie",
+        authType,
         username,
         saved: save,
         features: resolveEffectiveSiteFeatures(
@@ -2949,8 +2970,9 @@ export async function runCli(argv, io = {}) {
             const aliasCol = (item.alias ?? "-").padEnd(14);
             const providerCol = item.provider === "wechat" ? "[wechat] " : "";
             const authCol =
-              item.authType === "cookie" && item.username
-                ? `cookie (${item.username})`
+              (item.authType === "cookie" || item.authType === "bearer") &&
+              item.username
+                ? `${item.authType} (${item.username})`
                 : item.authType;
             const modCol = SITE_FEATURE_KEYS.every((k) => item.features[k])
               ? ""

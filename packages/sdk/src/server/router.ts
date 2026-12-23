@@ -10,6 +10,7 @@ import {
 import {
   authenticateAdminRequest,
   buildSessionCookieHeader,
+  createApiKeyToken,
   createSessionToken,
   SESSION_MAX_AGE_SECONDS,
   verifyAdminCredentials,
@@ -818,14 +819,26 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         }
         await clearRate(`login:${clientIp}`);
         const secret = await getSessionSecret();
-        const token = createSessionToken(username, secret);
-        return json(200, { ok: true }, true, {
-          "set-cookie": buildSessionCookieHeader(
-            token,
-            SESSION_MAX_AGE_SECONDS,
-            isSecureRequest(request),
-          ),
-        });
+        const apiKey = createApiKeyToken(username, secret);
+        const sessionCookie = createSessionToken(username, secret);
+        return json(
+          200,
+          {
+            ok: true,
+            token: apiKey,
+            tokenType: "Bearer",
+            username,
+            expiresAt: null,
+          },
+          true,
+          {
+            "set-cookie": buildSessionCookieHeader(
+              sessionCookie,
+              SESSION_MAX_AGE_SECONDS,
+              isSecureRequest(request),
+            ),
+          },
+        );
       }
 
       if (pathname === "/api/admin/logout" && method === "POST") {

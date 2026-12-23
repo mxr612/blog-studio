@@ -4493,4 +4493,152 @@ describe("CLI commands integration", () => {
     expect(patchSecondaryConflict.code).toBe(2);
     expect(JSON.parse(patchSecondaryConflict.err).error.code).toBe("CONFLICT");
   });
+
+  it("exchanges password login for a long-lived Bearer key, clears legacy cookie, preserves username, and hides raw secrets", async () => {
+    const dir = await makeTempDir();
+    const cfgPath = path.join(dir, "config.json");
+    const siteUrl = "https://blog.example.com";
+    const issuedKey =
+      "bsk1.YWRtaW4.1700000000.0123456789abcdef.808b76e68f76ce9a920611913a58c33cd653a875f6effba556d2de056df65617";
+
+    await writeFile(
+      cfgPath,
+      JSON.stringify(
+        {
+          sites: {
+            [siteUrl]: {
+              alias: "prod",
+              cookie: "admin:100.legacy",
+              username: "admin",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const seenAuthHeaders: Array<string | undefined> = [];
+    const fetchImpl: typeof globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(String(input));
+      const headers = (init.headers ?? {}) as Record<string, string>;
+      if (url.pathname === "/api/admin/login" && init.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            token: issuedKey,
+            tokenType: "Bearer",
+            username: "admin",
+            expiresAt: null,
+          }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+              "set-cookie": "admin_session=admin:1.mock; Path=/; HttpOnly",
+            },
+          },
+        );
+      }
+      seenAuthHeaders.push(headers.Authorization);
+      if (headers.Authorization !== `Bearer ${issuedKey}`) {
+        return new Response(JSON.stringify({ statusMessage: "Unauthorized" }), {
+          status: 401,
+        });
+      }
+      if (url.pathname === "/api/admin/cli/manifest") {
+        return new Response(
+          JSON.stringify({
+            version: "3.2.1",
+            protocolVersion: 3,
+            minCliVersion: "3.0.0",
+            features: { posts: true, comments: true, links: true },
+            capabilities: [],
+            bundleSha256: "",
+            skillSha256: "",
+            files: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.pathname === "/api/admin/posts") {
+        return new Response(JSON.stringify([samplePost]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const loginRes = await execCli(
+      [
+        "login",
+        "--url",
+        siteUrl,
+        "--username",
+        "admin",
+        "--password-stdin",
+        "--config",
+        cfgPath,
+        "--json",
+      ],
+      {
+        cwd: dir,
+        env: {},
+        fetchImpl,
+        readStdin: async () => "secret-pass\n",
+      },
+    );
+    expect(loginRes.code).toBe(0);
+    expect(loginRes.out).not.toContain(issuedKey);
+    expect(JSON.parse(loginRes.out)).toMatchObject({
+      ok: true,
+      baseUrl: siteUrl,
+      alias: "prod",
+      authType: "bearer",
+      username: "admin",
+      saved: true,
+    });
+
+    const saved = JSON.parse(await readFile(cfgPath, "utf8"));
+    expect(saved.sites[siteUrl].token).toBe(issuedKey);
+    expect(saved.sites[siteUrl].cookie).toBeUndefined();
+    expect(saved.sites[siteUrl].username).toBe("admin");
+    expect(saved.sites[siteUrl].alias).toBe("prod");
+
+    const whoamiRes = await execCli(["whoami", "--config", cfgPath, "--json"], {
+      cwd: dir,
+      env: {},
+      fetchImpl,
+    });
+    expect(whoamiRes.code).toBe(0);
+    expect(whoamiRes.out).not.toContain(issuedKey);
+    expect(JSON.parse(whoamiRes.out)).toMatchObject({
+      ok: true,
+      authSource: "config",
+      authType: "bearer",
+      username: "admin",
+      postCount: 1,
+    });
+
+    const listRes = await execCli(["list", "--config", cfgPath, "--json"], {
+      cwd: dir,
+      env: {},
+      fetchImpl,
+    });
+    expect(listRes.code).toBe(0);
+    expect(seenAuthHeaders.every((h) => h === `Bearer ${issuedKey}`)).toBe(true);
+
+    const sitesRes = await execCli(["sites", "list", "--config", cfgPath], {
+      cwd: dir,
+      env: {},
+      fetchImpl,
+    });
+    expect(sitesRes.code).toBe(0);
+    expect(sitesRes.out).toContain("bearer (admin)");
+    expect(sitesRes.out).not.toContain(issuedKey);
+  });
 });

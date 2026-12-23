@@ -663,6 +663,7 @@ export async function resolveConnection({
     authSource = "env";
   } else if (siteConfig?.token?.trim()) {
     token = siteConfig.token.trim();
+    username = siteConfig.username;
     authSource = "config";
   } else if (siteConfig?.cookie?.trim()) {
     cookie = siteConfig.cookie.trim();

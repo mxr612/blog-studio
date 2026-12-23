@@ -958,4 +958,89 @@ final class BlogApiTest extends TestCase
         self::assertSame(200, $bearerRes->status);
         self::assertArrayNotHasKey('Set-Cookie', $bearerRes->headers);
     }
+
+    public function testSignedBearerApiKeyLoginAndVerification(): void
+    {
+        $sharedConfig = new BlogConfig(
+            siteUrl: 'https://example.com',
+            adminUsername: 'admin',
+            adminPasswordHash: password_hash('correct-horse', PASSWORD_BCRYPT),
+            sessionSecret: 'shared-test-secret',
+        );
+        $sharedAuth = new BlogAuth($sharedConfig);
+        $golden = $sharedAuth->createApiKeyToken('admin', 1700000000, '0123456789abcdef');
+        self::assertSame(
+            'bsk1.YWRtaW4.1700000000.0123456789abcdef.808b76e68f76ce9a920611913a58c33cd653a875f6effba556d2de056df65617',
+            $golden
+        );
+        $verifiedGolden = $sharedAuth->verifyApiKeyToken($golden);
+        self::assertSame([
+            'username' => 'admin',
+            'authType' => 'bearer',
+            'issuedAt' => 1700000000,
+            'needsRefresh' => false,
+        ], $verifiedGolden);
+
+        // Non-expiring even when issued 10+ years ago; handles colon and UTF-8 usernames
+        $oldTs = time() - (10 * 365 * 24 * 60 * 60);
+        $oldKey = $sharedAuth->createApiKeyToken('my:管理员', $oldTs, 'fedcba9876543210');
+        $verifiedOld = $sharedAuth->verifyApiKeyToken($oldKey);
+        self::assertNotNull($verifiedOld);
+        self::assertSame('my:管理员', $verifiedOld['username']);
+        self::assertSame($oldTs, $verifiedOld['issuedAt']);
+
+        // Rejects tampered token, non-canonical base64url, cookie replay, and rotated/empty secret
+        self::assertNull($sharedAuth->verifyApiKeyToken(substr($golden, 0, -1) . '0'));
+        self::assertNull($sharedAuth->verifyApiKeyToken(str_replace('YWRtaW4', 'YWRtaW5', $golden)));
+        $cookieToken = $sharedAuth->createSessionToken('admin');
+        self::assertNull($sharedAuth->verifyApiKeyToken($cookieToken));
+        self::assertNull($sharedAuth->authenticateBearer('Bearer ' . $cookieToken));
+        $rotatedAuth = new BlogAuth(new BlogConfig(sessionSecret: 'rotated-secret'));
+        self::assertNull($rotatedAuth->verifyApiKeyToken($golden));
+
+        // Router login returns bsk1 token + Cache-Control: no-store + legacy Set-Cookie
+        $loginRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/login', 'REMOTE_ADDR' => '198.51.100.42', 'HTTPS' => 'on'],
+            [],
+            [],
+            json_encode(['username' => 'admin', 'password' => 'correct-horse']) ?: ''
+        );
+        self::assertSame(200, $loginRes->status);
+        self::assertSame('no-store', $loginRes->headers['Cache-Control'] ?? null);
+        self::assertStringContainsString('admin_session=', $loginRes->headers['Set-Cookie'] ?? '');
+        $payload = json_decode($loginRes->body, true);
+        self::assertTrue($payload['ok'] ?? false);
+        self::assertSame('Bearer', $payload['tokenType'] ?? null);
+        self::assertSame('admin', $payload['username'] ?? null);
+        self::assertArrayHasKey('expiresAt', $payload);
+        self::assertNull($payload['expiresAt']);
+        $issuedKey = (string) ($payload['token'] ?? '');
+        self::assertStringStartsWith('bsk1.', $issuedKey);
+
+        $authedRes = $this->router->handle([
+            'REQUEST_METHOD' => 'GET',
+            'REQUEST_URI' => '/api/admin/posts',
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $issuedKey,
+        ]);
+        self::assertSame(200, $authedRes->status);
+        self::assertSame('no-store', $authedRes->headers['Cache-Control'] ?? null);
+        self::assertArrayNotHasKey('Set-Cookie', $authedRes->headers);
+
+        // Rotating sessionSecret invalidates previously issued keys
+        $rotatedRouter = new BlogApiRouter(
+            config: new BlogConfig(
+                siteUrl: 'https://example.com',
+                adminUsername: 'admin',
+                adminPasswordHash: password_hash('correct-horse', PASSWORD_BCRYPT),
+                sessionSecret: 'different-session-secret',
+            ),
+            store: $this->store,
+        );
+        $rejectedRes = $rotatedRouter->handle([
+            'REQUEST_METHOD' => 'GET',
+            'REQUEST_URI' => '/api/admin/posts',
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $issuedKey,
+        ]);
+        self::assertSame(401, $rejectedRes->status);
+    }
 }

@@ -9,8 +9,11 @@ import {
 } from "../src/protocol/index.js";
 import {
   ApiHttpError,
+  API_KEY_TOKEN_PREFIX,
   authenticateAdminRequest,
+  authenticateBearerApiKey,
   contentHash,
+  createApiKeyToken,
   createBlogServer,
   createSessionToken,
   normalizePostSlugInput,
@@ -20,6 +23,7 @@ import {
   SESSION_REFRESH_THRESHOLD_MS,
   sessionIssuedAt,
   sessionNeedsRefresh,
+  verifyApiKeyToken,
 } from "../src/server/index.js";
 import {
   createStoreOnlyUploadAdapter,
@@ -1121,5 +1125,116 @@ describe("Protocol v3 server E2E (MemoryBlogStore)", () => {
     );
     expect(bearerRes.status).toBe(200);
     expect(bearerRes.headers.get("set-cookie")).toBeNull();
+  });
+
+  it("issues and verifies stateless non-expiring bsk1 Bearer keys on password login", async () => {
+    const golden = createApiKeyToken("admin", "shared-test-secret", {
+      nowSeconds: 1700000000,
+      nonce: "0123456789abcdef",
+    });
+    expect(API_KEY_TOKEN_PREFIX).toBe("bsk1");
+    expect(golden).toBe(
+      "bsk1.YWRtaW4.1700000000.0123456789abcdef.808b76e68f76ce9a920611913a58c33cd653a875f6effba556d2de056df65617",
+    );
+    expect(verifyApiKeyToken(golden, "shared-test-secret")).toEqual({
+      username: "admin",
+      issuedAt: 1700000000,
+    });
+
+    // Non-expiring even if issued 10+ years ago
+    const oldTs = Math.floor(Date.now() / 1000) - 10 * 365 * 24 * 60 * 60;
+    const oldKey = createApiKeyToken("my:管理员", "shared-test-secret", {
+      nowSeconds: oldTs,
+      nonce: "fedcba9876543210",
+    });
+    expect(verifyApiKeyToken(oldKey, "shared-test-secret")).toEqual({
+      username: "my:管理员",
+      issuedAt: oldTs,
+    });
+
+    // Rejects tampering, non-canonical base64url, cookie replay, empty/rotated secret
+    expect(verifyApiKeyToken(golden, "rotated-secret")).toBeNull();
+    expect(verifyApiKeyToken(golden, "")).toBeNull();
+    expect(verifyApiKeyToken(golden, "   ")).toBeNull();
+    expect(verifyApiKeyToken(`${golden.slice(0, -1)}0`, "shared-test-secret")).toBeNull();
+    expect(
+      verifyApiKeyToken(
+        golden.replace("YWRtaW4", "YWRtaW5"),
+        "shared-test-secret",
+      ),
+    ).toBeNull();
+    const cookieToken = createSessionToken("admin", "shared-test-secret");
+    expect(verifyApiKeyToken(cookieToken, "shared-test-secret")).toBeNull();
+    expect(
+      authenticateBearerApiKey(`Bearer ${cookieToken}`, "shared-test-secret"),
+    ).toBeNull();
+    expect(
+      authenticateAdminRequest(
+        new Request("https://example.com/api/admin/posts", {
+          headers: { authorization: `Bearer ${cookieToken}` },
+        }),
+        { username: "admin" },
+        "shared-test-secret",
+      ),
+    ).toBeNull();
+
+    // Full router login returns bsk1 key + Cache-Control: no-store + legacy Set-Cookie
+    const store = new MemoryBlogStore();
+    const secret = "router-key-secret";
+    const server = createBlogServer({
+      store,
+      auth: {
+        username: "admin",
+        password: "secret-password",
+        sessionSecret: secret,
+      },
+    });
+    const loginRes = await server.handle(
+      new Request("https://example.com/api/admin/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: "admin", password: "secret-password" }),
+      }),
+    );
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.headers.get("cache-control")).toBe("no-store");
+    expect(loginRes.headers.get("set-cookie")).toContain("admin_session=");
+    const body = (await loginRes.json()) as {
+      ok: boolean;
+      token: string;
+      tokenType: string;
+      username: string;
+      expiresAt: null;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.token.startsWith("bsk1.")).toBe(true);
+    expect(body.tokenType).toBe("Bearer");
+    expect(body.username).toBe("admin");
+    expect(body.expiresAt).toBeNull();
+
+    // Signed key authenticates /api/admin/posts without emitting Set-Cookie
+    const postsRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        headers: { authorization: `Bearer ${body.token}` },
+      }),
+    );
+    expect(postsRes.status).toBe(200);
+    expect(postsRes.headers.get("set-cookie")).toBeNull();
+
+    // Rotating sessionSecret immediately invalidates the signed key
+    const rotatedServer = createBlogServer({
+      store,
+      auth: {
+        username: "admin",
+        password: "secret-password",
+        sessionSecret: "rotated-router-secret",
+      },
+    });
+    const afterRotate = await rotatedServer.handle(
+      new Request("https://example.com/api/admin/posts", {
+        headers: { authorization: `Bearer ${body.token}` },
+      }),
+    );
+    expect(afterRotate.status).toBe(401);
   });
 });

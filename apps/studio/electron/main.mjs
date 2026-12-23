@@ -704,6 +704,20 @@ async function getConnectionAndClient(overrideUrl) {
       client: createStudioWechatClient(conn, createTimeoutFetch(20000)),
     };
   }
+  const persistToken = async (nextToken, nextUser) => {
+    if (conn.authSource !== "config") return;
+    await runWithConfigLock(async () => {
+      const fresh = await readConfig(conn.configPath);
+      if (!Object.hasOwn(fresh.sites, conn.baseUrl)) return;
+      const upserted = upsertSiteConfig(fresh, conn.baseUrl, {
+        token: nextToken,
+        username: nextUser || conn.username,
+        updatedAt: new Date().toISOString(),
+      });
+      markSelfWrite(conn.configPath);
+      await writeConfig(conn.configPath, upserted.config);
+    });
+  };
   const persistCookie = async (nextCookie, reason) => {
     if (conn.authSource !== "config") return;
     await runWithConfigLock(async () => {
@@ -725,6 +739,7 @@ async function getConnectionAndClient(overrideUrl) {
     username: conn.username,
     password: conn.password,
     fetchImpl: createTimeoutFetch(10000),
+    onTokenUpdate: (nextToken, nextUser) => persistToken(nextToken, nextUser),
     onCookieUpdate: (nextCookie) => persistCookie(nextCookie, "login"),
     onCookieRefresh: (nextCookie) => persistCookie(nextCookie, "refresh"),
   });
@@ -2428,17 +2443,23 @@ function registerIpcHandlers() {
     }
 
     const client = createPostsClient({ baseUrl });
-    const { cookie } = await client.login(username, password);
+    const loginResult = await client.login(username, password);
     const verified = await verifyAdminConnection(client);
 
     return finalizeSiteLogin({
       baseUrl,
       configPath,
-      credsPatch: {
-        cookie,
-        username,
-        updatedAt: new Date().toISOString(),
-      },
+      credsPatch: loginResult.token
+        ? {
+            token: loginResult.token,
+            username,
+            updatedAt: new Date().toISOString(),
+          }
+        : {
+            cookie: loginResult.cookie,
+            username,
+            updatedAt: new Date().toISOString(),
+          },
       hasAliasInput,
       normalizedAlias,
       verified,

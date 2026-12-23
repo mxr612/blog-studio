@@ -81,10 +81,24 @@ final class BlogApiRouter
 
     public function handleFromGlobals(): BlogApiResponse
     {
+        $server = $_SERVER;
+        $hasAuth = (is_string($server['HTTP_AUTHORIZATION'] ?? null) && trim($server['HTTP_AUTHORIZATION']) !== '')
+            || (is_string($server['REDIRECT_HTTP_AUTHORIZATION'] ?? null) && trim($server['REDIRECT_HTTP_AUTHORIZATION']) !== '');
+        if (!$hasAuth && function_exists('getallheaders')) {
+            $allHeaders = getallheaders();
+            if (is_array($allHeaders)) {
+                foreach ($allHeaders as $name => $value) {
+                    if (is_string($name) && strcasecmp($name, 'Authorization') === 0 && is_string($value) && trim($value) !== '') {
+                        $server['HTTP_AUTHORIZATION'] = $value;
+                        break;
+                    }
+                }
+            }
+        }
         $rawBody = file_get_contents('php://input');
 
         return $this->handle(
-            $_SERVER,
+            $server,
             $_GET,
             $_COOKIE,
             is_string($rawBody) ? $rawBody : null,
@@ -193,12 +207,19 @@ final class BlogApiRouter
             throw new ApiHttpException(401, 'Invalid credentials');
         }
         $this->clearRate($bucket);
-        $token = $this->auth->createSessionToken($username);
+        $apiKey = $this->auth->createApiKeyToken($username);
+        $sessionToken = $this->auth->createSessionToken($username);
 
         return $this->jsonResponse(
             200,
-            ['ok' => true],
-            ['Set-Cookie' => BlogAuth::buildSessionCookie($token, BlogAuth::SESSION_TTL_SECONDS, self::isSecureRequest($server))],
+            [
+                'ok' => true,
+                'token' => $apiKey,
+                'tokenType' => 'Bearer',
+                'username' => $username,
+                'expiresAt' => null,
+            ],
+            ['Set-Cookie' => BlogAuth::buildSessionCookie($sessionToken, BlogAuth::SESSION_TTL_SECONDS, self::isSecureRequest($server))],
             true
         );
     }
@@ -994,12 +1015,15 @@ final class BlogApiRouter
         $headers = array_merge(
             ['Content-Type' => 'application/json; charset=utf-8'],
             $includeProtocolHeaders
-                ? BlogHelper::buildProtocolHeaders(
-                    $this->config->headerPrefix,
-                    $this->config->emitLegacyHeaders,
-                    $meta['version'],
-                    $meta['minCliVersion'],
-                    $meta['protocolVersion'],
+                ? array_merge(
+                    BlogHelper::buildProtocolHeaders(
+                        $this->config->headerPrefix,
+                        $this->config->emitLegacyHeaders,
+                        $meta['version'],
+                        $meta['minCliVersion'],
+                        $meta['protocolVersion'],
+                    ),
+                    ['Cache-Control' => 'no-store'],
                 )
                 : [],
             $extraHeaders

@@ -76,6 +76,15 @@ async function runConformanceSuite(baseUrl: string, token: string) {
   const admin = createPostsClient({ baseUrl, token });
   const pub = createPublicBlogClient({ baseUrl });
 
+  // 0. Password login exchanges credentials for a stateless non-expiring bsk1 Bearer key
+  const loginClient = createPostsClient({ baseUrl });
+  const loginResult = await loginClient.login("admin", "pw");
+  expect(loginResult.authType).toBe("bearer");
+  expect(loginResult.token?.startsWith("bsk1.")).toBe(true);
+  expect(loginResult.expiresAt).toBeNull();
+  expect(loginClient.authType()).toBe("bearer");
+  await expect(loginClient.listPosts()).resolves.toEqual([]);
+
   // 1. Manifest + protocol version headers
   const manifest = await admin.getCliManifest();
   expect(manifest.version).toBe("3.2.1");

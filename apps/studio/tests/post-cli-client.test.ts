@@ -1717,4 +1717,167 @@ describe("HTTP client", () => {
     await bearerClient.listPosts();
     expect(bearerUpdate).not.toHaveBeenCalled();
   });
+
+  it("prefers JSON bsk1 token over Set-Cookie, handles lazy login and 401 retry, falls back to cookie, and preserves username/workspace key", async () => {
+    const siteUrl = "https://blog.example.com";
+    const issuedKey =
+      "bsk1.YWRtaW4.1700000000.0123456789abcdef.808b76e68f76ce9a920611913a58c33cd653a875f6effba556d2de056df65617";
+    const rotatedKey =
+      "bsk1.YWRtaW4.1700000001.fedcba9876543210.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // 1. Direct login prefers JSON token over Set-Cookie and invokes onTokenUpdate
+    let loginCount = 0;
+    const onTokenUpdate = vi.fn();
+    const onCookieUpdate = vi.fn();
+    const seenAuth: Array<string | undefined> = [];
+    const seenCookie: Array<string | undefined> = [];
+    let postsAttempt = 0;
+    const tokenClient = createPostsClient({
+      baseUrl: siteUrl,
+      username: "admin",
+      password: "secret",
+      onTokenUpdate,
+      onCookieUpdate,
+      fetchImpl: async (input, init = {}) => {
+        const u = new URL(String(input));
+        const headers = (init.headers ?? {}) as Record<string, string>;
+        if (u.pathname === "/api/admin/login") {
+          loginCount += 1;
+          const nextTok = loginCount === 1 ? issuedKey : rotatedKey;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              token: nextTok,
+              tokenType: "Bearer",
+              username: "admin",
+              expiresAt: null,
+            }),
+            {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                "set-cookie": "admin_session=legacy:1.sig; Path=/; HttpOnly",
+              },
+            },
+          );
+        }
+        seenAuth.push(headers.Authorization);
+        seenCookie.push(headers.Cookie);
+        postsAttempt += 1;
+        if (postsAttempt === 2) {
+          return new Response('{"statusMessage":"Unauthorized"}', {
+            status: 401,
+          });
+        }
+        return new Response("[]", { status: 200 });
+      },
+    });
+
+    // Lazy login -> uses Bearer token, not Cookie
+    expect(await tokenClient.listPosts()).toEqual([]);
+    expect(tokenClient.authType()).toBe("bearer");
+    expect(onTokenUpdate).toHaveBeenCalledWith(issuedKey, "admin");
+    expect(onCookieUpdate).not.toHaveBeenCalled();
+
+    // 401 retry when token came from password login (no explicit initial token)
+    expect(await tokenClient.listPosts()).toEqual([]);
+    expect(onTokenUpdate).toHaveBeenCalledWith(rotatedKey, "admin");
+    expect(seenAuth).toEqual([
+      `Bearer ${issuedKey}`,
+      `Bearer ${issuedKey}`,
+      `Bearer ${rotatedKey}`,
+    ]);
+    expect(seenCookie).toEqual([undefined, undefined, undefined]);
+
+    // 2. Explicit token never triggers password relogin on 401
+    let explicitLoginCalls = 0;
+    const explicitTokenClient = createPostsClient({
+      baseUrl: siteUrl,
+      token: "static-tok",
+      username: "admin",
+      password: "secret",
+      fetchImpl: async (input) => {
+        if (new URL(String(input)).pathname === "/api/admin/login") {
+          explicitLoginCalls += 1;
+        }
+        return new Response('{"statusMessage":"Unauthorized"}', {
+          status: 401,
+        });
+      },
+    });
+    await expect(explicitTokenClient.listPosts()).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(explicitLoginCalls).toBe(0);
+
+    // 3. Legacy server without JSON token falls back to Set-Cookie
+    const legacyCookieUpdate = vi.fn();
+    const legacyTokenUpdate = vi.fn();
+    const legacyClient = createPostsClient({
+      baseUrl: siteUrl,
+      onTokenUpdate: legacyTokenUpdate,
+      onCookieUpdate: legacyCookieUpdate,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "set-cookie": "admin_session=legacy:2.sig; Path=/; HttpOnly",
+          },
+        }),
+    });
+    const legacyRes = await legacyClient.login("admin", "secret");
+    expect(legacyRes).toMatchObject({
+      authType: "cookie",
+      cookie: "legacy:2.sig",
+      username: "admin",
+    });
+    expect(legacyTokenUpdate).not.toHaveBeenCalled();
+    expect(legacyCookieUpdate).toHaveBeenCalledWith("legacy:2.sig");
+
+    // 4. upsertSiteConfig + resolveConnection preserve username and workspace key when upgrading cookie -> token
+    const cookieCfg: StoredCliConfig = {
+      sites: {
+        [siteUrl]: {
+          cookie: "admin:1.sig",
+          username: "editor",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      },
+    };
+    const beforeKey = accountWorkspaceKey(siteUrl, "editor");
+    const upgraded = upsertSiteConfig(cookieCfg, siteUrl, {
+      token: issuedKey,
+      username: "editor",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    });
+    expect(upgraded.config.sites[siteUrl]).toEqual({
+      token: issuedKey,
+      username: "editor",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    });
+
+    const dir = await makeTempDir();
+    const cfgPath = path.join(dir, "config.json");
+    await writeConfig(cfgPath, upgraded.config);
+    const resolved = await resolveConnection({
+      options: { config: cfgPath },
+      env: {},
+      cwd: dir,
+    });
+    expect(resolved.authSource).toBe("config");
+    expect(resolved.token).toBe(issuedKey);
+    expect(resolved.cookie).toBeUndefined();
+    expect(resolved.username).toBe("editor");
+    expect(accountWorkspaceKey(resolved.baseUrl, resolved.username)).toBe(
+      beforeKey,
+    );
+
+    // Static token login without username keeps username omitted
+    const staticUpserted = upsertSiteConfig(upgraded.config, siteUrl, {
+      token: "static-only-token",
+      updatedAt: "2026-12-03T00:00:00.000Z",
+    });
+    expect(staticUpserted.config.sites[siteUrl]?.username).toBeUndefined();
+  });
 });

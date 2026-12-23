@@ -771,6 +771,7 @@ function httpStatusToApiError(status, fallbackMessage, body) {
  *   username?: string,
  *   password?: string,
  *   fetchImpl?: typeof globalThis.fetch,
+ *   onTokenUpdate?: (token: string, username: string) => void | Promise<void>,
  *   onCookieUpdate?: (cookie: string) => void | Promise<void>,
  *   onCookieRefresh?: (cookie: string) => void | Promise<void>,
  * }} config
@@ -778,6 +779,7 @@ function httpStatusToApiError(status, fallbackMessage, body) {
 export function createPostsClient(config) {
   const baseUrl = config.baseUrl.replace(/\/+$/, "");
   const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const hasExplicitToken = Boolean(config.token?.trim());
   let token = config.token?.trim() || undefined;
   let cookie = config.cookie?.trim() || undefined;
   let username = config.username;
@@ -824,10 +826,11 @@ export function createPostsClient(config) {
   }
 
   /**
-   * Authenticate with username/password and capture the session cookie.
+   * Authenticate with username/password, preferring a stateless signed Bearer key
+   * returned in JSON `token` and falling back to the legacy `admin_session` cookie.
    * @param {string} [user]
    * @param {string} [pass]
-   * @returns {Promise<{ cookie: string, username: string }>}
+   * @returns {Promise<{ token?: string, cookie?: string, authType: "bearer" | "cookie", username: string, expiresAt?: string | null }>}
    */
   async function login(user = username ?? "admin", pass = password ?? "") {
     if (!pass) {
@@ -848,11 +851,46 @@ export function createPostsClient(config) {
         errBody,
       );
     }
+    /** @type {Record<string, unknown> | null} */
+    let body = null;
+    try {
+      const text = await response.text();
+      if (text) {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          body = /** @type {Record<string, unknown>} */ (parsed);
+        }
+      }
+    } catch {
+      body = null;
+    }
+    const nextToken =
+      typeof body?.token === "string" && body.token.trim()
+        ? body.token.trim()
+        : null;
     const nextCookie = extractAdminSessionCookie(response);
+    if (nextToken) {
+      token = nextToken;
+      cookie = undefined;
+      username = user;
+      password = pass;
+      await config.onTokenUpdate?.(nextToken, user);
+      const expiresAt =
+        body?.expiresAt === null || typeof body?.expiresAt === "string"
+          ? body.expiresAt
+          : null;
+      return {
+        token: nextToken,
+        ...(nextCookie ? { cookie: nextCookie } : {}),
+        authType: "bearer",
+        username: user,
+        expiresAt,
+      };
+    }
     if (!nextCookie) {
       throw new ApiError(
         "SERVER_ERROR",
-        "Login succeeded but server did not return an admin_session cookie",
+        "Login succeeded but server did not return an auth token or admin_session cookie",
         response.status,
       );
     }
@@ -861,7 +899,7 @@ export function createPostsClient(config) {
     password = pass;
     token = undefined;
     await config.onCookieUpdate?.(nextCookie);
-    return { cookie: nextCookie, username: user };
+    return { cookie: nextCookie, authType: "cookie", username: user };
   }
 
   /**
@@ -882,7 +920,11 @@ export function createPostsClient(config) {
       authHeaders.Cookie = `admin_session=${cookie}`;
     } else if (username && password) {
       await login(username, password);
-      authHeaders.Cookie = `admin_session=${cookie}`;
+      if (token) {
+        authHeaders.Authorization = `Bearer ${token}`;
+      } else if (cookie) {
+        authHeaders.Cookie = `admin_session=${cookie}`;
+      }
     } else {
       throw new ApiError(
         "AUTH_REQUIRED",
@@ -900,11 +942,12 @@ export function createPostsClient(config) {
 
     if (
       response.status === 401 &&
-      !token &&
+      !hasExplicitToken &&
       retryAuth &&
       username &&
       password
     ) {
+      token = undefined;
       cookie = undefined;
       await login(username, password);
       return request(method, endpoint, {
@@ -1022,6 +1065,7 @@ export function createPostsClient(config) {
         }).catch(() => {});
       }
       cookie = undefined;
+      token = undefined;
     },
     /** @returns {Promise<PostRecord[]>} */
     listPosts() {

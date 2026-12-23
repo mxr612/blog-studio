@@ -818,6 +818,9 @@ export function upsertSiteConfig(
   } else if (typeof credsPatch?.token === "string" && credsPatch.token.trim()) {
     mergedCreds = {
       token: credsPatch.token.trim(),
+      ...(typeof credsPatch.username === "string" && credsPatch.username.trim()
+        ? { username: credsPatch.username.trim() }
+        : {}),
       ...(credsPatch.updatedAt ? { updatedAt: credsPatch.updatedAt } : {}),
       ...(existing.features ? { features: existing.features } : {}),
       ...((credsPatch.detectedFeatures ?? existing.detectedFeatures)

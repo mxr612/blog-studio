@@ -1,11 +1,34 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import bcrypt from "bcryptjs";
 import type { BlogAdminAuthConfig } from "./types.js";
 
 export const ADMIN_COOKIE_NAME = "admin_session";
+export const API_KEY_TOKEN_PREFIX = "bsk1";
 export const SESSION_LIFETIME_MS = 60 * 60 * 24 * 7 * 1000;
 export const SESSION_REFRESH_THRESHOLD_MS = 60 * 60 * 24 * 1000;
 export const SESSION_MAX_AGE_SECONDS = SESSION_LIFETIME_MS / 1000;
+
+export interface VerifiedApiKey {
+  username: string;
+  issuedAt: number;
+}
+
+function encodeBase64UrlUtf8(raw: string): string {
+  return Buffer.from(raw, "utf8").toString("base64url");
+}
+
+function decodeBase64UrlUtf8(encoded: string): string | null {
+  if (!encoded || !/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+  const decoded = Buffer.from(encoded, "base64url").toString("utf8");
+  if (encodeBase64UrlUtf8(decoded) !== encoded) return null;
+  return decoded;
+}
+
+function extractBearerToken(header: string | undefined): string | null {
+  const match = /^Bearer\s+(.+)$/i.exec((header ?? "").trim());
+  const presented = match?.[1]?.trim() ?? "";
+  return presented || null;
+}
 
 /**
  * Extract the millisecond `issuedAt` timestamp from a session token or payload.
@@ -57,11 +80,74 @@ export function isValidBearerToken(
 ): boolean {
   const expected = expectedToken?.trim() ?? "";
   if (!expected) return false;
-  const match = /^Bearer\s+(.+)$/i.exec((header ?? "").trim());
-  const presented = match?.[1]?.trim() ?? "";
+  const presented = extractBearerToken(header);
   if (!presented) return false;
   const digest = (value: string) => createHash("sha256").update(value).digest();
   return timingSafeEqual(digest(presented), digest(expected));
+}
+
+export function createApiKeyToken(
+  username: string,
+  secret: string,
+  options: { nowSeconds?: number; nonce?: string } = {},
+): string {
+  const cleanUser = username.trim();
+  if (!cleanUser) {
+    throw new Error("username is required to create an API key token");
+  }
+  if (!secret || !secret.trim()) {
+    throw new Error("secret is required to create an API key token");
+  }
+  const issuedAtSec = options.nowSeconds ?? Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(issuedAtSec) || issuedAtSec <= 0) {
+    throw new Error("nowSeconds must be a positive safe integer");
+  }
+  const nonce = (options.nonce ?? randomBytes(8).toString("hex")).toLowerCase();
+  if (!/^[0-9a-f]{16}$/.test(nonce)) {
+    throw new Error("nonce must be a 16-character hex string");
+  }
+  const userB64Url = encodeBase64UrlUtf8(cleanUser);
+  const payload = `${API_KEY_TOKEN_PREFIX}.${userB64Url}.${issuedAtSec}.${nonce}`;
+  const sig = createHmac("sha256", secret).update(payload).digest("hex");
+  return `${payload}.${sig}`;
+}
+
+export function verifyApiKeyToken(
+  token: string,
+  secret: string,
+): VerifiedApiKey | null {
+  if (!token || !secret || !secret.trim()) return null;
+  const parts = token.split(".");
+  if (parts.length !== 5) return null;
+  const [prefix, userB64Url, issuedStr, nonce, sig] = parts;
+  if (prefix !== API_KEY_TOKEN_PREFIX) return null;
+  if (!userB64Url || !/^[A-Za-z0-9_-]+$/.test(userB64Url)) return null;
+  if (!issuedStr || !/^\d+$/.test(issuedStr)) return null;
+  const issuedAt = Number(issuedStr);
+  if (!Number.isSafeInteger(issuedAt) || issuedAt <= 0) return null;
+  if (!nonce || !/^[0-9a-f]{16}$/i.test(nonce)) return null;
+  if (!sig || !/^[0-9a-f]{64}$/i.test(sig)) return null;
+  const payload = `${prefix}.${userB64Url}.${issuedStr}.${nonce}`;
+  const expected = createHmac("sha256", secret).update(payload).digest("hex");
+  if (
+    sig.length !== expected.length ||
+    !timingSafeEqual(Buffer.from(sig.toLowerCase()), Buffer.from(expected))
+  ) {
+    return null;
+  }
+  const decodedUser = decodeBase64UrlUtf8(userB64Url);
+  const username = decodedUser?.trim() ?? "";
+  if (!username) return null;
+  return { username, issuedAt };
+}
+
+export function authenticateBearerApiKey(
+  header: string | undefined,
+  sessionSecret: string,
+): VerifiedApiKey | null {
+  const presented = extractBearerToken(header);
+  if (!presented) return null;
+  return verifyApiKeyToken(presented, sessionSecret);
 }
 
 export function createSessionToken(
@@ -174,6 +260,15 @@ export function authenticateAdminRequest(
     return {
       username: (auth.username ?? "admin").trim() || "admin",
       authType: "bearer",
+      needsRefresh: false,
+    };
+  }
+  const signedKey = authenticateBearerApiKey(authHeader, sessionSecret);
+  if (signedKey) {
+    return {
+      username: signedKey.username,
+      authType: "bearer",
+      issuedAt: signedKey.issuedAt * 1000,
       needsRefresh: false,
     };
   }
