@@ -1,6 +1,6 @@
 {
   "name": "@mxr612/blog-cli",
-  "version": "3.2.1",
+  "version": "3.3.0",
   "description": "Zero-dependency CLI, WeChat client & renderer, Studio Bridge client, and AI Agent Skill (SKILL.md) for Blog Studio Protocol v3",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",

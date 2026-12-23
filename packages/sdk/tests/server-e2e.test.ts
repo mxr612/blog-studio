@@ -113,13 +113,13 @@ describe("Protocol v3 server E2E (MemoryBlogStore)", () => {
       res: Response,
     ): Promise<T> => (await res.json()) as T;
 
-    // 1. Unauthorized & v3.2.1 protocol headers
+    // 1. Unauthorized & v3.3.0 protocol headers
     const unauth = await req("GET", "/api/admin/posts");
     expect(unauth.status).toBe(401);
-    expect(unauth.headers.get("x-blog-studio-cli-version")).toBe("3.2.1");
+    expect(unauth.headers.get("x-blog-studio-cli-version")).toBe("3.3.0");
     expect(unauth.headers.get("x-blog-studio-min-cli-version")).toBe("3.0.0");
     expect(unauth.headers.get("x-blog-studio-protocol-version")).toBe("3");
-    expect(unauth.headers.get("x-mxr612-cli-version")).toBe("3.2.1");
+    expect(unauth.headers.get("x-mxr612-cli-version")).toBe("3.3.0");
 
     // /api/comments/challenge is not part of the slimmed SDK
     expect((await req("GET", "/api/comments/challenge?slug=demo")).status).toBe(
@@ -157,7 +157,7 @@ describe("Protocol v3 server E2E (MemoryBlogStore)", () => {
     });
     expect(manifestRes.status).toBe(200);
     const manifest = await readJson(manifestRes);
-    expect(manifest.version).toBe("3.2.1");
+    expect(manifest.version).toBe("3.3.0");
     expect(manifest.protocolVersion).toBe(3);
     expect(manifest.minCliVersion).toBe("3.0.0");
     expect(manifest.capabilities).toContain("posts.clientTranslations");

@@ -120,7 +120,7 @@ describe("studio i18n dictionaries & helpers", () => {
   it("reactively switches RailAccountMenu, EditorFindBar, and PublishModal between English and Chinese", async () => {
     (window as unknown as { studio: Record<string, unknown> }).studio = {
       getInstallStatus: vi.fn().mockResolvedValue({
-        version: "3.2.1",
+        version: "3.3.0",
         cli: {
           installed: true,
           isSymlink: true,
@@ -129,7 +129,7 @@ describe("studio i18n dictionaries & helpers", () => {
         },
         skill: { targets: [] },
       }),
-      getAppInfo: vi.fn().mockResolvedValue({ version: "3.2.1", platform: "darwin" }),
+      getAppInfo: vi.fn().mockResolvedValue({ version: "3.3.0", platform: "darwin" }),
       verifySite: vi.fn().mockResolvedValue({ ok: true, postCount: 3 }),
     };
 
