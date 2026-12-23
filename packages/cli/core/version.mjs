@@ -36,7 +36,7 @@ export const REQUIRED_BUNDLE_FILES = [
 
 /** @type {{ version: string, protocolVersion: number, minCliVersion: string, capabilities: string[] }} */
 export const FALLBACK_VERSION_INFO = {
-  version: "3.3.0",
+  version: "3.3.1",
   protocolVersion: 3,
   minCliVersion: "3.0.0",
   capabilities: [],
