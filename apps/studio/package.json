@@ -50,6 +50,11 @@
     "productName": "Blog Studio",
     "copyright": "Copyright © 2026 mxr612 & contributors",
     "asar": true,
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US",
+      "zh-CN"
+    ],
     "afterPack": "./scripts/after-pack.mjs",
     "directories": {
       "buildResources": "build",
@@ -58,7 +63,12 @@
     "files": [
       "dist/renderer/**/*",
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*.map",
+      "!node_modules/**/*.{ts,tsx,mts,cts}",
+      "!node_modules/**/*.tsbuildinfo",
+      "!node_modules/**/{README,readme,Readme,CHANGELOG,changelog,Changelog,ChangeLog,HISTORY,CONTRIBUTING,AUTHORS,SECURITY}{,.md,.markdown,.txt}",
+      "!node_modules/**/{__tests__,test,tests,spec,fixtures,docs,doc,example,examples}{,/**/*}"
     ],
     "extraResources": [
       {
