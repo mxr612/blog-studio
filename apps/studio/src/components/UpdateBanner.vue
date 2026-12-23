@@ -7,12 +7,14 @@
   >
     <div class="update-banner-head">
       <span class="update-banner-title">
-        <template v-if="state.status === 'downloaded'">{{ t("update.downloaded") }}</template>
+        <template v-if="state.status === 'ready'">{{ t("update.ready", { version: state.latestVersion ?? "" }) }}</template>
+        <template v-else-if="state.status === 'staging'">{{ t("update.staging") }}</template>
+        <template v-else-if="state.status === 'downloaded'">{{ t("update.downloaded") }}</template>
         <template v-else-if="state.status === 'error'">{{ t("update.failed") }}</template>
         <template v-else>{{ t("update.available", { version: state.latestVersion ?? "" }) }}</template>
       </span>
       <button
-        v-if="state.status !== 'downloading'"
+        v-if="state.status !== 'downloading' && state.status !== 'staging'"
         class="update-banner-close"
         type="button"
         :title="t('update.dismiss')"
@@ -28,6 +30,12 @@
         {{ t("update.downloading", { name: state.asset?.name ?? "" }) }}
         <span class="update-banner-muted">{{ progressLabel }}</span>
       </template>
+      <template v-else-if="state.status === 'staging'">
+        {{ t("update.stagingHint") }}
+      </template>
+      <template v-else-if="state.status === 'ready'">
+        {{ t("update.readyHint") }}
+      </template>
       <template v-else-if="state.status === 'downloaded'">
         {{ t("update.downloadedHint") }}
       </template>
@@ -42,17 +50,33 @@
     </p>
 
     <div
-      v-if="state.status === 'downloading'"
+      v-if="state.status === 'downloading' || state.status === 'staging'"
       class="update-banner-progress"
       aria-hidden="true"
     >
-      <div :style="{ width: `${progressPercent}%` }" />
+      <div :style="{ width: state.status === 'staging' ? '100%' : `${progressPercent}%` }" />
     </div>
 
     <div class="update-banner-actions">
       <template v-if="state.status === 'downloading'">
         <button class="btn btn-quiet btn-sm" type="button" @click="cancel">
           {{ t("common.cancel") }}
+        </button>
+      </template>
+      <template v-else-if="state.status === 'staging'">
+        <!-- Waiting for extraction and checksum verification -->
+      </template>
+      <template v-else-if="state.status === 'ready'">
+        <button class="btn btn-quiet btn-sm" type="button" @click="openReleasePage">
+          {{ t("update.releaseNotes") }}
+        </button>
+        <button
+          class="btn btn-primary btn-sm"
+          type="button"
+          :disabled="restarting"
+          @click="installNow"
+        >
+          {{ restarting ? t("update.restarting") : t("update.restartNow") }}
         </button>
       </template>
       <template v-else-if="state.status === 'downloaded'">
@@ -102,6 +126,7 @@ const DISMISS_KEY = "studio_update_dismissed";
 
 const state = ref<UpdateState | null>(null);
 const dismissedVersion = ref<string | null>(readDismissed());
+const restarting = ref(false);
 /** Set while the user explicitly asked to check, so we report the outcome. */
 let manualCheck = false;
 /** Errors are only surfaced in the banner when they follow a user action. */
@@ -119,7 +144,11 @@ function readDismissed(): string | null {
 const visible = computed(() => {
   const s = state.value;
   if (!s) return false;
-  if (s.status === "downloading" || s.status === "downloaded") return true;
+  if (s.status === "ready") return dismissedVersion.value !== s.latestVersion;
+  if (s.status === "downloading" || s.status === "staging") {
+    return !s.background;
+  }
+  if (s.status === "downloaded") return true;
   if (s.status === "error") return showError.value && Boolean(s.latestVersion);
   if (s.status !== "available") return false;
   return dismissedVersion.value !== s.latestVersion;
@@ -163,9 +192,20 @@ function onState(next: UpdateState) {
       t("update.checkFailed", { error: next.error ?? t("common.unknownError") }),
       "error",
     );
-  } else if (next.status === "available") {
+  } else if (
+    next.status === "downloading" ||
+    next.status === "staging"
+  ) {
+    dismissedVersion.value = null;
+    showError.value = true;
+    emit(
+      "toast",
+      t("update.preparingToast", { version: next.latestVersion ?? "" }),
+    );
+  } else if (next.status === "available" || next.status === "ready") {
     // A manual check re-surfaces a previously dismissed version.
     dismissedVersion.value = null;
+    showError.value = false;
   }
 }
 
@@ -186,6 +226,19 @@ async function download() {
     await window.studio.downloadUpdate();
   } catch {
     // Main process already broadcast the error state for the banner.
+  }
+}
+
+async function installNow() {
+  if (restarting.value || typeof window.studio?.installUpdate !== "function") {
+    return;
+  }
+  restarting.value = true;
+  showError.value = true;
+  try {
+    await window.studio.installUpdate();
+  } catch {
+    restarting.value = false;
   }
 }
 

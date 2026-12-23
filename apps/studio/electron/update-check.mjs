@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { chmod, mkdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 export const UPDATE_REPO = "mxr612/blog-studio";
@@ -50,7 +50,7 @@ export function compareVersions(a, b) {
  * Asset names follow electron-builder's artifactName config in package.json.
  *
  * @param {{ name: string }[]} assets
- * @param {{ platform: string, arch: string, appImage?: boolean, portable?: boolean }} env
+ * @param {{ platform: string, arch: string, appImage?: boolean, portable?: boolean, inPlaceSupported?: boolean }} env
  */
 export function pickReleaseAsset(assets, env) {
   const list = Array.isArray(assets) ? assets : [];
@@ -64,7 +64,9 @@ export function pickReleaseAsset(assets, env) {
   };
   const arch = env.arch === "arm64" ? "arm64" : "x64";
   if (env.platform === "darwin") {
-    return find(`-${arch}.dmg`, `-${arch}.zip`);
+    return env.inPlaceSupported
+      ? find(`-${arch}.zip`, `-${arch}.dmg`)
+      : find(`-${arch}.dmg`, `-${arch}.zip`);
   }
   if (env.platform === "win32") {
     return env.portable
@@ -114,7 +116,7 @@ export function safeFileName(name) {
 
 /**
  * @typedef {{
- *   status: "idle" | "checking" | "up-to-date" | "available" | "downloading" | "downloaded" | "error",
+ *   status: "idle" | "checking" | "up-to-date" | "available" | "downloading" | "staging" | "ready" | "downloaded" | "error",
  *   currentVersion: string,
  *   latestVersion: string | null,
  *   releaseName: string | null,
@@ -124,6 +126,8 @@ export function safeFileName(name) {
  *   asset: { name: string, size: number } | null,
  *   progress: { received: number, total: number } | null,
  *   filePath: string | null,
+ *   canAutoInstall: boolean,
+ *   background: boolean,
  *   error: string | null,
  *   checkedAt: string | null,
  * }} UpdateState
@@ -136,6 +140,13 @@ export function safeFileName(name) {
  *   arch: string,
  *   appImage?: boolean,
  *   portable?: boolean,
+ *   inPlaceSupported?: boolean,
+ *   resolveInPlaceTarget?: () => Promise<{ supported: boolean, kind: "mac-app" | "linux-appimage" | null, targetPath: string | null }>,
+ *   updatesDir?: () => string,
+ *   stageUpdate?: (params: { kind: "mac-app" | "linux-appimage", filePath: string, stageDir: string, expectedVersion: string }) => Promise<{ stagedPath: string }>,
+ *   spawnSwap?: (params: { kind: "mac-app" | "linux-appimage", targetPath: string, stagedPath: string, stageRoot: string, relaunch: boolean, logFile: string }) => void,
+ *   quitApp?: () => void,
+ *   autoDownload?: boolean,
  *   fetch: typeof fetch,
  *   downloadsDir: () => string,
  *   openPath: (p: string) => Promise<string>,
@@ -156,6 +167,8 @@ export function createUpdateController(deps) {
     asset: null,
     progress: null,
     filePath: null,
+    canAutoInstall: false,
+    background: false,
     error: null,
     checkedAt: null,
   };
@@ -167,6 +180,17 @@ export function createUpdateController(deps) {
   let inflightCheck = null;
   /** @type {AbortController | null} */
   let downloadAbort = null;
+  /** @type {{ supported: boolean, kind: "mac-app" | "linux-appimage" | null, targetPath: string | null }} */
+  let resolvedTarget = {
+    supported: Boolean(deps.inPlaceSupported),
+    kind: null,
+    targetPath: null,
+  };
+  /** @type {{ version: string, kind: "mac-app" | "linux-appimage", targetPath: string, stagedPath: string, stageRoot: string } | null} */
+  let stagedInfo = null;
+  /** @type {"silent" | "relaunch"} */
+  let pendingQuitAction = "silent";
+  let swapSpawned = false;
 
   const set = (patch) => {
     state = { ...state, ...patch };
@@ -174,10 +198,77 @@ export function createUpdateController(deps) {
     return state;
   };
 
-  async function runCheck() {
-    // Don't clobber an active/finished download of the same release.
-    if (state.status === "downloading") return state;
-    set({ status: "checking", error: null });
+  async function resolveTarget() {
+    if (typeof deps.resolveInPlaceTarget === "function") {
+      try {
+        const res = await deps.resolveInPlaceTarget();
+        resolvedTarget = res?.supported
+          ? res
+          : { supported: false, kind: null, targetPath: null };
+      } catch {
+        resolvedTarget = { supported: false, kind: null, targetPath: null };
+      }
+      return resolvedTarget;
+    }
+    resolvedTarget = {
+      supported: Boolean(deps.inPlaceSupported),
+      kind: deps.inPlaceSupported
+        ? deps.platform === "darwin"
+          ? "mac-app"
+          : deps.platform === "linux"
+            ? "linux-appimage"
+            : null
+        : null,
+      targetPath: null,
+    };
+    return resolvedTarget;
+  }
+
+  function isAssetAutoInstallable(assetName, target) {
+    if (!target?.supported || !target.kind) return false;
+    const lower = String(assetName ?? "").toLowerCase();
+    if (target.kind === "mac-app") return lower.endsWith(".zip");
+    if (target.kind === "linux-appimage") return lower.endsWith(".appimage");
+    return false;
+  }
+
+  async function cleanupStaleStageDirs(keepDirName = null) {
+    if (typeof deps.updatesDir !== "function") return;
+    const root = deps.updatesDir();
+    let entries;
+    try {
+      entries = await readdir(root, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    await Promise.all(
+      entries
+        .filter(
+          (entry) =>
+            entry.isDirectory() &&
+            entry.name.startsWith("v") &&
+            entry.name !== keepDirName,
+        )
+        .map((entry) =>
+          rm(path.join(root, entry.name), { recursive: true, force: true }).catch(
+            () => {},
+          ),
+        ),
+    );
+  }
+
+  /** @param {{ background?: boolean }} [options] */
+  async function runCheck({ background = false } = {}) {
+    if (state.status === "downloading" || state.status === "staging") {
+      if (!background && state.background) {
+        return set({ background: false });
+      }
+      return state;
+    }
+    const target = await resolveTarget();
+    if (!background) {
+      set({ status: "checking", background: false, error: null });
+    }
     try {
       const res = await deps.fetch(LATEST_RELEASE_API, {
         headers: {
@@ -194,7 +285,15 @@ export function createUpdateController(deps) {
         throw new Error("无法解析最新版本号");
       }
       const assets = Array.isArray(release.assets) ? release.assets : [];
-      const picked = pickReleaseAsset(assets, deps);
+      const picked = pickReleaseAsset(assets, {
+        ...deps,
+        inPlaceSupported: target.supported,
+      });
+      const canAutoInstall =
+        Boolean(picked) &&
+        isAssetAutoInstallable(picked.name, target) &&
+        typeof deps.stageUpdate === "function" &&
+        typeof deps.updatesDir === "function";
       assetDownload = picked
         ? {
             name: picked.name,
@@ -206,14 +305,59 @@ export function createUpdateController(deps) {
         assets.find((a) => a?.name === "SHA256SUMS.txt")?.browser_download_url ??
         null;
       const newer = compareVersions(latest, deps.currentVersion) > 0;
+      if (!newer) {
+        stagedInfo = null;
+        await cleanupStaleStageDirs(null);
+        return set({
+          status: "up-to-date",
+          latestVersion: latest,
+          releaseName: release.name || `v${latest}`,
+          releaseNotes: typeof release.body === "string" ? release.body : null,
+          releaseUrl: release.html_url || RELEASES_PAGE,
+          publishedAt: release.published_at ?? null,
+          asset: assetDownload
+            ? { name: assetDownload.name, size: assetDownload.size }
+            : null,
+          progress: null,
+          filePath: null,
+          canAutoInstall,
+          background: false,
+          error: null,
+          checkedAt: new Date().toISOString(),
+        });
+      }
+
+      if (
+        state.status === "ready" &&
+        stagedInfo &&
+        stagedInfo.version === latest
+      ) {
+        try {
+          await stat(stagedInfo.stagedPath);
+          return set({
+            status: "ready",
+            latestVersion: latest,
+            releaseName: release.name || `v${latest}`,
+            releaseNotes: typeof release.body === "string" ? release.body : null,
+            releaseUrl: release.html_url || RELEASES_PAGE,
+            publishedAt: release.published_at ?? null,
+            asset: assetDownload
+              ? { name: assetDownload.name, size: assetDownload.size }
+              : null,
+            canAutoInstall: true,
+            background: false,
+            error: null,
+            checkedAt: new Date().toISOString(),
+          });
+        } catch {
+          stagedInfo = null;
+        }
+      }
+
       const sameAsDownloaded =
         state.status === "downloaded" && state.latestVersion === latest;
-      return set({
-        status: sameAsDownloaded
-          ? "downloaded"
-          : newer
-            ? "available"
-            : "up-to-date",
+      const nextState = set({
+        status: sameAsDownloaded ? "downloaded" : "available",
         latestVersion: latest,
         releaseName: release.name || `v${latest}`,
         releaseNotes: typeof release.body === "string" ? release.body : null,
@@ -224,22 +368,54 @@ export function createUpdateController(deps) {
           : null,
         progress: sameAsDownloaded ? state.progress : null,
         filePath: sameAsDownloaded ? state.filePath : null,
+        canAutoInstall,
+        background,
+        error: null,
         checkedAt: new Date().toISOString(),
       });
+
+      const autoDownloadEnabled =
+        deps.autoDownload !== false &&
+        canAutoInstall &&
+        typeof deps.stageUpdate === "function" &&
+        typeof deps.spawnSwap === "function";
+      if (!sameAsDownloaded && autoDownloadEnabled) {
+        try {
+          return await download({ background });
+        } catch {
+          if (background) {
+            return state;
+          }
+          return state;
+        }
+      }
+      return nextState;
     } catch (err) {
+      if (background) {
+        return set({
+          status: "idle",
+          background: false,
+          error: null,
+          checkedAt: new Date().toISOString(),
+        });
+      }
       return set({
         status: "error",
+        background: false,
         error: err instanceof Error ? err.message : String(err),
         checkedAt: new Date().toISOString(),
       });
     }
   }
 
-  function check() {
+  /** @param {{ background?: boolean }} [options] */
+  function check(options = {}) {
     if (!inflightCheck) {
-      inflightCheck = runCheck().finally(() => {
+      inflightCheck = runCheck(options).finally(() => {
         inflightCheck = null;
       });
+    } else if (!options.background && state.background) {
+      set({ background: false });
     }
     return inflightCheck;
   }
@@ -269,8 +445,29 @@ export function createUpdateController(deps) {
     deps.showItemInFolder(filePath);
   }
 
-  async function download() {
-    if (state.status === "downloading") return state;
+  /** @param {{ background?: boolean }} [options] */
+  async function download({ background = false } = {}) {
+    if (state.status === "downloading" || state.status === "staging") {
+      if (!background && state.background) {
+        set({ background: false });
+      }
+      return state;
+    }
+    if (
+      state.status === "ready" &&
+      stagedInfo &&
+      stagedInfo.version === state.latestVersion
+    ) {
+      try {
+        await stat(stagedInfo.stagedPath);
+        if (!background && state.background) {
+          set({ background: false });
+        }
+        return state;
+      } catch {
+        stagedInfo = null;
+      }
+    }
     if (state.status === "downloaded" && state.filePath) {
       try {
         await stat(state.filePath);
@@ -281,12 +478,134 @@ export function createUpdateController(deps) {
       }
     }
     if (!assetDownload) {
-      if (!state.latestVersion) await check();
+      if (!state.latestVersion) await check({ background });
       if (!assetDownload) {
         throw new Error("当前平台没有可用的安装包，请前往发布页手动下载");
       }
     }
+
     const asset = assetDownload;
+    const useInPlace =
+      state.canAutoInstall &&
+      resolvedTarget.supported &&
+      Boolean(resolvedTarget.kind) &&
+      typeof deps.updatesDir === "function" &&
+      typeof deps.stageUpdate === "function";
+
+    if (useInPlace && resolvedTarget.kind) {
+      const versionTag = `v${safeFileName(state.latestVersion ?? "update")}`;
+      const stageDir = path.join(deps.updatesDir(), versionTag);
+      await cleanupStaleStageDirs(versionTag);
+      await rm(stageDir, { recursive: true, force: true });
+      await mkdir(stageDir, { recursive: true });
+      const finalPath = path.join(stageDir, safeFileName(asset.name));
+      const partPath = `${finalPath}.part`;
+      downloadAbort = new AbortController();
+      set({
+        status: "downloading",
+        background,
+        progress: { received: 0, total: asset.size },
+        error: null,
+        filePath: null,
+      });
+      try {
+        const expected = await fetchExpectedChecksum(asset.name);
+        if (!expected) {
+          throw new Error("缺少 SHA256SUMS.txt 校验值，已取消自动更新");
+        }
+        const res = await deps.fetch(asset.url, {
+          signal: downloadAbort.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`下载失败（HTTP ${res.status}）`);
+        }
+        const total = Number(res.headers.get("content-length")) || asset.size;
+        const hash = createHash("sha256");
+        const out = createWriteStream(partPath);
+        let received = 0;
+        let lastEmit = 0;
+        try {
+          const reader = res.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            hash.update(value);
+            received += value.byteLength;
+            if (!out.write(value)) {
+              await new Promise((resolve) => out.once("drain", resolve));
+            }
+            const now = Date.now();
+            if (now - lastEmit > 200) {
+              lastEmit = now;
+              set({ progress: { received, total } });
+            }
+          }
+        } finally {
+          await new Promise((resolve, reject) => {
+            out.end((err) => (err ? reject(err) : resolve(undefined)));
+          });
+        }
+        const actual = hash.digest("hex");
+        if (expected !== actual) {
+          throw new Error("安装包校验失败（SHA256 不匹配），已丢弃");
+        }
+        await rename(partPath, finalPath);
+        set({
+          status: "staging",
+          progress: { received, total: total || received },
+          error: null,
+        });
+        const { stagedPath } = await deps.stageUpdate({
+          kind: resolvedTarget.kind,
+          filePath: finalPath,
+          stageDir,
+          expectedVersion: state.latestVersion ?? "",
+        });
+        stagedInfo = {
+          version: state.latestVersion ?? "",
+          kind: resolvedTarget.kind,
+          targetPath: resolvedTarget.targetPath ?? "",
+          stagedPath,
+          stageRoot: stageDir,
+        };
+        pendingQuitAction = "silent";
+        swapSpawned = false;
+        return set({
+          status: "ready",
+          canAutoInstall: true,
+          background: false,
+          progress: { received, total: total || received },
+          filePath: null,
+          error: null,
+        });
+      } catch (err) {
+        await rm(partPath, { force: true }).catch(() => {});
+        await rm(stageDir, { recursive: true, force: true }).catch(() => {});
+        const aborted = Boolean(downloadAbort?.signal.aborted);
+        if (aborted || background) {
+          set({
+            status: "available",
+            background: false,
+            progress: null,
+            error: null,
+          });
+          if (!aborted && background) {
+            return state;
+          }
+          return state;
+        }
+        set({
+          status: "error",
+          background: false,
+          progress: null,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      } finally {
+        downloadAbort = null;
+      }
+    }
+
     const dir = deps.downloadsDir();
     await mkdir(dir, { recursive: true });
     const finalPath = path.join(dir, safeFileName(asset.name));
@@ -294,6 +613,7 @@ export function createUpdateController(deps) {
     downloadAbort = new AbortController();
     set({
       status: "downloading",
+      background: false,
       progress: { received: 0, total: asset.size },
       error: null,
       filePath: null,
@@ -340,6 +660,7 @@ export function createUpdateController(deps) {
       }
       set({
         status: "downloaded",
+        background: false,
         progress: { received, total: total || received },
         filePath: finalPath,
       });
@@ -350,6 +671,7 @@ export function createUpdateController(deps) {
       const aborted = downloadAbort?.signal.aborted;
       set({
         status: aborted ? "available" : "error",
+        background: false,
         progress: null,
         error: aborted ? null : err instanceof Error ? err.message : String(err),
       });
@@ -357,6 +679,65 @@ export function createUpdateController(deps) {
       return state;
     } finally {
       downloadAbort = null;
+    }
+  }
+
+  async function installAndRestart() {
+    if (state.status !== "ready" || !stagedInfo) {
+      throw new Error("更新尚未准备就绪");
+    }
+    try {
+      await stat(stagedInfo.stagedPath);
+      if (typeof deps.resolveInPlaceTarget === "function") {
+        const freshTarget = await deps.resolveInPlaceTarget();
+        if (!freshTarget?.supported || !freshTarget.targetPath) {
+          throw new Error("当前安装目录不可写，请前往发布页手动更新");
+        }
+        stagedInfo = {
+          ...stagedInfo,
+          targetPath: freshTarget.targetPath,
+        };
+      }
+    } catch (err) {
+      stagedInfo = null;
+      set({
+        status: "error",
+        background: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+    pendingQuitAction = "relaunch";
+    deps.quitApp?.();
+    return state;
+  }
+
+  function applyOnQuit() {
+    if (
+      swapSpawned ||
+      state.status !== "ready" ||
+      !stagedInfo ||
+      typeof deps.spawnSwap !== "function"
+    ) {
+      return false;
+    }
+    swapSpawned = true;
+    try {
+      const logFile =
+        typeof deps.updatesDir === "function"
+          ? path.join(deps.updatesDir(), "last-update.log")
+          : "";
+      deps.spawnSwap({
+        kind: stagedInfo.kind,
+        targetPath: stagedInfo.targetPath,
+        stagedPath: stagedInfo.stagedPath,
+        stageRoot: stagedInfo.stageRoot,
+        relaunch: pendingQuitAction === "relaunch",
+        logFile,
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -374,6 +755,8 @@ export function createUpdateController(deps) {
     getState: () => state,
     check,
     download,
+    installAndRestart,
+    applyOnQuit,
     cancelDownload,
     revealDownloaded,
   };

@@ -651,6 +651,15 @@ export const en: Record<MessageKey, string> = {
   "links.orderSaved": "Order saved",
 
   // UpdateBanner
+  "update.staging": "Preparing update...",
+  "update.stagingHint": "Extracting and verifying the update package.",
+  "update.ready": "Update v{version} ready",
+  "update.readyHint":
+    "Restart now to apply, or it will install automatically when you quit.",
+  "update.restartNow": "Restart to update",
+  "update.restarting": "Restarting...",
+  "update.preparingToast":
+    "Found v{version}; downloading and preparing update",
   "update.downloaded": "Update downloaded",
   "update.failed": "Update failed",
   "update.available": "Update available: v{version}",

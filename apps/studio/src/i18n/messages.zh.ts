@@ -652,6 +652,13 @@ export const zh = {
   "links.orderSaved": "排序已保存",
 
   // UpdateBanner
+  "update.staging": "正在准备更新...",
+  "update.stagingHint": "正在解压并校验安装包完整性。",
+  "update.ready": "新版本 v{version} 已就绪",
+  "update.readyHint": "点击立即重启应用，或在退出时自动静默完成更新。",
+  "update.restartNow": "立即重启更新",
+  "update.restarting": "正在重启...",
+  "update.preparingToast": "发现新版本 v{version}，正在后台下载并准备更新",
   "update.downloaded": "新版本已下载",
   "update.failed": "更新失败",
   "update.available": "发现新版本 v{version}",

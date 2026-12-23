@@ -173,6 +173,12 @@ import { defaultPiAgentDir } from "./agent/pi-config.mjs";
 import { defaultAgentSettingsPath } from "./agent/settings.mjs";
 import { createUpdateController } from "./update-check.mjs";
 import {
+  detectInPlaceTarget,
+  spawnInPlaceSwap,
+  stageLinuxAppImageUpdate,
+  stageMacZipUpdate,
+} from "./update-installer.mjs";
+import {
   createLocalEnrichmentManager,
   contentHash as enrichmentContentHash,
   resolveSummarySource as resolveEnrichmentSummarySource,
@@ -2059,6 +2065,43 @@ function getUpdateController() {
       arch: process.arch,
       appImage: Boolean(process.env.APPIMAGE),
       portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR),
+      resolveInPlaceTarget: () =>
+        detectInPlaceTarget({
+          platform: process.platform,
+          isPackaged: app.isPackaged,
+          execPath: process.execPath,
+          appImagePath: process.env.APPIMAGE,
+        }),
+      updatesDir: () => path.join(app.getPath("userData"), "updates"),
+      stageUpdate: ({ kind, filePath, stageDir, expectedVersion }) => {
+        if (kind === "mac-app") {
+          return stageMacZipUpdate({
+            zipPath: filePath,
+            stageDir,
+            expectedVersion,
+          });
+        }
+        return stageLinuxAppImageUpdate({ filePath });
+      },
+      spawnSwap: ({
+        kind,
+        targetPath,
+        stagedPath,
+        stageRoot,
+        relaunch,
+        logFile,
+      }) =>
+        spawnInPlaceSwap({
+          kind,
+          pid: process.pid,
+          targetPath,
+          stagedPath,
+          stageRoot,
+          relaunch,
+          logFile,
+        }),
+      quitApp: () => app.quit(),
+      autoDownload: true,
       // net.fetch honours the system proxy, which plain fetch does not.
       fetch: (input, init) => net.fetch(input, init),
       downloadsDir: () => app.getPath("downloads"),
@@ -2080,10 +2123,10 @@ function scheduleUpdateChecks() {
   if (!app.isPackaged && process.env.BLOG_STUDIO_UPDATE_CHECK !== "1") return;
   if (process.env.BLOG_STUDIO_UPDATE_CHECK === "0") return;
   setTimeout(() => {
-    void getUpdateController().check();
+    void getUpdateController().check({ background: true });
   }, UPDATE_STARTUP_DELAY_MS);
   updateTimer = setInterval(() => {
-    void getUpdateController().check();
+    void getUpdateController().check({ background: true });
   }, UPDATE_INTERVAL_MS);
 }
 
@@ -3045,9 +3088,14 @@ function registerIpcHandlers() {
   ipcMain.handle("update:getState", async () =>
     getUpdateController().getState(),
   );
-  ipcMain.handle("update:check", async () => getUpdateController().check());
+  ipcMain.handle("update:check", async () =>
+    getUpdateController().check({ background: false }),
+  );
   ipcMain.handle("update:download", async () =>
-    getUpdateController().download(),
+    getUpdateController().download({ background: false }),
+  );
+  ipcMain.handle("update:install", async () =>
+    getUpdateController().installAndRestart(),
   );
   ipcMain.handle("update:cancel", async () =>
     getUpdateController().cancelDownload(),
@@ -9137,6 +9185,7 @@ function cleanupBeforeQuit() {
   quitCleanedUp = true;
   if (updateTimer) clearInterval(updateTimer);
   updateController?.cancelDownload();
+  updateController?.applyOnQuit();
   if (configWatchTimer) {
     clearTimeout(configWatchTimer);
     configWatchTimer = null;

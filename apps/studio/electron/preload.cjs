@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld("studio", {
   getUpdateState: () => ipcRenderer.invoke("update:getState"),
   checkForUpdates: () => ipcRenderer.invoke("update:check"),
   downloadUpdate: () => ipcRenderer.invoke("update:download"),
+  installUpdate: () => ipcRenderer.invoke("update:install"),
   cancelUpdateDownload: () => ipcRenderer.invoke("update:cancel"),
   revealUpdateDownload: () => ipcRenderer.invoke("update:reveal"),
   writeRichClipboard: (payload) =>

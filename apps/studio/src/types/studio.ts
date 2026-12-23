@@ -899,6 +899,8 @@ export type UpdateStatus =
   | "up-to-date"
   | "available"
   | "downloading"
+  | "staging"
+  | "ready"
   | "downloaded"
   | "error";
 
@@ -913,6 +915,8 @@ export interface UpdateState {
   asset: { name: string; size: number } | null;
   progress: { received: number; total: number } | null;
   filePath: string | null;
+  canAutoInstall?: boolean;
+  background?: boolean;
   error: string | null;
   checkedAt: string | null;
 }
@@ -1189,6 +1193,7 @@ export interface StudioApi {
   getUpdateState: () => Promise<UpdateState>;
   checkForUpdates: () => Promise<UpdateState>;
   downloadUpdate: () => Promise<UpdateState>;
+  installUpdate?: () => Promise<UpdateState>;
   cancelUpdateDownload: () => Promise<UpdateState>;
   revealUpdateDownload: () => Promise<UpdateState>;
   writeRichClipboard?: (payload: {
