@@ -39,6 +39,8 @@
     "katex": "^0.19.1",
     "lucide-vue-next": "^1.0.0",
     "mermaid": "^12.4.1",
+    "remark-cjk-friendly": "^2.3.5",
+    "remark-cjk-friendly-gfm-strikethrough": "^2.3.4",
     "typescript": "^5.9.3",
     "vite": "^6.1.1",
     "vite-plugin-vue-devtools": "^8.2.1",

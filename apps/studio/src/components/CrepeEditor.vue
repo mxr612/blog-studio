@@ -137,6 +137,7 @@ import {
   type CitationChipEditPayload,
   type CitationFeatureActions,
 } from "../editor/citation-feature";
+import { createCjkEmphasisFeature } from "../editor/cjk-emphasis-feature";
 import { applyMinimalDocPatch } from "../editor/patch-doc";
 import { createClipboardFeature } from "../editor/clipboard-feature";
 import {
@@ -860,6 +861,8 @@ async function mountEditor(options?: {
       },
     },
   });
+
+  instance.addFeature(createCjkEmphasisFeature());
 
   instance.addFeature(
     createCitationFeature({
