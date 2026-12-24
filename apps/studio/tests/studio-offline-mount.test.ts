@@ -2695,4 +2695,359 @@ describe("App offline and multi-site mount flows", () => {
       activeWrapper.find(".mock-crepe-editor").attributes("data-base-url"),
     ).toBe(siteB.url);
   });
+
+  it("unwraps reactive draft.wechatMeta so bindPostSite passes structuredClone", async () => {
+    const wechatSite = makeSite("wechat://wx123456", {
+      alias: "测试公众号",
+      provider: "wechat",
+      authType: "wechat-openapi",
+      username: "wx123456",
+      features: { posts: true, comments: false, links: false },
+      detectedFeatures: { posts: true, comments: false, links: false },
+      wechat: {
+        authMode: "openapi",
+        appId: "wx123456",
+        defaultAuthor: "编辑部",
+        defaultTheme: "classic",
+        autoSyncDraft: true,
+        hasSecret: true,
+        hasWebSession: false,
+      },
+    });
+    const wechatMeta = {
+      author: "作者甲",
+      theme: "warm" as const,
+      needOpenComment: true,
+      onlyFansCanComment: false,
+      footnoteLinks: true,
+    };
+    const localPost: StudioPostItem = {
+      id: "",
+      docId: "doc_wx_bind_1",
+      siteUrl: null,
+      targetSites: [],
+      siteBindings: [],
+      title: "待绑定公众号文章",
+      summary: "摘要",
+      body: "正文内容",
+      status: "draft",
+      tags: [],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: null,
+      updatedAt: "2026-12-12T00:00:00.000Z",
+      translationStatus: "missing",
+      key: "doc:doc_wx_bind_1",
+      localFilePath: "/tmp/posts/local/wx-bind.md",
+      localFilename: "wx-bind.md",
+      syncState: "local-only",
+      wechatMeta,
+    };
+
+    let clonedPayload: unknown = null;
+    let cloneError: unknown = null;
+    const bindPostSite = vi.fn().mockImplementation(async (payload) => {
+      try {
+        clonedPayload = structuredClone(payload);
+      } catch (err) {
+        cloneError = err;
+        throw err;
+      }
+      return {
+        ok: true,
+        docId: "doc_wx_bind_1",
+        localFilePath: "/tmp/posts/local/wx-bind.md",
+        targetSites: [wechatSite.url],
+        siteBindings: [
+          {
+            siteUrl: wechatSite.url,
+            siteAlias: wechatSite.alias,
+            siteName: wechatSite.alias ?? wechatSite.url,
+            postId: "draft-1",
+            slug: "wx-bind",
+            status: "draft",
+            publishedAt: null,
+            updatedAt: "2026-12-12T00:01:00.000Z",
+            publicPath: "",
+            hasDraft: false,
+            draftUpdatedAt: null,
+            syncState: "synced",
+          },
+        ],
+      };
+    });
+
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([wechatSite])),
+      testConnection: vi.fn().mockResolvedValue({
+        ok: true,
+        baseUrl: wechatSite.url,
+        authType: "wechat-openapi",
+        postCount: 0,
+        features: wechatSite.features,
+      }),
+      listPosts: vi.fn().mockResolvedValue({
+        items: [localPost],
+        localOnly: false,
+        remoteOk: true,
+        authenticated: true,
+        remoteError: null,
+        siteStatuses: [
+          {
+            url: wechatSite.url,
+            alias: wechatSite.alias,
+            name: wechatSite.alias ?? wechatSite.url,
+            authenticated: true,
+            remoteOk: true,
+            remoteError: null,
+            postsEnabled: true,
+          },
+        ],
+        workspaceDir: "/tmp/posts/local",
+      }),
+      readLocalFile: vi.fn().mockResolvedValue({
+        id: "",
+        title: localPost.title,
+        summary: localPost.summary,
+        body: localPost.body,
+        status: "draft",
+        tags: [],
+        publishedAt: null,
+        bibliography: "",
+        citationStyle: "apa",
+      }),
+      saveLocalFile: vi.fn().mockResolvedValue({
+        filePath: localPost.localFilePath,
+        id: null,
+        docId: localPost.docId,
+      }),
+      bindPostSite,
+    });
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const itemBtn = activeWrapper
+      .findAll(".post-item")
+      .find((i) => i.text().includes("待绑定公众号文章"));
+    expect(itemBtn).toBeDefined();
+    await itemBtn!.trigger("click");
+    await flushPromises();
+
+    await activeWrapper.find(".doc-site-add-btn").trigger("click");
+    await flushPromises();
+
+    const checkbox = activeWrapper.find<HTMLInputElement>(
+      '.site-picker-popover input[type="checkbox"]',
+    );
+    expect(checkbox.exists()).toBe(true);
+    await checkbox.setValue(true);
+    await flushPromises();
+
+    expect(bindPostSite).toHaveBeenCalledTimes(1);
+    expect(cloneError).toBeNull();
+    expect(clonedPayload).toMatchObject({
+      siteUrl: wechatSite.url,
+      wechatPayload: {
+        meta: wechatMeta,
+      },
+    });
+  });
+
+  it("unwraps reactive publishModalTarget.wechatMeta when publishing a non-active post to WeChat", async () => {
+    const wechatSite = makeSite("wechat://wx123456", {
+      alias: "测试公众号",
+      provider: "wechat",
+      authType: "wechat-openapi",
+      username: "wx123456",
+      features: { posts: true, comments: false, links: false },
+      detectedFeatures: { posts: true, comments: false, links: false },
+      wechat: {
+        authMode: "openapi",
+        appId: "wx123456",
+        defaultAuthor: "编辑部",
+        defaultTheme: "classic",
+        autoSyncDraft: true,
+        hasSecret: true,
+        hasWebSession: false,
+      },
+    });
+    const post1: StudioPostItem = {
+      id: "",
+      docId: "doc_wx_pub_1",
+      siteUrl: null,
+      targetSites: [],
+      siteBindings: [],
+      title: "当前打开的文章",
+      summary: "",
+      body: "正文 1",
+      status: "draft",
+      tags: [],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: null,
+      updatedAt: "2026-12-12T00:00:00.000Z",
+      translationStatus: "missing",
+      key: "doc:doc_wx_pub_1",
+      localFilePath: "/tmp/posts/local/post-1.md",
+      localFilename: "post-1.md",
+      syncState: "local-only",
+    };
+    const post2Meta = {
+      author: "作者乙",
+      theme: "lapis" as const,
+      needOpenComment: false,
+      onlyFansCanComment: false,
+      footnoteLinks: false,
+    };
+    const post2: StudioPostItem = {
+      id: "",
+      docId: "doc_wx_pub_2",
+      siteUrl: null,
+      targetSites: [],
+      siteBindings: [],
+      title: "非当前公众号文章",
+      summary: "摘要 2",
+      body: "正文 2",
+      status: "draft",
+      tags: [],
+      bibliography: "",
+      citationStyle: "apa",
+      publishedAt: null,
+      updatedAt: "2026-12-12T00:00:00.000Z",
+      translationStatus: "missing",
+      key: "doc:doc_wx_pub_2",
+      localFilePath: "/tmp/posts/local/post-2.md",
+      localFilename: "post-2.md",
+      syncState: "local-only",
+      wechatMeta: post2Meta,
+    };
+
+    let clonedPayload: unknown = null;
+    let cloneError: unknown = null;
+    const publishMulti = vi.fn().mockImplementation(async (payload) => {
+      try {
+        clonedPayload = structuredClone(payload);
+      } catch (err) {
+        cloneError = err;
+        throw err;
+      }
+      return {
+        ok: true,
+        docId: "doc_wx_pub_2",
+        localFilePath: post2.localFilePath,
+        targetSites: [wechatSite.url],
+        siteBindings: [],
+        results: [
+          {
+            siteUrl: wechatSite.url,
+            siteName: wechatSite.alias ?? wechatSite.url,
+            ok: true,
+            status: "published",
+          },
+        ],
+        post: null,
+      };
+    });
+
+    window.studio = makeStudioMock({
+      getConfig: vi.fn().mockResolvedValue(makeConfig([wechatSite])),
+      testConnection: vi.fn().mockResolvedValue({
+        ok: true,
+        baseUrl: wechatSite.url,
+        authType: "wechat-openapi",
+        postCount: 0,
+        features: wechatSite.features,
+      }),
+      listPosts: vi.fn().mockResolvedValue({
+        items: [post1, post2],
+        localOnly: false,
+        remoteOk: true,
+        authenticated: true,
+        remoteError: null,
+        siteStatuses: [
+          {
+            url: wechatSite.url,
+            alias: wechatSite.alias,
+            name: wechatSite.alias ?? wechatSite.url,
+            authenticated: true,
+            remoteOk: true,
+            remoteError: null,
+            postsEnabled: true,
+          },
+        ],
+        workspaceDir: "/tmp/posts/local",
+      }),
+      readLocalFile: vi.fn().mockImplementation(async (filePath: string) => {
+        const match = filePath === post2.localFilePath ? post2 : post1;
+        return {
+          id: "",
+          title: match.title,
+          summary: match.summary,
+          body: match.body,
+          status: "draft",
+          tags: [],
+          publishedAt: null,
+          bibliography: "",
+          citationStyle: "apa",
+        };
+      }),
+      saveLocalFile: vi.fn().mockResolvedValue({
+        filePath: post1.localFilePath,
+        id: null,
+        docId: post1.docId,
+      }),
+      publishMulti,
+    });
+
+    activeWrapper = mount(App, {
+      global: {
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const items = activeWrapper.findAll(".post-item");
+    const firstItem = items.find((i) => i.text().includes("当前打开的文章"));
+    const secondItem = items.find((i) => i.text().includes("非当前公众号文章"));
+    expect(firstItem).toBeDefined();
+    expect(secondItem).toBeDefined();
+
+    await firstItem!.trigger("click");
+    await flushPromises();
+
+    await secondItem!.trigger("contextmenu");
+    await flushPromises();
+
+    const publishMenuItem = activeWrapper
+      .findAll(".context-menu-item")
+      .find((b) => b.text().includes("发布"));
+    expect(publishMenuItem).toBeDefined();
+    await publishMenuItem!.trigger("click");
+    await flushPromises();
+
+    const checkbox = activeWrapper.find<HTMLInputElement>(
+      '.publish-site-row input[type="checkbox"]',
+    );
+    expect(checkbox.exists()).toBe(true);
+    await checkbox.setValue(true);
+    await flushPromises();
+
+    await activeWrapper.find('form button[type="submit"]').trigger("submit");
+    await flushPromises();
+
+    expect(publishMulti).toHaveBeenCalledTimes(1);
+    expect(cloneError).toBeNull();
+    expect(clonedPayload).toMatchObject({
+      docId: "doc_wx_pub_2",
+      siteUrls: [wechatSite.url],
+      wechatPayload: {
+        meta: post2Meta,
+      },
+    });
+  });
 });

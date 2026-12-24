@@ -1117,6 +1117,7 @@ import {
   onMounted,
   reactive,
   ref,
+  toRaw,
   useId,
   watch,
 } from "vue";
@@ -2046,6 +2047,31 @@ function startZoteroPolling() {
   zoteroPollTimer = setInterval(() => {
     void syncActiveZotero({ manual: false });
   }, 30_000);
+}
+
+function toPlainWechatMeta(
+  meta: PostWechatMeta | null | undefined,
+): PostWechatMeta | null {
+  if (!meta) return null;
+  const raw = toRaw(meta);
+  const plain: PostWechatMeta = {};
+  if (typeof raw.author === "string") plain.author = raw.author;
+  if (typeof raw.digest === "string") plain.digest = raw.digest;
+  if (typeof raw.coverImage === "string") plain.coverImage = raw.coverImage;
+  if (typeof raw.theme === "string") plain.theme = raw.theme;
+  if (typeof raw.contentSourceUrl === "string") {
+    plain.contentSourceUrl = raw.contentSourceUrl;
+  }
+  if (typeof raw.needOpenComment === "boolean") {
+    plain.needOpenComment = raw.needOpenComment;
+  }
+  if (typeof raw.onlyFansCanComment === "boolean") {
+    plain.onlyFansCanComment = raw.onlyFansCanComment;
+  }
+  if (typeof raw.footnoteLinks === "boolean") {
+    plain.footnoteLinks = raw.footnoteLinks;
+  }
+  return plain;
 }
 
 function toPlainZoteroBinding(
@@ -3539,7 +3565,7 @@ function captureActiveWechatSyncSnapshot() {
     body: draft.body,
     bibliography: draft.bibliography,
     citationStyle: draft.citationStyle,
-    wechatMeta: draft.wechatMeta ? { ...draft.wechatMeta } : null,
+    wechatMeta: toPlainWechatMeta(draft.wechatMeta),
     existingBindings: draft.siteBindings.map((b) => ({ ...b })),
     originSiteUrl: activePrimarySiteUrl.value || draft.siteUrl || null,
     siteUrls,
@@ -3820,7 +3846,7 @@ function buildActivePublishTarget(): PublishTarget {
     citationStyle: draft.citationStyle,
     hasUnpublishedDraft: draft.hasUnpublishedDraft,
     localFilePath: draft.localFilePath,
-    wechatMeta: draft.wechatMeta ? { ...draft.wechatMeta } : null,
+    wechatMeta: toPlainWechatMeta(draft.wechatMeta),
   };
 }
 
@@ -3892,7 +3918,7 @@ async function bindSiteToDraft(siteUrl: string) {
         wechatPayload = {
           html: rendered.html,
           plainText: rendered.plainText,
-          meta: draft.wechatMeta ?? null,
+          meta: toPlainWechatMeta(draft.wechatMeta),
         };
       }
 
@@ -4312,7 +4338,7 @@ async function resolvePublishTarget(
         ),
         hasUnpublishedDraft: isLiveStatus(localStatus),
         localFilePath: item.localFilePath,
-        wechatMeta: item.wechatMeta ?? null,
+        wechatMeta: toPlainWechatMeta(item.wechatMeta),
       };
     } catch {
       // Fallback to item snapshot
@@ -4366,7 +4392,7 @@ async function resolvePublishTarget(
             isLiveStatus(fresh.status) && (staged || fresh.hasDraft),
           ),
           localFilePath: item.localFilePath,
-          wechatMeta: fresh.wechatMeta ?? item.wechatMeta ?? null,
+          wechatMeta: toPlainWechatMeta(fresh.wechatMeta ?? item.wechatMeta),
         };
       }
     } catch {
@@ -4407,7 +4433,7 @@ async function resolvePublishTarget(
       siteBindings: item.siteBindings,
     }),
     localFilePath: item.localFilePath,
-    wechatMeta: item.wechatMeta ?? null,
+    wechatMeta: toPlainWechatMeta(item.wechatMeta),
   };
 }
 
@@ -4482,7 +4508,7 @@ function persistWechatMetaForDoc(
       .saveWechatPostMeta({
         docId: docId || null,
         localFilePath,
-        wechatMeta: nextMeta,
+        wechatMeta: toPlainWechatMeta(nextMeta) ?? {},
       })
       .catch(() => {});
   }
@@ -4612,7 +4638,7 @@ async function onSyncWechatDraftFromPreview(payload: {
       wechatPayload: {
         html: rendered.html,
         plainText: rendered.plainText,
-        meta: payload.wechatMeta,
+        meta: toPlainWechatMeta(payload.wechatMeta),
         publishMode: "draft",
       },
     });
@@ -4734,7 +4760,7 @@ async function onPublishModalSubmit(payload: {
         }
       | undefined;
     if (hasWechatSelected) {
-      const effectiveWechatMeta = liveTarget.wechatMeta ?? null;
+      const effectiveWechatMeta = toPlainWechatMeta(liveTarget.wechatMeta);
       const renderedWechat = await renderStudioPostForWechat({
         title: liveTarget.title.trim(),
         body: sentBody,
@@ -4777,7 +4803,7 @@ async function onPublishModalSubmit(payload: {
       publishedAt: payload.publishedAt,
       bibliography: liveTarget.bibliography,
       citationStyle: liveTarget.citationStyle,
-      siteUrls: payload.siteUrls,
+      siteUrls: [...payload.siteUrls],
       existingBindings: liveTarget.siteBindings.map((b) => ({
         siteUrl: b.siteUrl,
         postId: b.postId,
@@ -6093,7 +6119,7 @@ async function syncWechatDraftsNow(opts?: {
         body: snap.body,
         bibliography: snap.bibliography,
         citationStyle: snap.citationStyle,
-        siteUrls: snap.siteUrls,
+        siteUrls: [...snap.siteUrls],
         existingBindings: snap.existingBindings.map((b) => ({
           siteUrl: b.siteUrl,
           postId: b.postId,
@@ -6107,7 +6133,7 @@ async function syncWechatDraftsNow(opts?: {
         wechatPayload: {
           html: rendered.html,
           plainText: rendered.plainText,
-          meta: snap.wechatMeta,
+          meta: toPlainWechatMeta(snap.wechatMeta),
           publishMode: "draft",
         },
         force: Boolean(opts?.force),
