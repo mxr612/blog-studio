@@ -241,6 +241,15 @@
           <span>{{ t("posts.wechatPreviewBtn") }}</span>
         </button>
         <button
+          class="btn btn-quiet btn-sm topbar-wechat-btn"
+          :class="{ active: exportModalOpen }"
+          type="button"
+          :title="t('posts.exportTitle')"
+          @click="openExportModal()"
+        >
+          <span>{{ t("posts.exportBtn") }}</span>
+        </button>
+        <button
           class="btn btn-quiet btn-sm topbar-mode-btn"
           :class="{ active: sourceMode }"
           type="button"
@@ -741,6 +750,14 @@
         >
           {{ t("posts.publishEllipsis") }}
         </button>
+        <button
+          class="context-menu-item"
+          type="button"
+          role="menuitem"
+          @click="openExportModal(contextMenu.item)"
+        >
+          {{ t("posts.exportEllipsis") }}
+        </button>
         <template
           v-for="section in contextMenuSections"
           :key="section.siteUrl"
@@ -1111,6 +1128,26 @@
         @open-publish="onPublishFromWechatPreview"
         @toast="(m, k) => emit('toast', m, k)"
       />
+
+      <ExportModal
+        :open="exportModalOpen"
+        :title="exportModalTarget?.title ?? draft.title"
+        :summary="exportModalTarget?.summary ?? draft.summary"
+        :body="exportModalTarget?.body ?? draft.body"
+        :tags="exportModalTarget?.tags ?? draft.tags"
+        :status="exportModalTarget?.status ?? draft.status"
+        :slug="draft.slug"
+        :published-at="exportModalTarget?.publishedAt ?? draft.publishedAt"
+        :updated-at="draft.updatedAt"
+        :bibliography="exportModalTarget?.bibliography ?? draft.bibliography"
+        :citation-style="exportModalTarget?.citationStyle ?? draft.citationStyle"
+        :base-url="exportModalBaseUrl"
+        :local-file-path="exportModalTarget?.localFilePath ?? draft.localFilePath"
+        :initial-theme="draft.wechatMeta?.theme"
+        :exclude-from-rss="exportModalTarget?.excludeFromRss ?? draft.excludeFromRss"
+        @close="closeExportModal"
+        @toast="(m, k) => emit('toast', m, k)"
+      />
     </Teleport>
   </WorkspaceShell>
 </template>
@@ -1164,6 +1201,7 @@ import CrepeEditor, {
   type HeadingItem,
 } from "./CrepeEditor.vue";
 import EditorFindBar from "./EditorFindBar.vue";
+import ExportModal from "./ExportModal.vue";
 import MarkdownSourceEditor from "./MarkdownSourceEditor.vue";
 import PublishModal from "./PublishModal.vue";
 import ReferencesPanel from "./ReferencesPanel.vue";
@@ -1490,6 +1528,8 @@ const publishModalResults = ref<PublishMultiSiteResult[] | null>(null);
 const wechatPreviewOpen = ref(false);
 const wechatPreviewFromPublish = ref(false);
 const syncingWechatPreviewDraft = ref(false);
+const exportModalOpen = ref(false);
+const exportModalTarget = ref<PublishTarget | null>(null);
 let addSiteSource: "picker" | "modal" | null = null;
 const nowMs = ref(Date.now());
 
@@ -4573,6 +4613,44 @@ function onWechatPreviewMetaChange(nextMeta: PostWechatMeta) {
   }
 }
 
+const exportModalBaseUrl = computed(() => {
+  const target = exportModalTarget.value;
+  if (target) {
+    if (target.siteUrl && !isWechatSiteUrl(target.siteUrl)) {
+      return target.siteUrl;
+    }
+    const blogBinding = target.siteBindings.find(
+      (b) => !isWechatSiteUrl(b.siteUrl),
+    );
+    if (blogBinding?.siteUrl) return blogBinding.siteUrl;
+  }
+  return activePrimarySiteUrl.value || null;
+});
+
+async function openExportModal(explicitItem?: StudioPostItem) {
+  closeContextMenu();
+  sitePickerOpen.value = false;
+  try {
+    const target = explicitItem
+      ? await resolvePublishTarget(explicitItem)
+      : hasActiveDoc.value
+        ? buildActivePublishTarget()
+        : null;
+    if (!target) return;
+    exportModalTarget.value = target;
+    exportModalOpen.value = true;
+  } catch (err) {
+    if (!isAuthError(err)) {
+      emit("toast", err instanceof Error ? err.message : String(err), "error");
+    }
+  }
+}
+
+function closeExportModal() {
+  exportModalOpen.value = false;
+  exportModalTarget.value = null;
+}
+
 function onOpenWechatPreviewFromPublish() {
   wechatPreviewFromPublish.value = true;
   publishModalOpen.value = false;
@@ -7323,6 +7401,8 @@ onMounted(() => {
       else if (cmd === "save-local") void flushAndSyncNow();
       else if (cmd === "push-remote" && hasActiveDoc.value) {
         void openPublishModal();
+      } else if (cmd === "export" && hasActiveDoc.value) {
+        void openExportModal();
       } else if (cmd === "find" && hasActiveDoc.value) {
         openFindBar();
       }

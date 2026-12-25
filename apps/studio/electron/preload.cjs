@@ -201,6 +201,16 @@ contextBridge.exposeInMainWorld("studio", {
   migrateAgentDoc: (payload) => ipcRenderer.invoke("agent:migrateDoc", payload),
   syncAgentLiveDocument: (payload) =>
     ipcRenderer.invoke("agent:syncLiveDocument", payload),
+  exportSaveFile: (payload) => ipcRenderer.invoke("export:saveFile", payload),
+  exportRenderLongImage: (payload) =>
+    ipcRenderer.invoke("export:renderLongImage", payload),
+  exportRenderCards: (payload) =>
+    ipcRenderer.invoke("export:renderCards", payload),
+  exportRenderPdf: (payload) => ipcRenderer.invoke("export:renderPdf", payload),
+  exportFetchImageDataUrl: (payload) =>
+    ipcRenderer.invoke("export:fetchImageDataUrl", payload),
+  exportRevealPath: (targetPath) =>
+    ipcRenderer.invoke("export:revealPath", targetPath),
   getPathForFile: (file) => {
     try {
       return typeof webUtils?.getPathForFile === "function"

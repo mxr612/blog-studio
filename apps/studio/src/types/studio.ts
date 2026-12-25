@@ -1197,6 +1197,61 @@ export interface StudioApi {
   }) => Promise<{ url: string; offline?: boolean; stagedLocal?: boolean }>;
   setActiveDraft: (draft: ActiveDraftMirror | null) => Promise<{ ok: boolean }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
+  exportSaveFile?: (payload: {
+    defaultFilename: string;
+    filters: Array<{ name: string; extensions: string[] }>;
+    data: string;
+    encoding?: "utf8" | "base64";
+  }) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    byteLength?: number;
+  }>;
+  exportRenderLongImage?: (payload: {
+    html: string;
+    width: number;
+    scale: 1 | 2;
+    mode: "save" | "clipboard";
+    defaultFilename?: string;
+  }) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    width?: number;
+    height?: number;
+    byteLength?: number;
+  }>;
+  exportRenderCards?: (payload: {
+    html: string;
+    baseName: string;
+    cardWidth: number;
+    scale: 1 | 2;
+  }) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    dirPath?: string;
+    filePaths?: string[];
+    count?: number;
+  }>;
+  exportRenderPdf?: (payload: {
+    html: string;
+    defaultFilename: string;
+    pageSize: "A4" | "Letter";
+    margins: { top: number; bottom: number; left: number; right: number };
+    showPageNumbers: boolean;
+    footerText?: string;
+  }) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    byteLength?: number;
+  }>;
+  exportFetchImageDataUrl?: (payload: {
+    url: string;
+    localFilePath?: string | null;
+  }) => Promise<{ ok: boolean; dataUrl?: string; mime?: string }>;
+  exportRevealPath?: (targetPath: string) => Promise<{ ok: boolean }>;
   getUpdateState: () => Promise<UpdateState>;
   checkForUpdates: () => Promise<UpdateState>;
   downloadUpdate: () => Promise<UpdateState>;

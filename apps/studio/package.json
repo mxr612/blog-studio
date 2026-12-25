@@ -34,6 +34,7 @@
     "@types/node": "^22.15.0",
     "@vitejs/plugin-vue": "^6.1.1",
     "citeproc": "^2.4.63",
+    "docx": "^9.20.0",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "katex": "^0.19.1",

@@ -46,11 +46,13 @@ export interface WechatRenderOptions {
   visualMap?:
     | Record<
         string,
-        { src: string; width?: number; height?: number; baselineOffset?: number }
+        | { src: string; width?: number; height?: number; baselineOffset?: number }
+        | { html: string }
       >
     | Map<
         string,
-        { src: string; width?: number; height?: number; baselineOffset?: number }
+        | { src: string; width?: number; height?: number; baselineOffset?: number }
+        | { html: string }
       >;
   citationLabels?: Map<string, string> | ((raw: string) => string);
   referencesHtml?: string[];

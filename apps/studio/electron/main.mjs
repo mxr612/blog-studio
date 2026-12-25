@@ -168,6 +168,7 @@ import {
   matchSiteLocalsForRemote,
 } from "./local-post-dedup.mjs";
 import { createWritingAgentCoordinator } from "./agent/coordinator.mjs";
+import { registerExportIpcHandlers } from "./export.mjs";
 import { applyHeadlessBridgePatch } from "./bridge-patch.mjs";
 import { defaultPiAgentDir } from "./agent/pi-config.mjs";
 import { defaultAgentSettingsPath } from "./agent/settings.mjs";
@@ -2184,6 +2185,11 @@ function registerAppMenu() {
           label: mT("menu.publish"),
           accelerator: "CmdOrCtrl+Shift+S",
           click: () => sendCmd("push-remote"),
+        },
+        {
+          label: mT("menu.export"),
+          accelerator: "CmdOrCtrl+Shift+E",
+          click: () => sendCmd("export"),
         },
         ...(process.platform !== "darwin" ? [{ role: "quit" }] : []),
       ],
@@ -9015,6 +9021,19 @@ function registerIpcHandlers() {
       String(payload?.docKey ?? ""),
       payload?.document ?? {},
     );
+  });
+
+  registerExportIpcHandlers({
+    ipcMain,
+    BrowserWindow,
+    dialog,
+    clipboard,
+    ClipboardItem,
+    nativeImage,
+    shell,
+    getMainWindow: () => mainWindow,
+    getWorkspaceRoot,
+    getLocalWorkspaceDir,
   });
 }
 

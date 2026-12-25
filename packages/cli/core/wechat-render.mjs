@@ -1273,7 +1273,13 @@ function resolveRenderImageSrc(rawSrc, ctx) {
  */
 function lookupVisualAsset(key, ctx) {
   const hit = lookupMapOrRecord(ctx.visualMap, key);
-  if (!hit || typeof hit !== "object" || typeof hit.src !== "string") {
+  if (!hit || typeof hit !== "object") {
+    return null;
+  }
+  if (typeof hit.html === "string" && hit.html.trim()) {
+    return { html: hit.html };
+  }
+  if (typeof hit.src !== "string") {
     return null;
   }
   const src = hit.src.trim();
@@ -1625,12 +1631,14 @@ function renderInline(text, ctx) {
       if (found > i + 1) {
         const expr = text.slice(i + 1, found).trim();
         if (expr) {
-          const simpleHtml = renderSimpleInlineLatexHtml(expr);
-          if (simpleHtml) {
-            html += simpleHtml;
+          const visual = lookupVisualAsset(`latex-inline:${expr}`, ctx);
+          if (visual?.html) {
+            html += `<span data-blog-studio-math="inline" style="display:inline-block;vertical-align:baseline;">${visual.html}</span>`;
           } else {
-            const visual = lookupVisualAsset(`latex-inline:${expr}`, ctx);
-            if (visual) {
+            const simpleHtml = renderSimpleInlineLatexHtml(expr);
+            if (simpleHtml) {
+              html += simpleHtml;
+            } else if (visual?.src) {
               ctx.imageUrls.push(visual.src);
               const cssWidth =
                 typeof visual.width === "number" && visual.width > 0
@@ -1989,7 +1997,10 @@ function renderBlockLatexSection(tex, ctx) {
   const t = ctx.theme;
   const visual = lookupVisualAsset(`latex:${tex}`, ctx);
   ctx.plainParts.push(`$$${tex}$$`);
-  if (visual) {
+  if (visual?.html) {
+    return `<section data-blog-studio-figure="1" data-blog-studio-math="block" style="margin:18px 0;text-align:center;overflow-x:auto;">${visual.html}</section>`;
+  }
+  if (visual?.src) {
     ctx.imageUrls.push(visual.src);
     const cssWidth =
       typeof visual.width === "number" && visual.width > 0
@@ -2046,7 +2057,14 @@ function renderBlocks(lines, ctx) {
       if (lowerLang === "mermaid") {
         const normalized = rawCode.trim();
         const visual = lookupVisualAsset(`mermaid:${normalized}`, ctx);
-        if (visual) {
+        if (visual?.html) {
+          ctx.plainParts.push("[流程图]");
+          chunks.push(
+            `<section data-blog-studio-figure="1" data-blog-studio-mermaid="1" style="margin:18px 0;text-align:center;">${visual.html}</section>`,
+          );
+          continue;
+        }
+        if (visual?.src) {
           ctx.imageUrls.push(visual.src);
           ctx.plainParts.push("[流程图]");
           const cssWidth =
@@ -2333,7 +2351,7 @@ export function renderWechatArticleHtml(markdown, options = {}) {
           `<p style="margin:6px 0;font-size:13px;line-height:1.65;color:${theme.muted};">${entryHtml}</p>`,
       )
       .join("");
-    bodyHtml += `<section style="margin:28px 0 12px;padding-top:16px;border-top:1px solid ${theme.border};"><h3 style="margin:0 0 10px;font-size:14px;font-weight:700;color:${theme.text};">${escapeHtml(refHeading)}</h3>${items}</section>`;
+    bodyHtml += `<section data-blog-studio-references="1" style="margin:28px 0 12px;padding-top:16px;border-top:1px solid ${theme.border};"><h3 style="margin:0 0 10px;font-size:14px;font-weight:700;color:${theme.text};">${escapeHtml(refHeading)}</h3>${items}</section>`;
   }
 
   if (ctx.footnotes.length > 0) {
@@ -2343,7 +2361,7 @@ export function renderWechatArticleHtml(markdown, options = {}) {
           `<p style="margin:4px 0;font-size:12.5px;line-height:1.6;color:${theme.muted};word-break:break-all;"><span style="color:${theme.accent};font-weight:600;">[${f.index}]</span> ${escapeHtml(f.label)}: ${escapeHtml(f.url)}</p>`,
       )
       .join("");
-    bodyHtml += `<section style="margin:28px 0 8px;padding-top:14px;border-top:1px solid ${theme.border};"><h3 style="margin:0 0 8px;font-size:13.5px;font-weight:700;color:${theme.muted};">参考链接</h3>${footnoteItems}</section>`;
+    bodyHtml += `<section data-blog-studio-footnotes="1" style="margin:28px 0 8px;padding-top:14px;border-top:1px solid ${theme.border};"><h3 style="margin:0 0 8px;font-size:13.5px;font-weight:700;color:${theme.muted};">参考链接</h3>${footnoteItems}</section>`;
     for (const f of ctx.footnotes) {
       ctx.plainParts.push(`[${f.index}] ${f.label}: ${f.url}`);
     }
