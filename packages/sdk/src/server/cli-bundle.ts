@@ -7,7 +7,7 @@ import {
 } from "../protocol/index.js";
 
 export const DEFAULT_CLI_VERSION_META: CliVersionInfo = {
-  version: "3.3.2",
+  version: "3.4.0",
   protocolVersion: 3,
   minCliVersion: "3.0.0",
   capabilities: [

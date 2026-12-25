@@ -12,7 +12,7 @@ use DateTimeZone;
  */
 final class BlogHelper
 {
-    public const CLI_VERSION = '3.3.2';
+    public const CLI_VERSION = '3.4.0';
     public const MIN_CLI_VERSION = '3.0.0';
     public const PROTOCOL_VERSION = 3;
 

@@ -87,7 +87,7 @@ async function runConformanceSuite(baseUrl: string, token: string) {
 
   // 1. Manifest + protocol version headers
   const manifest = await admin.getCliManifest();
-  expect(manifest.version).toBe("3.3.2");
+  expect(manifest.version).toBe("3.4.0");
   expect(manifest.protocolVersion).toBe(3);
   expect(manifest.minCliVersion).toBe("3.0.0");
   expect(manifest.capabilities).toContain("posts.clientTranslations");
@@ -98,7 +98,7 @@ async function runConformanceSuite(baseUrl: string, token: string) {
     links: true,
   });
   expect(admin.serverVersionInfo()?.protocolVersion).toBe(3);
-  expect(admin.serverVersionInfo()?.cliVersion).toBe("3.3.2");
+  expect(admin.serverVersionInfo()?.cliVersion).toBe("3.4.0");
 
   // 2. Create draft -> deferred draft slug -> publish with citation frontmatter -> stage draft -> discard -> update
   const draft = await admin.createPost({

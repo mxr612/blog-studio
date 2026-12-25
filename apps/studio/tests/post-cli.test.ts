@@ -4557,7 +4557,7 @@ describe("CLI commands integration", () => {
       if (url.pathname === "/api/admin/cli/manifest") {
         return new Response(
           JSON.stringify({
-            version: "3.3.2",
+            version: "3.4.0",
             protocolVersion: 3,
             minCliVersion: "3.0.0",
             features: { posts: true, comments: true, links: true },
