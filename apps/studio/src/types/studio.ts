@@ -124,6 +124,7 @@ export interface PostSiteBinding {
   postId: string;
   slug: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   publishedAt: string | null;
   updatedAt: string;
   publicPath: string;
@@ -151,6 +152,7 @@ export interface ExistingPostBindingInput {
   postId: string;
   slug?: string;
   status?: PostStatus;
+  excludeFromRss?: boolean;
   publishedAt?: string | null;
   publicPath?: string;
   updatedAt?: string;
@@ -218,6 +220,7 @@ export interface PublishMultiPayload {
   summary?: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   timeMode: PublishTimeMode;
   publishedAt: string | null;
@@ -369,6 +372,7 @@ export interface StudioPostItem {
   summary: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   bibliography?: string | null;
   citationStyle?: CitationStyle | null;
@@ -505,6 +509,7 @@ export interface ActiveDraftMirror {
   summary: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   publishedAt: string | null;
   hasUnpublishedDraft?: boolean;
@@ -1101,6 +1106,7 @@ export interface StudioApi {
     summary?: string;
     body: string;
     status: PostStatus;
+    excludeFromRss?: boolean;
     tags: string[];
     publishedAt: string | null;
     hasPublishedAt: boolean;
@@ -1172,6 +1178,7 @@ export interface StudioApi {
       summary: string;
       body: string;
       status: PostStatus;
+      excludeFromRss?: boolean;
       tags: string[];
       publishedAt: string | null;
       bibliography?: string | null;

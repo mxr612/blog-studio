@@ -1062,6 +1062,13 @@
         :site-bindings="publishModalTarget?.siteBindings ?? []"
         :focus-site-url="publishModalTarget?.focusSiteUrl ?? null"
         :current-status="publishModalTarget?.status ?? draft.status"
+        :current-exclude-from-rss="
+          Boolean(
+            publishModalTarget
+              ? publishModalTarget.excludeFromRss
+              : draft.excludeFromRss,
+          )
+        "
         :current-published-at="
           publishModalTarget?.publishedAt ?? draft.publishedAt
         "
@@ -1459,6 +1466,7 @@ interface PublishTarget {
   summary: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   publishedAt: string | null;
   bibliography: string;
@@ -1549,6 +1557,7 @@ const draft = reactive({
   summary: "",
   body: "",
   status: "draft" as PostStatus,
+  excludeFromRss: false,
   tags: [] as string[],
   publishedAt: null as string | null,
   hasPublishedAt: false,
@@ -1765,10 +1774,14 @@ function boundSiteChipStatusText(b: PostSiteBinding): string {
       : t("common.draftBox");
   }
   const base = statusLabel(b.status, b.publishedAt);
-  if (isLiveStatus(b.status) && state.dashed) {
-    return t("posts.statusWithDraft", { base });
+  const withDraft =
+    isLiveStatus(b.status) && state.dashed
+      ? t("posts.statusWithDraft", { base })
+      : base;
+  if (b.status === "published" && b.excludeFromRss) {
+    return `${withDraft} · ${t("common.noRss")}`;
   }
-  return base;
+  return withDraft;
 }
 
 function boundSiteChipTooltip(b: PostSiteBinding): string {
@@ -1842,7 +1855,9 @@ function itemSiteBadges(item: StudioPostItem): {
         title: siteChipTooltip(
           label,
           state,
-          statusLabel(b.status, b.publishedAt),
+          b.status === "published" && b.excludeFromRss
+            ? `${statusLabel(b.status, b.publishedAt)} · ${t("common.noRss")}`
+            : statusLabel(b.status, b.publishedAt),
         ),
       };
     }),
@@ -2548,6 +2563,7 @@ function resetEditorState() {
   draft.summary = "";
   draft.body = "";
   draft.status = "draft";
+  draft.excludeFromRss = false;
   draft.tags = [];
   tagInput.value = "";
   draft.publishedAt = null;
@@ -2621,6 +2637,7 @@ interface DocSnapshot {
   summary: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   publishedAt: string | null;
   bibliography: string;
@@ -2645,6 +2662,7 @@ function captureDocSnapshot(): DocSnapshot {
     summary: draft.summary,
     body: draft.body,
     status: draft.status,
+    excludeFromRss: draft.excludeFromRss,
     tags: [...draft.tags],
     publishedAt: draft.publishedAt,
     bibliography: draft.bibliography,
@@ -2677,6 +2695,9 @@ function buildLocalSavePayload(snap: DocSnapshot, filePath: string | null) {
       summary: snap.summary,
       body: snap.body,
       status: snap.status,
+      ...(snap.excludeFromRss !== undefined
+        ? { excludeFromRss: snap.excludeFromRss }
+        : {}),
       tags: [...snap.tags],
       publishedAt: snap.publishedAt,
       bibliography: snap.bibliography,
@@ -3450,6 +3471,7 @@ function loadDraftFromItem(
   draft.summary = effectiveSummary;
   draft.body = effectiveBody;
   draft.status = status;
+  draft.excludeFromRss = Boolean(item.excludeFromRss);
   draft.tags = [...effectiveTags];
   tagInput.value = "";
   draft.publishedAt = effectivePublishedAt;
@@ -3840,6 +3862,7 @@ function buildActivePublishTarget(): PublishTarget {
     summary: draft.summary,
     body: currentBody,
     status: draft.status,
+    excludeFromRss: draft.excludeFromRss,
     tags: [...draft.tags],
     publishedAt: draft.publishedAt,
     bibliography: draft.bibliography,
@@ -4112,6 +4135,7 @@ async function requestUnbindSite(
       draft.slug = primary?.slug ?? "";
       draft.publicPath = primary?.publicPath ?? "";
       draft.status = res.status ?? primary?.status ?? "draft";
+      draft.excludeFromRss = Boolean(primary?.excludeFromRss);
       draft.publishedAt = res.publishedAt ?? primary?.publishedAt ?? null;
       draft.targetSites = resolveEffectiveTargetSites({
         targetSites: res.targetSites,
@@ -4330,6 +4354,7 @@ async function resolvePublishTarget(
         summary: local.summary ?? item.summary ?? "",
         body: local.body,
         status: localStatus,
+        excludeFromRss: Boolean(item.excludeFromRss),
         tags: [...(local.tags ?? item.tags)],
         publishedAt: local.publishedAt ?? item.publishedAt ?? null,
         bibliography: local.bibliography ?? item.bibliography ?? "",
@@ -4377,6 +4402,7 @@ async function resolvePublishTarget(
               : (fresh.summary ?? item.summary ?? ""),
           body: staged ? staged.body : (fresh.body ?? ""),
           status: fresh.status,
+          excludeFromRss: Boolean(fresh.excludeFromRss),
           tags: [...(staged ? staged.tags : (fresh.tags ?? []))],
           publishedAt: staged ? staged.publishedAt : (fresh.publishedAt ?? null),
           bibliography:
@@ -4414,6 +4440,7 @@ async function resolvePublishTarget(
         : (item.summary ?? ""),
     body: staged ? staged.body : (item.body ?? ""),
     status: item.status,
+    excludeFromRss: Boolean(item.excludeFromRss),
     tags: [...(staged ? staged.tags : (item.tags ?? []))],
     publishedAt: staged ? staged.publishedAt : (item.publishedAt ?? null),
     bibliography:
@@ -4703,6 +4730,7 @@ async function onSyncWechatDraftFromPreview(payload: {
 async function onPublishModalSubmit(payload: {
   siteUrls: string[];
   status: "published" | "hidden";
+  excludeFromRss: boolean;
   timeMode: PublishTimeMode;
   publishedAt: string | null;
   wechatPublishMode?: WechatPublishMode;
@@ -4798,6 +4826,7 @@ async function onPublishModalSubmit(payload: {
       summary: liveTarget.summary,
       body: sentBody,
       status: payload.status,
+      excludeFromRss: payload.excludeFromRss,
       tags: [...liveTarget.tags],
       timeMode: payload.timeMode,
       publishedAt: payload.publishedAt,
@@ -4904,6 +4933,7 @@ async function onPublishModalSubmit(payload: {
         draft.slug = res.post.slug;
         draft.siteUrl = res.post.siteUrl ?? draft.siteUrl;
         draft.status = res.post.status;
+        draft.excludeFromRss = Boolean(res.post.excludeFromRss);
         draft.publishedAt = res.post.publishedAt ?? null;
         draft.hasPublishedAt = false;
         draft.publicPath = res.post.publicPath;
@@ -4930,6 +4960,10 @@ async function onPublishModalSubmit(payload: {
         targetSites: res.targetSites,
         siteBindings: res.siteBindings,
         status: res.post?.status ?? publishModalTarget.value.status,
+        excludeFromRss:
+          res.post?.excludeFromRss !== undefined
+            ? Boolean(res.post.excludeFromRss)
+            : Boolean(publishModalTarget.value.excludeFromRss),
         publishedAt: res.post?.publishedAt ?? publishModalTarget.value.publishedAt,
         localFilePath: res.localFilePath,
       };
@@ -5350,6 +5384,7 @@ async function refreshList(
                 incoming.citationStyle,
               );
               draft.status = match.status;
+              draft.excludeFromRss = Boolean(match.excludeFromRss);
               draft.publishedAt = effectivePublishedAt;
               externalNotice.value = null;
               if (bodyChanged) {
@@ -6603,6 +6638,7 @@ async function reloadFromExternal(
     draft.summary = local.summary ?? draft.summary;
     draft.body = incoming.body;
     draft.status = local.status ?? draft.status;
+    draft.excludeFromRss = Boolean(draft.excludeFromRss);
     draft.tags = [...incoming.tags];
     draft.publishedAt = local.publishedAt ?? draft.publishedAt;
     draft.bibliography = incoming.bibliography;
@@ -6754,6 +6790,7 @@ function buildActiveDraftMirrorSnapshot(): ActiveDraftMirror {
     summary: draft.summary,
     body: draft.body,
     status: draft.status,
+    excludeFromRss: draft.excludeFromRss,
     tags: [...draft.tags],
     publishedAt: draft.publishedAt,
     bibliography: draft.bibliography,
@@ -6832,6 +6869,9 @@ async function applyRendererBridgeDraftPatch(patch: Record<string, unknown>) {
       patch.status === "hidden")
   ) {
     draft.status = patch.status;
+  }
+  if (typeof patch.excludeFromRss === "boolean") {
+    draft.excludeFromRss = patch.excludeFromRss;
   }
   if (Array.isArray(patch.tags)) {
     draft.tags = patch.tags.map((t) => String(t).trim()).filter(Boolean);

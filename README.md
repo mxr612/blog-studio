@@ -44,7 +44,7 @@ blog-studio studio patch \
 ### Publish to multiple blogs and WeChat Official Accounts
 
 - Manage several independent sites in one workspace, each with its own local Markdown mirror and fast-forward remote sync.
-- Stage drafts on already-published posts so readers keep seeing the live version until you promote your edits; schedule future publish dates or keep unlisted (`hidden`) link-only posts.
+- Stage drafts on already-published posts so readers keep seeing the live version until you promote your edits; schedule future publish dates, keep published posts out of RSS feeds (`excludeFromRss`), or keep unlisted (`hidden`) link-only posts.
 - **WeChat Official Accounts** — Connect via QR-code web login (works for uncertified personal subscription accounts as well as enterprise accounts) or Official OpenAPI (with an optional HTTPS IP-whitelist relay). Preview inside a two-column phone frame across five themes (`classic`, `lapis`, `warm`, `minimal`, `academic`) with rendered KaTeX formulas, Mermaid diagrams, and citations, then auto-sync to your WeChat draft box or publish from the CLI.
 
 ![Blog Studio WeChat Official Account two-column phone preview with theme switcher and draft-box sync](./docs/images/studio-wechat-preview.png)

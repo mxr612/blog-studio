@@ -213,6 +213,7 @@ function createMockAdminApi(
         summary: inputBody.summary ?? "",
         body: inputBody.body,
         status: inputBody.status,
+        excludeFromRss: Boolean(inputBody.excludeFromRss),
         tags: inputBody.tags ?? [],
         ...(inputBody.bibliography !== undefined
           ? { bibliography: inputBody.bibliography }
@@ -271,6 +272,10 @@ function createMockAdminApi(
           summary: inputBody.summary ?? "",
           body: inputBody.body,
           status: inputBody.status,
+          excludeFromRss:
+            inputBody.excludeFromRss !== undefined
+              ? Boolean(inputBody.excludeFromRss)
+              : Boolean(current.excludeFromRss),
           tags: inputBody.tags ?? [],
           ...(inputBody.bibliography !== undefined
             ? { bibliography: inputBody.bibliography }
@@ -4640,5 +4645,149 @@ describe("CLI commands integration", () => {
     expect(sitesRes.code).toBe(0);
     expect(sitesRes.out).toContain("bearer (admin)");
     expect(sitesRes.out).not.toContain(issuedKey);
+  });
+
+  it("supports excludeFromRss flags, list filtering, frontmatter round-trip, and sync hash stability", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "post-cli-norss-"));
+    tempDirs.push(dir);
+    const mock = createMockAdminApi({ initialPosts: [] });
+    const env = {
+      POST_CLI_URL: "https://example.test",
+      POST_CLI_TOKEN: "secret-api-token",
+    };
+
+    const created = await execCli(
+      [
+        "create",
+        "--title",
+        "Quiet Post",
+        "--body",
+        "Visible on web, omitted from RSS.",
+        "--status",
+        "published",
+        "--exclude-from-rss",
+        "--json",
+      ],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(created.code).toBe(0);
+    const createdJson = JSON.parse(created.out);
+    expect(createdJson.post).toMatchObject({
+      status: "published",
+      excludeFromRss: true,
+    });
+    const postId = createdJson.post.id as string;
+
+    const normal = await execCli(
+      [
+        "create",
+        "--title",
+        "Normal Post",
+        "--body",
+        "Included in RSS.",
+        "--status",
+        "published",
+        "--json",
+      ],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(normal.code).toBe(0);
+
+    const listExcluded = await execCli(
+      ["list", "--exclude-from-rss", "--json"],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(listExcluded.code).toBe(0);
+    expect(JSON.parse(listExcluded.out).posts.map((p: { id: string }) => p.id)).toEqual([postId]);
+
+    const listExcludedText = await execCli(["list", "--exclude-from-rss"], {
+      cwd: dir,
+      env,
+      fetchImpl: mock.fetchImpl,
+    });
+    expect(listExcludedText.code).toBe(0);
+    expect(listExcludedText.out).toContain("[no-rss]");
+
+    const listConflict = await execCli(
+      ["list", "--exclude-from-rss", "--no-exclude-from-rss", "--json"],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(listConflict.code).toBe(2);
+
+    const pullDir = path.join(dir, "pulled");
+    const pulled = await execCli(
+      ["pull", postId, "--dir", pullDir, "--json"],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(pulled.code).toBe(0);
+    const pulledFile = JSON.parse(pulled.out).written[0].file as string;
+    const pulledRaw = await readFile(pulledFile, "utf8");
+    expect(pulledRaw).toContain("excludeFromRss: true");
+
+    // Verify normal post omits excludeFromRss from frontmatter and sync hash stays identical
+    const normalId = JSON.parse(normal.out).post.id as string;
+    const pulledNormal = await execCli(
+      ["pull", normalId, "--dir", pullDir, "--json"],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(pulledNormal.code).toBe(0);
+    const normalRaw = await readFile(
+      JSON.parse(pulledNormal.out).written[0].file as string,
+      "utf8",
+    );
+    expect(normalRaw).not.toContain("excludeFromRss");
+
+    const extractedNoRss = extractPostFromMarkdown(pulledRaw);
+    expect(extractedNoRss.excludeFromRss).toBe(true);
+    expect(
+      computePostSyncHash({ title: "A", body: "B", status: "published", tags: [] }),
+    ).toBe(
+      computePostSyncHash({
+        title: "A",
+        body: "B",
+        status: "published",
+        excludeFromRss: false,
+        tags: [],
+      }),
+    );
+    expect(
+      computePostSyncHash({
+        title: "A",
+        body: "B",
+        status: "published",
+        excludeFromRss: true,
+        tags: [],
+      }),
+    ).not.toBe(
+      computePostSyncHash({ title: "A", body: "B", status: "published", tags: [] }),
+    );
+    expect(() =>
+      extractPostFromMarkdown("---\nexcludeFromRss: maybe\n---\n\nBody\n"),
+    ).toThrow(/excludeFromRss/);
+
+    // Clear via --no-exclude-from-rss
+    const cleared = await execCli(
+      ["update", postId, "--no-exclude-from-rss", "--json"],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(cleared.code).toBe(0);
+    expect(JSON.parse(cleared.out).post.excludeFromRss).toBe(false);
+
+    // Re-enable by pushing pulled frontmatter back with --force
+    const pushed = await execCli(["push", pulledFile, "--force", "--json"], {
+      cwd: dir,
+      env,
+      fetchImpl: mock.fetchImpl,
+    });
+    expect(pushed.code).toBe(0);
+    expect(JSON.parse(pushed.out).results[0].post.excludeFromRss).toBe(true);
+
+    // Also verify publish <ref> --exclude-from-rss
+    const normalClearedToNoRss = await execCli(
+      ["publish", normalId, "--exclude-from-rss", "--json"],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(normalClearedToNoRss.code).toBe(0);
+    expect(JSON.parse(normalClearedToNoRss.out).post.excludeFromRss).toBe(true);
   });
 });

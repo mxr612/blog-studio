@@ -95,6 +95,7 @@ const NAIVE_DATE_TIME_RE =
  * @property {string} [summary]
  * @property {string} body
  * @property {PostStatus | string} status
+ * @property {boolean} [excludeFromRss]
  * @property {string[]} [tags]
  * @property {string | null} [publishedAt]
  * @property {string} [createdAt]
@@ -710,6 +711,7 @@ export function computePostSyncHash(post) {
     title: String(post?.title ?? "").trim(),
     summary: String(post?.summary ?? "").trim(),
     status: String(post?.status ?? "draft").trim() || "draft",
+    ...(post?.excludeFromRss === true ? { excludeFromRss: true } : {}),
     tags,
     publishedAt,
     citationStyle: normalizeCitationStyle(rawStyle),
@@ -739,6 +741,9 @@ export function formatPostMarkdown(post, options = {}) {
   lines.push(`title: ${formatYamlScalar(post.title ?? "")}`);
   lines.push(`summary: ${formatYamlScalar(post.summary ?? "")}`);
   lines.push(`status: ${formatYamlScalar(post.status ?? "draft")}`);
+  if (post.excludeFromRss === true) {
+    lines.push("excludeFromRss: true");
+  }
 
   const tags = Array.isArray(post.tags)
     ? post.tags.map((t) => String(t).trim()).filter(Boolean)
@@ -828,6 +833,7 @@ export function formatPostMarkdown(post, options = {}) {
  *   title: string | undefined,
  *   summary: string | undefined,
  *   status: PostStatus | undefined,
+ *   excludeFromRss: boolean | undefined,
  *   tags: string[] | undefined,
  *   publishedAt: string | null | undefined,
  *   hasPublishedAt: boolean,
@@ -848,6 +854,7 @@ export function extractPostFromMarkdown(markdown) {
       title: undefined,
       summary: undefined,
       status: undefined,
+      excludeFromRss: undefined,
       tags: undefined,
       publishedAt: undefined,
       hasPublishedAt: false,
@@ -896,6 +903,28 @@ export function extractPostFromMarkdown(markdown) {
       );
     }
     status = /** @type {PostStatus} */ (rawStatus);
+  }
+
+  let excludeFromRss = /** @type {boolean | undefined} */ (undefined);
+  if ("excludeFromRss" in attributes) {
+    const rawExclude = attributes.excludeFromRss;
+    if (Array.isArray(rawExclude)) {
+      throw new Error("Frontmatter `excludeFromRss` must be a boolean");
+    }
+    if (rawExclude === null) {
+      excludeFromRss = false;
+    } else {
+      const normalizedExclude = rawExclude.trim().toLowerCase();
+      if (normalizedExclude === "true") {
+        excludeFromRss = true;
+      } else if (normalizedExclude === "false" || normalizedExclude === "") {
+        excludeFromRss = false;
+      } else {
+        throw new Error(
+          `Invalid frontmatter excludeFromRss "${rawExclude}". Expected true or false`,
+        );
+      }
+    }
   }
 
   let tags = /** @type {string[] | undefined} */ (undefined);
@@ -981,6 +1010,7 @@ export function extractPostFromMarkdown(markdown) {
     title,
     summary,
     status,
+    excludeFromRss,
     tags,
     publishedAt,
     hasPublishedAt,

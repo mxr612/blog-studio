@@ -29,6 +29,7 @@ final class BlogHelper
         'posts.scheduledPublish',
         'posts.clientTranslations',
         'posts.hidden',
+        'posts.excludeFromRss',
         'comments.multiStatus',
         'comments.spamRules',
         'links.crud',

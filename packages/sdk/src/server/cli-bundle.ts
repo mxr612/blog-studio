@@ -16,6 +16,7 @@ export const DEFAULT_CLI_VERSION_META: CliVersionInfo = {
     "posts.scheduledPublish",
     "posts.clientTranslations",
     "posts.hidden",
+    "posts.excludeFromRss",
     "comments.multiStatus",
     "comments.spamRules",
     "links.crud",

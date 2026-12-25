@@ -165,6 +165,7 @@ export const CLI_SCHEMA = {
       "title",
       "summary",
       "status",
+      "excludeFromRss",
       "tags",
       "publishedAt",
     ],
@@ -173,6 +174,7 @@ export const CLI_SCHEMA = {
     notes: [
       "Drafts may omit title/body and carry an internal `draft-<uuid>` placeholder slug until first publish/hide (slug and publicPath stabilize on first live transition).",
       'Hidden posts (`status: "hidden"`) are unlisted: directly accessible at their permanent `/blog/<id>-<slug>` link (rendered with `noindex`), excluded from public blog listings, RSS feeds, and sitemaps.',
+      'Published posts with `excludeFromRss: true` remain in public blog listings, sitemaps, and direct links, while host RSS feeds omit them. Pass `--exclude-from-rss` or `--no-exclude-from-rss` on `create`, `update`, `publish`, `list`, or `studio patch`.',
       `Archived posts (\`status: "archived"\`) are soft-deleted (\`publishedAt: null\`, hidden in Desktop Studio), while remaining readable and restorable (\`${CLI_NAME} list --status archived\`, \`${CLI_NAME} get\`, \`${CLI_NAME} unpublish\`, \`${CLI_NAME} publish\`, \`${CLI_NAME} hide\`) via CLI.`,
       `Published and hidden posts support an isolated staged \`draft\` revision via PUT/DELETE /api/admin/posts/:id/draft (\`${CLI_NAME} draft ...\`, \`${CLI_NAME} update --draft\`, \`${CLI_NAME} push --draft\`) without altering the live content until \`${CLI_NAME} publish\`, \`${CLI_NAME} hide\`, \`${CLI_NAME} draft publish\`, or PUT /api/admin/posts/:id.`,
       "On create, an omitted or null publishedAt on a published or hidden post makes the server stamp the current UTC time. On PUT /api/admin/posts/:id, an omitted publishedAt keeps the stored date and only an explicit null or empty string restamps it; partial CLI updates preserve existing publishedAt unless --published-at or --clear-published-at is given. Editing a post never moves publishedAt; the sitemap lastmod and article:modified_time follow contentUpdatedAt, which changes only when public content does (staged drafts leave it alone).",
@@ -257,6 +259,8 @@ export const CLI_SCHEMA = {
       options: [
         "--status",
         "--has-draft",
+        "--exclude-from-rss",
+        "--no-exclude-from-rss",
         "--tag",
         "--search",
         "--offset",
@@ -286,6 +290,8 @@ export const CLI_SCHEMA = {
         "--body",
         "--body-file",
         "--status",
+        "--exclude-from-rss",
+        "--no-exclude-from-rss",
         "--tags",
         "--tag",
         "--published-at",
@@ -317,6 +323,8 @@ export const CLI_SCHEMA = {
         "--body",
         "--body-file",
         "--status",
+        "--exclude-from-rss",
+        "--no-exclude-from-rss",
         "--tags",
         "--tag",
         "--add-tag",
@@ -349,6 +357,8 @@ export const CLI_SCHEMA = {
         "--summary",
         "--body",
         "--body-file",
+        "--exclude-from-rss",
+        "--no-exclude-from-rss",
         "--tags",
         "--tag",
         "--add-tag",
@@ -537,6 +547,8 @@ export const CLI_SCHEMA = {
         "--bib-upsert",
         "--remove-bib-keys",
         "--status",
+        "--exclude-from-rss",
+        "--no-exclude-from-rss",
         "--tags",
         "--tag",
         "--append",
@@ -705,11 +717,11 @@ Commands:
   logout [site]                 Remove saved credentials (--all clears all sites)
   whoami | status               Check target site, auth source, and connectivity
   sites <subcmd>                Manage saved sites (list|current|alias|features|remove|add)
-  list | ls                     List posts (--status draft,published, --has-draft, --tag, --search)
+  list | ls                     List posts (--status draft,published, --has-draft, --exclude-from-rss, --tag, --search)
   get <ref>                     Inspect post by id, Base58 slug/URL, or prefix (--draft shows staged)
-  create                        Create a post (--title/--body, --from <file>, --stdin-json)
-  update <ref>                  Update a post (partial update preserves publishedAt; --draft stages edits)
-  publish <ref>                 Publish a draft or promote a live post's staged draft
+  create                        Create a post (--title/--body, --from <file>, --stdin-json, --exclude-from-rss)
+  update <ref>                  Update a post (partial update preserves publishedAt; --draft stages edits; --no-exclude-from-rss)
+  publish <ref>                 Publish a draft or promote a live post's staged draft (--exclude-from-rss)
   hide <ref>                    Make a post unlisted (status=hidden, direct link only)
   unpublish <ref>               Revert a published, hidden, or archived post to draft
   draft <subcmd> <ref>          Manage staged/draft revisions (show|save|publish|discard)
@@ -777,6 +789,8 @@ const BOOLEAN_FLAGS = new Set([
   "writeback",
   "upload-images",
   "clear-published-at",
+  "exclude-from-rss",
+  "no-exclude-from-rss",
   "edit",
   "push",
   "append",
@@ -1312,6 +1326,7 @@ function enrichPost(post) {
       : "";
   return {
     ...unpacked,
+    excludeFromRss: Boolean(unpacked.excludeFromRss),
     hasDraft,
     draftUpdatedAt: hasDraft ? (unpacked.draft?.updatedAt ?? null) : null,
     translationStatus: translationStatusOf(unpacked),
@@ -1337,6 +1352,7 @@ function summarizePostItem(post) {
     title: post.title,
     summary: post.summary ?? "",
     status: post.status,
+    excludeFromRss: Boolean(post.excludeFromRss),
     tags: post.tags ?? [],
     publishedAt: post.publishedAt ?? null,
     createdAt: post.createdAt,
@@ -1365,6 +1381,7 @@ function formatPostDetailText(enriched) {
     `ID:          ${enriched.id ?? "-"}`,
     `Slug:        ${enriched.slug ?? "-"}`,
     `Status:      ${enriched.status}`,
+    ...(enriched.excludeFromRss ? ["RSS:         excluded"] : []),
     ...(enriched.hasDraft
       ? [
           `Draft:       staged changes (updated ${enriched.draftUpdatedAt ?? "-"})`,
@@ -1416,6 +1433,26 @@ function readToggleFlag(flags, positiveKey, negativeKey, defaultValue) {
   if (negativeKey in flags) return flags[negativeKey] !== true;
   if (positiveKey in flags) return Boolean(flags[positiveKey]);
   return defaultValue;
+}
+
+/**
+ * Parse mutually exclusive `--exclude-from-rss` / `--no-exclude-from-rss` flags.
+ * @param {Record<string, string | boolean | string[]>} flags
+ * @returns {boolean | undefined}
+ */
+function readOptionalExcludeFromRssFlag(flags) {
+  const pos = flags["exclude-from-rss"] === true;
+  const neg = flags["no-exclude-from-rss"] === true;
+  if (pos && neg) {
+    throw new ApiError(
+      "USAGE_ERROR",
+      "Cannot combine --exclude-from-rss and --no-exclude-from-rss",
+      400,
+    );
+  }
+  if (pos) return true;
+  if (neg) return false;
+  return undefined;
 }
 
 /**
@@ -1794,6 +1831,11 @@ async function updateLinkedBindingForSite({
         postId,
         slug: savedPost.slug ?? binding.slug ?? "",
         status: savedPost.status ?? binding.status ?? "draft",
+        ...(typeof savedPost.excludeFromRss === "boolean"
+          ? { excludeFromRss: savedPost.excludeFromRss }
+          : typeof binding.excludeFromRss === "boolean"
+            ? { excludeFromRss: binding.excludeFromRss }
+            : {}),
         publishedAt:
           savedPost.publishedAt !== undefined
             ? savedPost.publishedAt
@@ -1897,7 +1939,9 @@ function formatListTable(items) {
     const date = (item.publishedAt ?? item.updatedAt ?? "").slice(0, 10);
     const tags = item.tags.length ? `[${item.tags.join(", ")}]` : "";
     const draftBadge = item.hasDraft ? " [has-draft]" : "";
-    return `${item.id ?? "-"}  ${item.status.padEnd(9)}  ${date.padEnd(10)}  ${item.slug}  —  ${item.title || "(untitled)"}${draftBadge}${tags ? `  ${tags}` : ""}`;
+    const noRssBadge =
+      item.excludeFromRss && item.status === "published" ? " [no-rss]" : "";
+    return `${item.id ?? "-"}  ${item.status.padEnd(9)}  ${date.padEnd(10)}  ${item.slug}  —  ${item.title || "(untitled)"}${draftBadge}${noRssBadge}${tags ? `  ${tags}` : ""}`;
   });
   return `${lines.join("\n")}\n`;
 }
@@ -3534,6 +3578,10 @@ export async function runCli(argv, io = {}) {
       if (typeof flags.title === "string") patch.title = flags.title;
       if (typeof flags.summary === "string") patch.summary = flags.summary;
       if (typeof flags.status === "string") patch.status = flags.status;
+      const excludeFromRssFlag = readOptionalExcludeFromRssFlag(flags);
+      if (excludeFromRssFlag !== undefined) {
+        patch.excludeFromRss = excludeFromRssFlag;
+      }
       const explicitTags = parseExplicitTagsFlag(flags);
       if (explicitTags !== undefined) patch.tags = explicitTags;
       if (typeof flags["body-file"] === "string") {
@@ -4530,6 +4578,7 @@ export async function runCli(argv, io = {}) {
           ? flags.search.trim().toLowerCase()
           : undefined;
 
+      const excludeFromRssFilter = readOptionalExcludeFromRssFlag(flags);
       const allPosts = await client.listPosts();
       const filtered = allPosts.filter((post) => {
         if (
@@ -4539,6 +4588,12 @@ export async function runCli(argv, io = {}) {
           return false;
         }
         if (hasDraftOnly && !hasStagedDraft(post)) {
+          return false;
+        }
+        if (
+          excludeFromRssFilter !== undefined &&
+          Boolean(post.excludeFromRss) !== excludeFromRssFilter
+        ) {
           return false;
         }
         if (
@@ -4673,6 +4728,9 @@ export async function runCli(argv, io = {}) {
         if (extracted.title !== undefined) patch.title = extracted.title;
         if (extracted.summary !== undefined) patch.summary = extracted.summary;
         if (extracted.status !== undefined) patch.status = extracted.status;
+        if (extracted.excludeFromRss !== undefined) {
+          patch.excludeFromRss = extracted.excludeFromRss;
+        }
         if (extracted.tags !== undefined) patch.tags = extracted.tags;
         if (extracted.hasPublishedAt) {
           patch.hasPublishedAt = true;
@@ -4691,6 +4749,10 @@ export async function runCli(argv, io = {}) {
       if (typeof flags.title === "string") patch.title = flags.title;
       if (typeof flags.summary === "string") patch.summary = flags.summary;
       if (typeof flags.status === "string") patch.status = flags.status;
+      const excludeFromRssFlag = readOptionalExcludeFromRssFlag(flags);
+      if (excludeFromRssFlag !== undefined) {
+        patch.excludeFromRss = excludeFromRssFlag;
+      }
 
       const explicitTags = parseExplicitTagsFlag(flags);
       if (explicitTags !== undefined) patch.tags = explicitTags;
@@ -5979,6 +6041,9 @@ export async function runCli(argv, io = {}) {
           summary: extracted.summary,
           body,
           status: flags.draft ? "draft" : extracted.status,
+          ...(extracted.excludeFromRss !== undefined
+            ? { excludeFromRss: extracted.excludeFromRss }
+            : {}),
           tags: extracted.tags,
           publishedAt: extracted.publishedAt,
           hasPublishedAt: extracted.hasPublishedAt,
@@ -6015,6 +6080,9 @@ export async function runCli(argv, io = {}) {
         summary: extracted.summary,
         body,
         status: flags.draft ? "draft" : (extracted.status ?? "draft"),
+        ...(extracted.excludeFromRss !== undefined
+          ? { excludeFromRss: extracted.excludeFromRss }
+          : {}),
         tags: extracted.tags ?? [],
         publishedAt: extracted.publishedAt,
         ...(createBib ? { bibliography: createBib } : {}),

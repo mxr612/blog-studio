@@ -303,4 +303,25 @@ describe("post-links store", () => {
       "https://psychoscales.com",
     ]);
   });
+
+  it("preserves excludeFromRss boolean on post link bindings", () => {
+    const store = createEmptyPostLinksStore();
+    const rec = findOrCreateRecord(store, {
+      localFilePath: "/tmp/posts/no-rss.md",
+      targetSites: ["https://mxr612.io"],
+    });
+    upsertRecordBinding(store, {
+      docId: rec.docId,
+      localFilePath: "/tmp/posts/no-rss.md",
+      siteUrl: "https://mxr612.io",
+      binding: {
+        postId: "p-no-rss",
+        slug: "no-rss-12345678",
+        status: "published",
+        excludeFromRss: true,
+      },
+      addToTargets: true,
+    });
+    expect(store.records[rec.docId]?.bindings["https://mxr612.io"]?.excludeFromRss).toBe(true);
+  });
 });

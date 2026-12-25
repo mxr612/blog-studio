@@ -336,4 +336,25 @@ describe("computeLocalSyncStateAgainstWorking", () => {
     expect(cmp.syncState).toBe("modified");
     expect(cmp.needsWriteWorking).toBe(false);
   });
+
+  test("single-site post detects excludeFromRss differences while multi-site ignoreStatus ignores them", () => {
+    const localFile = makeBaseDoc({
+      status: "published",
+      excludeFromRss: true,
+    });
+    const remoteWorking = makeBaseDoc({
+      status: "published",
+      excludeFromRss: false,
+    });
+
+    expect(
+      computeLocalSyncStateAgainstWorking(localFile, remoteWorking, 5)
+        .syncState,
+    ).toBe("modified");
+    expect(
+      computeLocalSyncStateAgainstWorking(localFile, remoteWorking, 5, {
+        ignoreStatus: true,
+      }).syncState,
+    ).toBe("synced");
+  });
 });

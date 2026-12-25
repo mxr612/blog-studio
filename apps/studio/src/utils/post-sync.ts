@@ -343,6 +343,7 @@ export function buildPostContextMenuSections(params: {
       siteUrl: string;
       postId: string;
       status: PostStatus | string;
+      excludeFromRss?: boolean;
       publishedAt?: string | null;
       publicPath?: string;
       hasDraft?: boolean;
@@ -405,7 +406,10 @@ export function buildPostContextMenuSections(params: {
       statusText = t("common.pendingSync");
     } else if (b.status === "published") {
       const base = scheduled ? t("common.scheduled") : t("common.published");
-      statusText = hasDraft ? t("posts.statusWithDraft", { base }) : base;
+      const withDraft = hasDraft ? t("posts.statusWithDraft", { base }) : base;
+      statusText = b.excludeFromRss
+        ? `${withDraft} · ${t("common.noRss")}`
+        : withDraft;
     } else if (b.status === "hidden") {
       const base = t("common.hidden");
       statusText = hasDraft ? t("posts.statusWithDraft", { base }) : base;

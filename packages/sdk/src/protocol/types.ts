@@ -58,6 +58,7 @@ export interface BlogPost {
   summary: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   categories?: string[];
   termIds?: string[];
@@ -79,6 +80,7 @@ export interface PublicBlogPost {
   summary: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   publishedAt: string | null;
   createdAt?: string;

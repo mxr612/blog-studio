@@ -698,6 +698,32 @@ describe("buildPostContextMenuSections", () => {
     });
   });
 
+  it("shows 不进 RSS in context menu statusText for published posts with excludeFromRss", () => {
+    const sections = buildPostContextMenuSections({
+      item: {
+        status: "published",
+        siteBindings: [
+          {
+            siteUrl: "https://pub.example.com",
+            postId: "p-no-rss",
+            status: "published",
+            excludeFromRss: true,
+            publishedAt: "2026-01-01T00:00:00.000Z",
+            publicPath: "/blog/no-rss",
+            hasDraft: false,
+            syncState: "synced",
+          },
+        ],
+      },
+      resolveSiteName,
+      isScheduled,
+    });
+    expect(sections[0]).toMatchObject({
+      statusText: "已发布 · 不进 RSS",
+      chipState: { tone: "published", dashed: false },
+    });
+  });
+
   it("keeps online dirty/busy sites out of pending and marks confirmed offline sites pending", () => {
     const sections = buildPostContextMenuSections({
       item: {

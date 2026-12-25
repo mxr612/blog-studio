@@ -91,6 +91,7 @@ async function runConformanceSuite(baseUrl: string, token: string) {
   expect(manifest.protocolVersion).toBe(3);
   expect(manifest.minCliVersion).toBe("3.0.0");
   expect(manifest.capabilities).toContain("posts.clientTranslations");
+  expect(manifest.capabilities).toContain("posts.excludeFromRss");
   expect(manifest.features).toEqual({
     posts: true,
     comments: true,
@@ -145,6 +146,49 @@ async function runConformanceSuite(baseUrl: string, token: string) {
 
   const discarded = await admin.discardPostDraft(published.id!);
   expect(discarded.draft ?? null).toBeNull();
+
+  // 2a. excludeFromRss: create true, preserve on omitted update, clear with false, reject invalid
+  const noRssCreated = await admin.createPost({
+    status: "published",
+    title: "No RSS Conformance",
+    summary: "",
+    body: "# No RSS",
+    tags: ["rss"],
+    excludeFromRss: true,
+  });
+  expect((noRssCreated as { excludeFromRss?: boolean }).excludeFromRss).toBe(true);
+  const noRssPreserved = await admin.updatePost(noRssCreated.id!, {
+    status: "published",
+    title: "No RSS Conformance",
+    summary: "",
+    body: "# No RSS",
+    tags: ["rss"],
+  });
+  expect((noRssPreserved as { excludeFromRss?: boolean }).excludeFromRss).toBe(true);
+  const noRssCleared = await admin.updatePost(noRssCreated.id!, {
+    status: "published",
+    title: "No RSS Conformance",
+    summary: "",
+    body: "# No RSS",
+    tags: ["rss"],
+    excludeFromRss: false,
+  });
+  expect((noRssCleared as { excludeFromRss?: boolean }).excludeFromRss).toBe(false);
+  const badNoRssRes = await fetch(`${baseUrl}/api/admin/posts`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      status: "published",
+      title: "Bad No RSS",
+      body: "Body",
+      excludeFromRss: "yes",
+    }),
+  });
+  expect(badNoRssRes.status).toBe(400);
+  await admin.archivePost(noRssCreated.id!);
 
   // 2b. Protocol v3 client-owned translations sync & legacy AI endpoints 404
   const sum404 = await fetch(`${baseUrl}/api/admin/posts/${published.id!}/summary`, {

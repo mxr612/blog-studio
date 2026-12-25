@@ -168,6 +168,7 @@ final class BlogApiTest extends TestCase
         self::assertSame('3.0.0', $manifestJson['minCliVersion']);
         self::assertSame(['posts' => true, 'comments' => true, 'links' => true], $manifestJson['features']);
         self::assertContains('posts.clientTranslations', $manifestJson['capabilities']);
+        self::assertContains('posts.excludeFromRss', $manifestJson['capabilities']);
         self::assertNotContains('posts.aiSummary', $manifestJson['capabilities']);
         self::assertNotContains('posts.aiTranslate', $manifestJson['capabilities']);
         self::assertContains('links.crud', $manifestJson['capabilities']);
@@ -573,6 +574,68 @@ final class BlogApiTest extends TestCase
     public function testRequestedSharedSlugAndConflictHandling(): void
     {
         $headers = ['HTTP_AUTHORIZATION' => 'Bearer bearer-secret-token-123456'];
+
+        // excludeFromRss: create true, preserve when omitted, clear on explicit false, reject non-bool
+        $createNoRss = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'No RSS Post',
+                'body' => 'Body no rss',
+                'status' => 'published',
+                'excludeFromRss' => true,
+            ]) ?: ''
+        );
+        self::assertSame(200, $createNoRss->status);
+        $noRssPost = json_decode($createNoRss->body, true);
+        self::assertTrue($noRssPost['excludeFromRss']);
+        $noRssId = (string) $noRssPost['id'];
+        $initialContentUpdatedAt = (string) $noRssPost['contentUpdatedAt'];
+
+        $preserveNoRss = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$noRssId}"] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'No RSS Post',
+                'body' => 'Body no rss',
+                'status' => 'published',
+            ]) ?: ''
+        );
+        self::assertSame(200, $preserveNoRss->status);
+        $preserved = json_decode($preserveNoRss->body, true);
+        self::assertTrue($preserved['excludeFromRss']);
+        self::assertSame($initialContentUpdatedAt, $preserved['contentUpdatedAt']);
+
+        $clearNoRss = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$noRssId}"] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'No RSS Post',
+                'body' => 'Body no rss',
+                'status' => 'published',
+                'excludeFromRss' => false,
+            ]) ?: ''
+        );
+        self::assertSame(200, $clearNoRss->status);
+        $cleared = json_decode($clearNoRss->body, true);
+        self::assertFalse($cleared['excludeFromRss']);
+        self::assertSame($initialContentUpdatedAt, $cleared['contentUpdatedAt']);
+
+        $badNoRss = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,
+            [],
+            [],
+            json_encode([
+                'title' => 'Bad No RSS',
+                'body' => 'Body',
+                'status' => 'published',
+                'excludeFromRss' => 'yes',
+            ]) ?: ''
+        );
+        self::assertSame(400, $badNoRss->status);
 
         $createOne = $this->router->handle(
             ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $headers,

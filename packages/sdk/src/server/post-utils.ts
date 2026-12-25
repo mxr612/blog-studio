@@ -758,11 +758,21 @@ function foldLegacyCitationFields(
   });
 }
 
+export function normalizeExcludeFromRssInput(
+  raw: unknown,
+): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return false;
+  if (typeof raw === "boolean") return raw;
+  throw new ApiHttpError(400, "invalid excludeFromRss");
+}
+
 export function validatePostInput(body: Record<string, unknown>): {
   title: string;
   body: string;
   summary: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   publishedAt: Date | null;
   slug?: string;
@@ -773,6 +783,7 @@ export function validatePostInput(body: Record<string, unknown>): {
   if (!(POST_STATUSES as readonly string[]).includes(status)) {
     throw new ApiHttpError(400, "invalid post status");
   }
+  const excludeFromRss = normalizeExcludeFromRssInput(body.excludeFromRss);
   const slug = normalizePostSlugInput(body.slug);
   const content = foldLegacyCitationFields(body, rawContent);
   if (
@@ -804,6 +815,7 @@ export function validatePostInput(body: Record<string, unknown>): {
     body: content,
     summary: typeof body.summary === "string" ? body.summary.trim() : "",
     status,
+    ...(excludeFromRss !== undefined ? { excludeFromRss } : {}),
     tags,
     publishedAt,
     ...(slug ? { slug } : {}),

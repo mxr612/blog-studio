@@ -184,11 +184,21 @@
               {{ t("publish.unlisted") }}
             </button>
           </div>
+          <label v-if="targetStatus === 'published'" class="publish-rss-check">
+            <input
+              v-model="excludeFromRss"
+              type="checkbox"
+              :disabled="submitting"
+            />
+            <span>{{ t("publish.excludeFromRss") }}</span>
+          </label>
           <div class="muted" style="font-size: 11.5px; margin-top: 2px">
             {{
               targetStatus === "hidden"
                 ? t("publish.hiddenHint")
-                : t("publish.publicHint")
+                : excludeFromRss
+                  ? t("publish.publicNoRssHint")
+                  : t("publish.publicHint")
             }}
           </div>
         </div>
@@ -506,6 +516,7 @@ const props = defineProps<{
   siteBindings: PostSiteBinding[];
   focusSiteUrl?: string | null;
   currentStatus: PostStatus;
+  currentExcludeFromRss?: boolean;
   currentPublishedAt: string | null;
   hasUnpublishedDraft: boolean;
   submitting: boolean;
@@ -520,6 +531,7 @@ const emit = defineEmits<{
     payload: {
       siteUrls: string[];
       status: "published" | "hidden";
+      excludeFromRss: boolean;
       timeMode: PublishTimeMode;
       publishedAt: string | null;
       wechatPublishMode?: WechatPublishMode;
@@ -534,6 +546,7 @@ const emit = defineEmits<{
 
 const checkedUrls = ref<string[]>([]);
 const targetStatus = ref<"published" | "hidden">("published");
+const excludeFromRss = ref(false);
 const timeMode = ref<PublishTimeMode>("now");
 const customTimeInput = ref("");
 const timeError = ref("");
@@ -728,6 +741,7 @@ function initFromProps() {
     const focusedBinding = bindingMap.value.get(props.focusSiteUrl);
     targetStatus.value =
       focusedBinding?.status === "hidden" ? "hidden" : "published";
+    excludeFromRss.value = Boolean(focusedBinding?.excludeFromRss);
     if (
       !isWechatSiteUrl(props.focusSiteUrl) &&
       focusedBinding &&
@@ -771,6 +785,13 @@ function initFromProps() {
   }
   checkedUrls.value = initialSelected;
   targetStatus.value = props.currentStatus === "hidden" ? "hidden" : "published";
+  const firstLiveBlogBinding = initialSelected
+    .filter((url) => !isWechatSiteUrl(url))
+    .map((url) => bindingMap.value.get(url))
+    .find((b) => b && (b.status === "published" || b.status === "hidden"));
+  excludeFromRss.value = firstLiveBlogBinding
+    ? Boolean(firstLiveBlogBinding.excludeFromRss)
+    : Boolean(props.currentExcludeFromRss);
 
   const checkedHasLive = initialSelected.some((url) => {
     if (isWechatSiteUrl(url)) return false;
@@ -1040,6 +1061,10 @@ function onSubmit() {
   emit("submit", {
     siteUrls: [...checkedUrls.value],
     status: targetStatus.value,
+    excludeFromRss:
+      hasBlogTarget.value && targetStatus.value === "published"
+        ? excludeFromRss.value
+        : false,
     timeMode: hasBlogTarget.value ? timeMode.value : "now",
     publishedAt,
     ...(hasOpenApiWechatTarget.value

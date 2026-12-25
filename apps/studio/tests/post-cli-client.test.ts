@@ -691,6 +691,62 @@ describe("HTTP client", () => {
       publishedAt: "2026-11-01T00:00:00.000Z",
     });
 
+    // excludeFromRss handling: omit when unset, preserve true on partial update, allow explicit false, reject non-bool
+    expect(
+      buildCreatePayload({
+        title: "No RSS",
+        body: "Still in lists",
+        status: "published",
+        excludeFromRss: true,
+        publishedAt: "2026-12-06T01:00:00.000Z",
+      }),
+    ).toEqual({
+      title: "No RSS",
+      summary: "",
+      body: "Still in lists",
+      status: "published",
+      excludeFromRss: true,
+      tags: [],
+      publishedAt: "2026-12-06T01:00:00.000Z",
+    });
+    expect(
+      buildUpdatePayload(
+        {
+          title: "No RSS",
+          body: "Still in lists",
+          status: "published",
+          excludeFromRss: true,
+          publishedAt: "2026-11-01T00:00:00.000Z",
+        },
+        { title: "Renamed" },
+      ),
+    ).toMatchObject({
+      title: "Renamed",
+      excludeFromRss: true,
+    });
+    expect(
+      buildUpdatePayload(
+        {
+          title: "No RSS",
+          body: "Still in lists",
+          status: "published",
+          excludeFromRss: true,
+          publishedAt: "2026-11-01T00:00:00.000Z",
+        },
+        { excludeFromRss: false },
+      ),
+    ).toMatchObject({
+      excludeFromRss: false,
+    });
+    expect(() =>
+      buildCreatePayload({
+        title: "Bad",
+        body: "Body",
+        status: "published",
+        excludeFromRss: "yes",
+      }),
+    ).toThrow(/invalid excludeFromRss/);
+
     const noCredClient = createPostsClient({
       baseUrl: "http://127.0.0.1:3000",
       fetchImpl: vi.fn(),

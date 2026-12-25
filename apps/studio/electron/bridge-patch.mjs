@@ -30,6 +30,9 @@ export function applyHeadlessBridgePatch(currentDraft, patch) {
   if (!next.id && typeof patch?.status === "string") {
     next.status = patch.status;
   }
+  if (typeof patch?.excludeFromRss === "boolean") {
+    next.excludeFromRss = patch.excludeFromRss;
+  }
   if (Array.isArray(patch?.tags)) {
     next.tags = patch.tags.map((t) => String(t).trim()).filter(Boolean);
   }

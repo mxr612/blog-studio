@@ -302,12 +302,25 @@ function normalizeSlugInput(raw) {
 }
 
 /**
+ * Normalize an optional `excludeFromRss` boolean input.
+ * @param {unknown} raw
+ * @returns {boolean | undefined}
+ */
+function normalizeExcludeFromRssInput(raw) {
+  if (raw === undefined) return undefined;
+  if (raw === null) return false;
+  if (typeof raw === "boolean") return raw;
+  throw new ApiError("VALIDATION_ERROR", "invalid excludeFromRss", 400);
+}
+
+/**
  * Build a validated payload for `POST /api/admin/posts`.
  * @param {{
  *   title?: unknown,
  *   summary?: unknown,
  *   body?: unknown,
  *   status?: unknown,
+ *   excludeFromRss?: unknown,
  *   tags?: unknown,
  *   slug?: unknown,
  *   publishedAt?: unknown,
@@ -319,6 +332,7 @@ function normalizeSlugInput(raw) {
  *   summary: string,
  *   body: string,
  *   status: PostStatus,
+ *   excludeFromRss?: boolean,
  *   tags: string[],
  *   slug?: string,
  *   publishedAt: string | null,
@@ -331,6 +345,7 @@ export function buildCreatePayload(input) {
   const rawBody = typeof input.body === "string" ? input.body : "";
   const summary = typeof input.summary === "string" ? input.summary.trim() : "";
   const slug = normalizeSlugInput(input.slug);
+  const excludeFromRss = normalizeExcludeFromRssInput(input.excludeFromRss);
   const status = /** @type {PostStatus} */ (
     input.status === undefined || input.status === null ? "draft" : input.status
   );
@@ -385,6 +400,7 @@ export function buildCreatePayload(input) {
     summary,
     body,
     status,
+    ...(excludeFromRss !== undefined ? { excludeFromRss } : {}),
     tags,
     ...(slug ? { slug } : {}),
     publishedAt,
@@ -494,6 +510,7 @@ function resolveMergedPublishedAt(fallbackPublishedAt, patch, allowTimestamp) {
  *   summary?: string,
  *   body?: string,
  *   status?: PostStatus | string,
+ *   excludeFromRss?: boolean | null,
  *   tags?: string[],
  *   addTags?: string[],
  *   removeTags?: string[],
@@ -509,6 +526,7 @@ function resolveMergedPublishedAt(fallbackPublishedAt, patch, allowTimestamp) {
  *   summary: string,
  *   body: string,
  *   status: PostStatus,
+ *   excludeFromRss?: boolean,
  *   tags: string[],
  *   slug?: string,
  *   publishedAt: string | null,
@@ -526,6 +544,12 @@ export function buildUpdatePayload(existing, patch = {}) {
   const status = /** @type {PostStatus} */ (
     patch.status !== undefined ? patch.status : existing.status
   );
+  const excludeFromRss =
+    patch.excludeFromRss !== undefined
+      ? normalizeExcludeFromRssInput(patch.excludeFromRss)
+      : existing.excludeFromRss === true
+        ? true
+        : undefined;
 
   if (!POST_STATUSES.includes(status)) {
     throw new ApiError(
@@ -585,6 +609,7 @@ export function buildUpdatePayload(existing, patch = {}) {
     summary,
     body,
     status,
+    ...(excludeFromRss !== undefined ? { excludeFromRss } : {}),
     tags: mergeTagPatch(existing.tags, patch),
     ...(slug ? { slug } : {}),
     publishedAt: resolveMergedPublishedAt(

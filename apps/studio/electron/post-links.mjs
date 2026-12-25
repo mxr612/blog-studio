@@ -30,6 +30,7 @@ const DRAFT_SLUG_PATTERN =
  * @property {string} postId
  * @property {string} [slug]
  * @property {"draft" | "published" | "hidden" | "archived"} [status]
+ * @property {boolean} [excludeFromRss]
  * @property {string | null} [publishedAt]
  * @property {string} [publicPath]
  * @property {string} [updatedAt]
@@ -235,6 +236,9 @@ function normalizeBindingEntry(rawBinding) {
     obj.status === "archived"
   ) {
     entry.status = obj.status;
+  }
+  if (typeof obj.excludeFromRss === "boolean") {
+    entry.excludeFromRss = obj.excludeFromRss;
   }
   if (obj.publishedAt === null || typeof obj.publishedAt === "string") {
     entry.publishedAt = obj.publishedAt;

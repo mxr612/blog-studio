@@ -22,6 +22,7 @@ export interface StoredPostCreateInput {
   summary: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   sourceLocale: Locale;
   translations: Partial<Record<Locale, PostTranslation>> | null;
@@ -38,6 +39,7 @@ export interface StoredPostUpdateInput {
   summary: string;
   body: string;
   status: PostStatus;
+  excludeFromRss?: boolean;
   tags: string[];
   sourceLocale: Locale;
   translations: Partial<Record<Locale, PostTranslation>> | null;

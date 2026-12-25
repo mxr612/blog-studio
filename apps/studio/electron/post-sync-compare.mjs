@@ -36,6 +36,7 @@ export function postsContentDiffers(local, remote) {
     String(local.title ?? "").trim() !== String(remote.title ?? "").trim() ||
     String(local.summary ?? "").trim() !== String(remote.summary ?? "").trim() ||
     (local.status ?? "draft") !== (remote.status ?? "draft") ||
+    Boolean(local.excludeFromRss) !== Boolean(remote.excludeFromRss) ||
     normalizeBodyForCompare(local.body) !==
       normalizeBodyForCompare(remote.body) ||
     normalizeBodyForCompare(local.bibliography ?? "") !==
@@ -89,7 +90,12 @@ export function computeLocalSyncStateAgainstWorking(
   const nonSummaryMatches = !postsContentDiffers(
     {
       ...compareLocal,
-      ...(options.ignoreStatus ? { status: working.status } : {}),
+      ...(options.ignoreStatus
+        ? {
+            status: working.status,
+            excludeFromRss: Boolean(working.excludeFromRss),
+          }
+        : {}),
       summary: working.summary ?? "",
     },
     working,

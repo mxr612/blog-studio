@@ -417,6 +417,9 @@ function seedExistingBindingsIntoRecord(linksStore, record, existingBindings) {
           eb.status === "archived"
             ? { status: eb.status }
             : {}),
+          ...(typeof eb.excludeFromRss === "boolean"
+            ? { excludeFromRss: eb.excludeFromRss }
+            : {}),
           ...(eb.publishedAt === null || typeof eb.publishedAt === "string"
             ? { publishedAt: eb.publishedAt }
             : {}),
@@ -3207,6 +3210,7 @@ function registerIpcHandlers() {
       postId: String(enriched.id ?? ""),
       slug: String(enriched.slug ?? ""),
       status: enriched.status ?? "draft",
+      ...(enriched.excludeFromRss ? { excludeFromRss: true } : {}),
       publishedAt: enriched.publishedAt ?? null,
       updatedAt: String(enriched.updatedAt ?? new Date().toISOString()),
       publicPath: enriched.publicPath ?? "",
@@ -3275,6 +3279,9 @@ function registerIpcHandlers() {
     );
 
     const status = primaryBinding?.status ?? localFile?.status ?? "draft";
+    const excludeFromRss = primaryBinding
+      ? Boolean(primaryBinding.excludeFromRss)
+      : Boolean(localFile?.excludeFromRss);
     const publishedAt = primaryBinding
       ? primaryBinding.publishedAt
       : (localFile?.publishedAt ?? null);
@@ -3359,6 +3366,7 @@ function registerIpcHandlers() {
       summary,
       body,
       status,
+      excludeFromRss,
       tags,
       bibliography,
       citationStyle,
@@ -4254,6 +4262,8 @@ function registerIpcHandlers() {
           const effectiveUpdatedAtBinding = working.updatedAt || bindingObj.updatedAt;
           if (
             cachedBinding.status !== bindingObj.status ||
+            Boolean(cachedBinding.excludeFromRss) !==
+              Boolean(bindingObj.excludeFromRss) ||
             cachedBinding.slug !== bindingObj.slug ||
             cachedBinding.publicPath !== bindingObj.publicPath ||
             cachedBinding.updatedAt !== effectiveUpdatedAtBinding ||
@@ -4265,6 +4275,7 @@ function registerIpcHandlers() {
               ...cachedBinding,
               slug: bindingObj.slug,
               status: bindingObj.status,
+              excludeFromRss: Boolean(bindingObj.excludeFromRss),
               publishedAt: bindingObj.publishedAt,
               publicPath: bindingObj.publicPath,
               updatedAt: effectiveUpdatedAtBinding,
@@ -4337,6 +4348,7 @@ function registerIpcHandlers() {
             postId: cachedBinding.postId,
             slug: cachedBinding.slug ?? "",
             status: cachedBinding.status ?? "draft",
+            ...(cachedBinding.excludeFromRss ? { excludeFromRss: true } : {}),
             publishedAt: cachedBinding.publishedAt ?? null,
             updatedAt: cachedBinding.updatedAt ?? record.updatedAt,
             publicPath: cachedBinding.publicPath ?? "",
@@ -4420,6 +4432,7 @@ function registerIpcHandlers() {
             postId: String(enriched.id),
             slug: enriched.slug,
             status: enriched.status,
+            excludeFromRss: Boolean(enriched.excludeFromRss),
             publishedAt: enriched.publishedAt ?? null,
             publicPath: enriched.publicPath ?? "",
             updatedAt: working.updatedAt || enriched.updatedAt,
@@ -4695,6 +4708,7 @@ function registerIpcHandlers() {
             postId: String(entry.enriched.id),
             slug: entry.enriched.slug,
             status: entry.enriched.status,
+            excludeFromRss: Boolean(entry.enriched.excludeFromRss),
             publishedAt: entry.enriched.publishedAt ?? null,
             publicPath: entry.enriched.publicPath ?? "",
             updatedAt: entry.working.updatedAt || entry.enriched.updatedAt,
@@ -4995,6 +5009,7 @@ function registerIpcHandlers() {
         summary: local.summary ?? "",
         body: local.body ?? "",
         status: local.status ?? "draft",
+        excludeFromRss: Boolean(local.excludeFromRss),
         tags: local.tags ?? [],
         bibliography: local.bibliography ?? "",
         citationStyle: normalizeCitationStyle(local.citationStyle),
@@ -5345,6 +5360,10 @@ function registerIpcHandlers() {
 
       const rawBody = String(input?.body ?? "");
       const status = String(input?.status ?? "published");
+      const hasExplicitExcludeFromRss =
+        typeof input?.excludeFromRss === "boolean";
+      const effectiveExcludeFromRss =
+        status === "published" ? Boolean(input?.excludeFromRss) : false;
       const timeMode =
         input?.timeMode === "keep" || input?.timeMode === "custom"
           ? input.timeMode
@@ -5447,6 +5466,9 @@ function registerIpcHandlers() {
                   : {}),
                 body: prepared.body,
                 status,
+                ...(hasExplicitExcludeFromRss
+                  ? { excludeFromRss: effectiveExcludeFromRss }
+                  : {}),
                 tags: Array.isArray(input?.tags) ? input.tags : [],
                 ...(sharedSlug &&
                 normalizeSharedSlug(existing.slug) !== sharedSlug
@@ -5470,6 +5492,9 @@ function registerIpcHandlers() {
                   : {}),
                 body: prepared.body,
                 status,
+                ...(hasExplicitExcludeFromRss
+                  ? { excludeFromRss: effectiveExcludeFromRss }
+                  : {}),
                 tags: Array.isArray(input?.tags) ? input.tags : [],
                 ...(sharedSlug ? { slug: sharedSlug } : {}),
                 publishedAt,
@@ -5537,6 +5562,7 @@ function registerIpcHandlers() {
                 postId: binding.postId,
                 slug: binding.slug,
                 status: binding.status,
+                excludeFromRss: Boolean(binding.excludeFromRss),
                 publishedAt: binding.publishedAt,
                 publicPath: binding.publicPath,
                 updatedAt: binding.updatedAt,
@@ -5925,6 +5951,9 @@ function registerIpcHandlers() {
                     : (primaryBlogEnriched?.summary ?? ""),
                 body: unifiedPreparedBody ?? rawBody,
                 status: primaryBlogEnriched?.status ?? (legacyDiskStatus || "draft"),
+                excludeFromRss:
+                  primaryBlogEnriched?.excludeFromRss ??
+                  (hasExplicitExcludeFromRss ? effectiveExcludeFromRss : false),
                 tags: Array.isArray(input?.tags) ? input.tags : [],
                 publishedAt:
                   primaryBlogEnriched?.publishedAt ?? legacyDiskPublishedAt ?? null,
@@ -5979,6 +6008,7 @@ function registerIpcHandlers() {
             postId: b.postId,
             slug: b.slug ?? "",
             status: b.status ?? "draft",
+            ...(b.excludeFromRss ? { excludeFromRss: true } : {}),
             publishedAt: b.publishedAt ?? null,
             updatedAt: b.updatedAt ?? new Date().toISOString(),
             publicPath: b.publicPath ?? "",
@@ -6015,6 +6045,9 @@ function registerIpcHandlers() {
                   : (primaryBlogEnriched?.summary ?? ""),
               body: unifiedPreparedBody ?? rawBody,
               status: primaryBlogEnriched?.status ?? (legacyDiskStatus || "draft"),
+              excludeFromRss:
+                primaryBlogEnriched?.excludeFromRss ??
+                (hasExplicitExcludeFromRss ? effectiveExcludeFromRss : false),
               tags: Array.isArray(input?.tags) ? input.tags : [],
               bibliography:
                 typeof input?.bibliography === "string"
@@ -6197,6 +6230,7 @@ function registerIpcHandlers() {
             postId: b.postId,
             slug: b.slug ?? "",
             status: b.status ?? "draft",
+            ...(b.excludeFromRss ? { excludeFromRss: true } : {}),
             publishedAt: b.publishedAt ?? null,
             updatedAt: b.updatedAt ?? rec.updatedAt,
             publicPath: b.publicPath ?? "",
@@ -6452,6 +6486,7 @@ function registerIpcHandlers() {
               postId: binding.postId,
               slug: binding.slug,
               status: binding.status,
+              excludeFromRss: Boolean(binding.excludeFromRss),
               publishedAt: binding.publishedAt,
               publicPath: binding.publicPath,
               updatedAt: binding.updatedAt,
@@ -7073,6 +7108,7 @@ function registerIpcHandlers() {
                 postId: binding.postId,
                 slug: binding.slug,
                 status: binding.status,
+                excludeFromRss: Boolean(binding.excludeFromRss),
                 publishedAt: binding.publishedAt,
                 publicPath: binding.publicPath,
                 updatedAt: effectiveWorking.updatedAt || binding.updatedAt,
@@ -7651,6 +7687,7 @@ function registerIpcHandlers() {
             postId: b.postId,
             slug: b.slug ?? "",
             status: b.status ?? "draft",
+            ...(b.excludeFromRss ? { excludeFromRss: true } : {}),
             publishedAt: b.publishedAt ?? null,
             updatedAt: b.updatedAt ?? new Date().toISOString(),
             publicPath: b.publicPath ?? "",
@@ -8108,6 +8145,9 @@ function registerIpcHandlers() {
             ...(input?.summary !== undefined ? { summary: input.summary } : {}),
             body,
             status: input.status,
+            ...(typeof input?.excludeFromRss === "boolean"
+              ? { excludeFromRss: input.excludeFromRss }
+              : {}),
             tags: Array.isArray(input.tags) ? input.tags : [],
             hasPublishedAt: Boolean(input.hasPublishedAt),
             publishedAt: input.publishedAt ?? null,
@@ -8126,6 +8166,9 @@ function registerIpcHandlers() {
             ...(input?.summary !== undefined ? { summary: input.summary } : {}),
             body,
             status: input?.status ?? "draft",
+            ...(typeof input?.excludeFromRss === "boolean"
+              ? { excludeFromRss: input.excludeFromRss }
+              : {}),
             tags: Array.isArray(input?.tags) ? input.tags : [],
             publishedAt: input?.publishedAt ?? null,
             ...(input?.bibliography !== undefined
@@ -8251,6 +8294,12 @@ function registerIpcHandlers() {
         if (onDisk.syncedHash && nextPost.syncedHash === undefined) {
           nextPost = { ...nextPost, syncedHash: onDisk.syncedHash };
         }
+        if (
+          typeof onDisk.excludeFromRss === "boolean" &&
+          nextPost.excludeFromRss === undefined
+        ) {
+          nextPost = { ...nextPost, excludeFromRss: onDisk.excludeFromRss };
+        }
       } catch {
         // New file
       }
@@ -8279,6 +8328,9 @@ function registerIpcHandlers() {
         postId: String(nextPost.id),
         slug: nextPost.slug,
         status: nextPost.status,
+        ...(typeof nextPost.excludeFromRss === "boolean"
+          ? { excludeFromRss: nextPost.excludeFromRss }
+          : {}),
         publishedAt: nextPost.publishedAt ?? null,
         updatedAt: nextPost.updatedAt,
       });

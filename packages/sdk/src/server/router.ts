@@ -430,6 +430,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           body: input.body,
           summary: input.summary,
           status: input.status,
+          excludeFromRss: input.excludeFromRss ?? false,
           tags: input.tags,
           slug,
           sourceLocale,
@@ -594,6 +595,8 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           body: input.body,
           summary: effectiveSummary,
           status: input.status,
+          excludeFromRss:
+            input.excludeFromRss ?? Boolean(current.excludeFromRss),
           tags: input.tags,
           slug: nextSlug,
           sourceLocale,

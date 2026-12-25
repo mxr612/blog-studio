@@ -44,7 +44,7 @@ blog-studio studio patch \
 ### 多站点博客与微信公众号同步
 
 - 在同一个工作区里管理多个独立站点，每个站点都有本地 Markdown 镜像和基于快进（fast-forward）检查的远端同步。
-- 已发布文章的新改动会先存为草稿，读者看到的仍是线上版本，直到你主动发布；同时支持定时发布与仅直链可见的隐藏文章（`hidden`）。
+- 已发布文章的新改动会先存为草稿，读者看到的仍是线上版本，直到你主动发布；同时支持定时发布、仅不进 RSS（`excludeFromRss`）的公开文章，以及仅直链可见的隐藏文章（`hidden`）。
 - **微信公众号** — 支持扫码登录（个人未认证订阅号和企业号均可使用）以及官方 OpenAPI（可选配 HTTPS IP 白名单代理）。可在双栏手机预览窗里切换五套主题（`classic`、`lapis`、`warm`、`minimal`、`academic`），直接渲染 KaTeX 公式、Mermaid 图表与文末参考文献，再自动同步到公众号草稿箱或通过 CLI 发布。
 
 ![Blog Studio 微信公众号双栏手机预览、主题切换与草稿箱同步](./docs/images/studio-wechat-preview-zh.png)

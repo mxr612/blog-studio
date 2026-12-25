@@ -48,6 +48,7 @@ Clients check both prefixes using `readProtocolHeader` (`@mxr612/blog-cli/brand`
 ## 4. Posts, Deferred Slugs, Staged Drafts & URLs
 
 - **Statuses**: `draft`, `published`, `hidden` (direct-link only, excluded from public listings & RSS), `archived`.
+- **RSS Exclusion (`excludeFromRss`)**: Optional boolean field on posts (default `false`). When `true` on a `published` post, the post stays in public listings, sitemaps, and direct links, while host RSS generators omit it; `hidden` posts remain excluded from listings, sitemaps, search indexing, and RSS regardless of `excludeFromRss`. On `POST /api/admin/posts`, omitted or `null` defaults to `false`; on `PUT /api/admin/posts/:id`, omitting `excludeFromRss` preserves the stored value, `null` resets it to `false`, and non-boolean values return `400`. Toggling `excludeFromRss` alone does not bump `contentUpdatedAt`.
 - **Deferred Slugs**: `draft` posts start with `draft-<uuid>`. On first transition to a live status (`published` or `hidden`), the slug resolves to `<title-slug>-<8hex>`.
 - **Canonical Public IDs**: 24-hex ObjectIds encode deterministically into 17-character Base58 prefixes via `/api/posts/<base58>-<title-slug>` (or `/api/posts/<slug>` fallback). `<title-slug>` prefers a ready English translation title (`translations.en.title`) before falling back to `title` and `"post"`, and public post responses include `publicSlug` (`<base58>-<title-slug>`) for consistent cross-locale URLs.
 - **Public Endpoints** (`posts` feature):

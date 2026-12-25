@@ -161,6 +161,7 @@ describe("Protocol v3 server E2E (MemoryBlogStore)", () => {
     expect(manifest.protocolVersion).toBe(3);
     expect(manifest.minCliVersion).toBe("3.0.0");
     expect(manifest.capabilities).toContain("posts.clientTranslations");
+    expect(manifest.capabilities).toContain("posts.excludeFromRss");
     expect(manifest.capabilities).not.toContain("posts.aiSummary");
     expect(manifest.capabilities).not.toContain("posts.aiTranslate");
     expect(manifest.features).toEqual({
@@ -522,6 +523,104 @@ describe("Protocol v3 server E2E (MemoryBlogStore)", () => {
     const storeB = new MemoryBlogStore();
     const serverA = createBlogServer({ store: storeA, auth: { apiToken: "tokA" } });
     const serverB = createBlogServer({ store: storeB, auth: { apiToken: "tokB" } });
+
+    const createdNoRss = await serverA.handle(
+      new Request("https://site-a.example/api/admin/posts", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer tokA",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "No RSS Post",
+          body: "Still public in listings",
+          status: "published",
+          excludeFromRss: true,
+        }),
+      }),
+    );
+    expect(createdNoRss.status).toBe(200);
+    const noRssPost = (await createdNoRss.json()) as {
+      id: string;
+      slug: string;
+      excludeFromRss: boolean;
+      contentUpdatedAt: string;
+    };
+    expect(noRssPost.excludeFromRss).toBe(true);
+
+    const publicListNoRss = await serverA.handle(
+      new Request("https://site-a.example/api/posts"),
+    );
+    expect(publicListNoRss.status).toBe(200);
+    const listData = (await publicListNoRss.json()) as {
+      items: Array<{ id: string; excludeFromRss?: boolean }>;
+    };
+    expect(listData.items.some((item) => item.id === noRssPost.id && item.excludeFromRss === true)).toBe(true);
+
+    // Omitting excludeFromRss preserves true
+    const keepNoRssRes = await serverA.handle(
+      new Request(`https://site-a.example/api/admin/posts/${noRssPost.id}`, {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer tokA",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "No RSS Post",
+          body: "Still public in listings",
+          status: "published",
+        }),
+      }),
+    );
+    expect(keepNoRssRes.status).toBe(200);
+    const keptNoRss = (await keepNoRssRes.json()) as {
+      excludeFromRss: boolean;
+      contentUpdatedAt: string;
+    };
+    expect(keptNoRss.excludeFromRss).toBe(true);
+    expect(keptNoRss.contentUpdatedAt).toBe(noRssPost.contentUpdatedAt);
+
+    // Explicit false clears excludeFromRss without bumping contentUpdatedAt
+    const clearNoRssRes = await serverA.handle(
+      new Request(`https://site-a.example/api/admin/posts/${noRssPost.id}`, {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer tokA",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "No RSS Post",
+          body: "Still public in listings",
+          status: "published",
+          excludeFromRss: false,
+        }),
+      }),
+    );
+    expect(clearNoRssRes.status).toBe(200);
+    const clearedNoRss = (await clearNoRssRes.json()) as {
+      excludeFromRss: boolean;
+      contentUpdatedAt: string;
+    };
+    expect(clearedNoRss.excludeFromRss).toBe(false);
+    expect(clearedNoRss.contentUpdatedAt).toBe(noRssPost.contentUpdatedAt);
+
+    // Non-boolean excludeFromRss is rejected with 400
+    const badNoRssRes = await serverA.handle(
+      new Request("https://site-a.example/api/admin/posts", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer tokA",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Bad No RSS",
+          body: "Body",
+          status: "published",
+          excludeFromRss: "yes",
+        }),
+      }),
+    );
+    expect(badNoRssRes.status).toBe(400);
 
     // Server A creates a hidden post with a client-supplied shared slug
     const createARes = await serverA.handle(

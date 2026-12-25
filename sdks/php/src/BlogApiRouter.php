@@ -545,6 +545,7 @@ final class BlogApiRouter
             'body' => $input['body'],
             'summary' => $input['summary'],
             'status' => $input['status'],
+            'excludeFromRss' => $input['excludeFromRss'] ?? false,
             'tags' => $input['tags'],
             'slug' => $slug,
             'sourceLocale' => $author['sourceLocale'],
@@ -633,6 +634,7 @@ final class BlogApiRouter
             'body' => $input['body'],
             'summary' => $effectiveSummary,
             'status' => $input['status'],
+            'excludeFromRss' => $input['excludeFromRss'] ?? !empty($current['excludeFromRss']),
             'tags' => $input['tags'],
             'slug' => $nextSlug,
             'sourceLocale' => $author['sourceLocale'],
@@ -1152,6 +1154,7 @@ final class BlogApiRouter
      *   body:string,
      *   summary:string,
      *   status:string,
+     *   excludeFromRss:?bool,
      *   tags:list<string>,
      *   publishedAt:?\DateTimeImmutable,
      *   slug:?string
@@ -1164,6 +1167,16 @@ final class BlogApiRouter
         $status = $body['status'] ?? null;
         if (!is_string($status) || !in_array($status, BlogHelper::POST_STATUSES, true)) {
             throw new ApiHttpException(400, 'invalid post status');
+        }
+        $excludeFromRss = null;
+        if (array_key_exists('excludeFromRss', $body)) {
+            if ($body['excludeFromRss'] === null) {
+                $excludeFromRss = false;
+            } elseif (is_bool($body['excludeFromRss'])) {
+                $excludeFromRss = $body['excludeFromRss'];
+            } else {
+                throw new ApiHttpException(400, 'invalid excludeFromRss');
+            }
         }
         $slug = null;
         if (array_key_exists('slug', $body) && $body['slug'] !== null && $body['slug'] !== '') {
@@ -1199,6 +1212,7 @@ final class BlogApiRouter
             'body' => $content,
             'summary' => is_string($body['summary'] ?? null) ? trim($body['summary']) : '',
             'status' => $status,
+            'excludeFromRss' => $excludeFromRss,
             'tags' => $tags,
             'publishedAt' => $publishedAt,
             'slug' => $slug,

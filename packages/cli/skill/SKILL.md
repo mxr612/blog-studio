@@ -82,6 +82,7 @@ In Protocol v3, blog servers do **not** call any AI provider on save or publish,
 | ----------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Create / update draft         | `blog-studio create` / `blog-studio update <ref>`                              | `"status": "draft"` (title/body optional)                                                 | Stores draft with internal `draft-<uuid>` placeholder `slug` and `publicPath: ""` until first publish                                                                                                 |
 | Publish immediately           | `blog-studio create` / `blog-studio update <ref>`                              | `"status": "published"`, `"publishedAt": null` (or omitted on `create`), optional `sourceLocale` + `translations` | Stamps current UTC time (unless an existing `publishedAt` is preserved on partial `update`), stabilizes permanent Base58+slug URL (preferring `translations.en.title` when ready), and stores client translations |
+| Publish without RSS           | `blog-studio publish <ref> --exclude-from-rss` / `create` / `update <ref>`     | `"status": "published"`, `"excludeFromRss": true` (flags: `--exclude-from-rss` / `--no-exclude-from-rss`) | Remains in public lists, sitemaps, and direct links, while host RSS feeds omit it                                                                                                                     |
 | Hide (unlisted link-only)     | `blog-studio hide <ref>` / `blog-studio create` / `blog-studio update <ref>`   | `"status": "hidden"`                                                                      | Accessible directly via `/blog/<id>-<slug>` (rendered with `robots: noindex`), excluded from public lists, RSS feeds, and sitemaps |
 | Scheduled publish             | `blog-studio create` / `blog-studio update <ref>`                              | `"status": "published"` + future ISO-8601 `"publishedAt"` (e.g. `"2026-12-10T09:00:00Z"`) | Marks status `published` with future `publishedAt`; hidden from public readers until that timestamp                                                                                                   |
 | Update translations only      | `blog-studio translations <get\|set> <ref>`                                     | Targets `PUT /api/admin/posts/:id/translations` (`expectedContentHash?`, `sourceLocale?`, `summary?`, `summarySource?`, `translations`) | Updates `translations` (and AI summary backfill without overwriting `summarySource: "author"`) while preserving staged `draft`, `status`, `tags`, and `publishedAt` |
@@ -216,6 +217,9 @@ blog-studio studio refresh --json
 
 ```bash
 blog-studio list --status draft,published,hidden --has-draft --limit 20 --json
+blog-studio list --exclude-from-rss --json
+blog-studio publish <id-or-slug> --exclude-from-rss --json
+blog-studio update <id-or-slug> --no-exclude-from-rss --json
 blog-studio get <id-or-slug-or-url> --json
 blog-studio get <id-or-slug> --draft --json
 blog-studio get <id-or-slug> --body-only
