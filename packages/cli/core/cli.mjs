@@ -331,6 +331,7 @@ export const CLI_SCHEMA = {
         "--remove-tag",
         "--published-at",
         "--clear-published-at",
+        "--if-unmodified-since",
         "--from",
         "--stdin-json",
         "--json-file",
@@ -429,6 +430,7 @@ export const CLI_SCHEMA = {
         "--remove-tag",
         "--published-at",
         "--clear-published-at",
+        "--if-unmodified-since",
         "--from",
         "--stdin-json",
         "--json-file",
@@ -720,7 +722,7 @@ Commands:
   list | ls                     List posts (--status draft,published, --has-draft, --exclude-from-rss, --tag, --search)
   get <ref>                     Inspect post by id, Base58 slug/URL, or prefix (--draft shows staged)
   create                        Create a post (--title/--body, --from <file>, --stdin-json, --exclude-from-rss)
-  update <ref>                  Update a post (partial update preserves publishedAt; --draft stages edits; --no-exclude-from-rss)
+  update <ref>                  Update a post (partial update preserves publishedAt; --draft stages edits; --if-unmodified-since <iso>; --no-exclude-from-rss)
   publish <ref>                 Publish a draft or promote a live post's staged draft (--exclude-from-rss)
   hide <ref>                    Make a post unlisted (status=hidden, direct link only)
   unpublish <ref>               Revert a published, hidden, or archived post to draft
@@ -852,6 +854,7 @@ const VALUE_FLAGS = new Set([
   "bib-file",
   "remove-bib-keys",
   "published-at",
+  "if-unmodified-since",
   "from",
   "json-file",
   "dir",
@@ -1790,22 +1793,42 @@ async function updateLinkedBindingForSite({
   savedPost,
 }) {
   if (!postLinksPath || !postId) {
-    return { matched: false, bindingCount: 0, localFilePath: null };
+    return {
+      matched: false,
+      bindingCount: 0,
+      nonWechatBindingCount: 0,
+      localFilePath: null,
+    };
   }
   let raw;
   try {
     raw = await readFile(postLinksPath, "utf8");
   } catch {
-    return { matched: false, bindingCount: 0, localFilePath: null };
+    return {
+      matched: false,
+      bindingCount: 0,
+      nonWechatBindingCount: 0,
+      localFilePath: null,
+    };
   }
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { matched: false, bindingCount: 0, localFilePath: null };
+    return {
+      matched: false,
+      bindingCount: 0,
+      nonWechatBindingCount: 0,
+      localFilePath: null,
+    };
   }
   if (!parsed || typeof parsed !== "object" || !parsed.records || typeof parsed.records !== "object") {
-    return { matched: false, bindingCount: 0, localFilePath: null };
+    return {
+      matched: false,
+      bindingCount: 0,
+      nonWechatBindingCount: 0,
+      localFilePath: null,
+    };
   }
   const targetSite = normalizeBaseUrl(siteBaseUrl);
   for (const rec of Object.values(parsed.records)) {
@@ -1854,14 +1877,23 @@ async function updateLinkedBindingForSite({
         typeof rec.localFilePath === "string" && rec.localFilePath.trim()
           ? path.resolve(rec.localFilePath.trim())
           : null;
+      const nonWechatBindingCount = Object.keys(rec.bindings).filter(
+        (u) => !isWechatSiteUrl(u),
+      ).length;
       return {
         matched: true,
         bindingCount: Object.keys(rec.bindings).length,
+        nonWechatBindingCount,
         localFilePath,
       };
     }
   }
-  return { matched: false, bindingCount: 0, localFilePath: null };
+  return {
+    matched: false,
+    bindingCount: 0,
+    nonWechatBindingCount: 0,
+    localFilePath: null,
+  };
 }
 
 /**
@@ -4439,6 +4471,95 @@ export async function runCli(argv, io = {}) {
       }
     };
 
+    const assertNoDirtyStudioConflict = async (
+      /** @type {string} */ targetPostId,
+    ) => {
+      if (dryRun || flags.force || !targetPostId || !canAutoNotifyBridge()) {
+        return;
+      }
+      const autoBridgePath = resolveAutoBridgeFilePath();
+      let state;
+      try {
+        const info = await readBridgeInfo(autoBridgePath);
+        if (!info) return;
+        state = await callStudioBridge("/state", {
+          bridgeFilePath: autoBridgePath,
+          fetchImpl,
+          timeoutMs: 1500,
+        });
+      } catch {
+        return;
+      }
+      const active =
+        state &&
+        typeof state === "object" &&
+        "activeDraft" in state &&
+        state.activeDraft &&
+        typeof state.activeDraft === "object"
+          ? /** @type {Record<string, unknown>} */ (state.activeDraft)
+          : null;
+      if (!active || active.dirty !== true) return;
+      const targetSite = normalizeBaseUrl(conn.baseUrl);
+      const targetId = String(targetPostId).trim();
+      let activeSiteMatches = true;
+      if (typeof active.siteUrl === "string" && active.siteUrl.trim()) {
+        try {
+          activeSiteMatches = normalizeBaseUrl(active.siteUrl) === targetSite;
+        } catch {
+          activeSiteMatches = false;
+        }
+      }
+      const directMatch =
+        activeSiteMatches && String(active.id ?? "").trim() === targetId;
+      const bindingMatch =
+        Array.isArray(active.siteBindings) &&
+        active.siteBindings.some((b) => {
+          if (!b || typeof b !== "object") return false;
+          const bSite = typeof b.siteUrl === "string" ? b.siteUrl : "";
+          const bId = String(b.postId ?? "").trim();
+          if (!bSite || bId !== targetId) return false;
+          try {
+            return normalizeBaseUrl(bSite) === targetSite;
+          } catch {
+            return false;
+          }
+        });
+      if (directMatch || bindingMatch) {
+        throw new ApiError(
+          "CONFLICT",
+          `Post ${targetId} is currently open with unsaved edits in Desktop Studio. Use "${CLI_NAME} studio patch" to apply changes live, save/discard in Desktop Studio, or pass --force to overwrite remotely.`,
+          409,
+        );
+      }
+    };
+
+    const assertIfUnmodifiedSince = (
+      /** @type {string | null | undefined} */ remoteUpdatedAt,
+      /** @type {string} */ refLabel,
+    ) => {
+      const raw =
+        typeof flags["if-unmodified-since"] === "string"
+          ? flags["if-unmodified-since"].trim()
+          : "";
+      if (!raw || flags.force) return;
+      const expectedMs = Date.parse(raw);
+      if (Number.isNaN(expectedMs)) {
+        throw new ApiError(
+          "USAGE_ERROR",
+          "--if-unmodified-since must be a valid ISO-8601 timestamp",
+          400,
+        );
+      }
+      const remoteMs = remoteUpdatedAt ? Date.parse(remoteUpdatedAt) : NaN;
+      if (!Number.isNaN(remoteMs) && remoteMs > expectedMs) {
+        throw new ApiError(
+          "CONFLICT",
+          `Remote post ${refLabel} was modified at ${remoteUpdatedAt} (after --if-unmodified-since ${raw}). Re-read or pass --force to overwrite.`,
+          409,
+        );
+      }
+    };
+
     const syncLocalMirrorAfterRemoteMutation = async ({
       savedPost,
       previousRemotePost = null,
@@ -4474,7 +4595,11 @@ export async function runCli(argv, io = {}) {
           let isNewCreateFile = false;
 
           if (linkInfo.matched) {
-            if (linkInfo.bindingCount <= 1 && linkInfo.localFilePath) {
+            if (
+              linkInfo.nonWechatBindingCount <= 1 &&
+              linkInfo.localFilePath &&
+              conn.provider !== "wechat"
+            ) {
               targetPath = linkInfo.localFilePath;
             }
           } else {
@@ -4950,6 +5075,7 @@ export async function runCli(argv, io = {}) {
       const verb = isHide ? "hide" : "publish";
       const pastVerb = isHide ? "Hidden" : "Published";
       const existing = await client.resolvePost(ref);
+      await assertNoDirtyStudioConflict(existing.id ?? "");
       const staged = hasStagedDraft(existing);
       const base = overlayDraft(existing);
       const { patch, sourceDir } = await readInputPatch();
@@ -5067,6 +5193,8 @@ export async function runCli(argv, io = {}) {
       }
       const { patch, sourceDir } = await readInputPatch();
       const base = overlayDraft(existing);
+      assertIfUnmodifiedSince(base.updatedAt, existing.id ?? "");
+      await assertNoDirtyStudioConflict(existing.id ?? "");
       const uploads = await resolvePatchImages(patch, sourceDir, base.body);
 
       if (isLivePostStatus(existing.status)) {
@@ -5254,6 +5382,8 @@ export async function runCli(argv, io = {}) {
       }
 
       const existing = await client.resolvePost(ref);
+      assertIfUnmodifiedSince(existing.updatedAt, existing.id ?? ref);
+      await assertNoDirtyStudioConflict(existing.id ?? "");
       const { patch, sourceDir } = await readInputPatch();
       const uploads = await resolvePatchImages(patch, sourceDir, existing.body);
 
@@ -5357,6 +5487,7 @@ export async function runCli(argv, io = {}) {
         throw new ApiError("USAGE_ERROR", `Usage: ${CLI_NAME} unpublish <ref>`, 400);
       }
       const existing = await client.resolvePost(ref);
+      await assertNoDirtyStudioConflict(existing.id ?? "");
       const staged = hasStagedDraft(existing);
       const base = overlayDraft(existing);
       const payload = buildUpdatePayload(base, { status: "draft" });
@@ -5456,6 +5587,7 @@ export async function runCli(argv, io = {}) {
           400,
         );
       }
+      await assertNoDirtyStudioConflict(existing.id ?? "");
       if (dryRun) {
         const preview = {
           ok: true,
@@ -5497,6 +5629,7 @@ export async function runCli(argv, io = {}) {
         throw new ApiError("USAGE_ERROR", `Usage: ${CLI_NAME} archive <ref>`, 400);
       }
       const existing = await client.resolvePost(ref);
+      await assertNoDirtyStudioConflict(existing.id ?? "");
       if (dryRun) {
         const preview = {
           ok: true,
@@ -5961,6 +6094,7 @@ export async function runCli(argv, io = {}) {
 
       if (extracted.id) {
         const existing = await client.getPost(extracted.id);
+        await assertNoDirtyStudioConflict(existing.id ?? "");
         const working = flags.draft
           ? overlayDraft(existing)
           : unpackCitations(existing);

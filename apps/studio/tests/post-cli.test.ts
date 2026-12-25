@@ -4790,4 +4790,405 @@ describe("CLI commands integration", () => {
     expect(normalClearedToNoRss.code).toBe(0);
     expect(JSON.parse(normalClearedToNoRss.out).post.excludeFromRss).toBe(true);
   });
+
+  it("fast-forwards clean local mirror for 1 blog + WeChat bindings and skips unilateral overwrite for 2 blog bindings", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "post-cli-wx-mirror-"));
+    tempDirs.push(dir);
+    const blogUrl = "https://example.test";
+    const cfgPath = path.join(dir, "config.json");
+    const postLinksPath = path.join(dir, "post-links.json");
+    const mock = createMockAdminApi({ initialPosts: [] });
+
+    await writeFile(
+      cfgPath,
+      JSON.stringify({
+        sites: {
+          [blogUrl]: {
+            authType: "bearer",
+            token: "secret-api-token",
+            alias: "main",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const created = await execCli(
+      [
+        "create",
+        "--config",
+        cfgPath,
+        "--title",
+        "Linked Draft",
+        "--body",
+        "Initial body [@k1].",
+        "--status",
+        "draft",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: mock.fetchImpl },
+    );
+    expect(created.code).toBe(0);
+    const postId = JSON.parse(created.out).post.id as string;
+
+    // Put initial mirror file + bib sidecar on disk with matching syncedHash
+    const mirrorDir = path.join(dir, "mirrors");
+    await mkdir(mirrorDir, { recursive: true });
+    const pulled = await execCli(
+      ["pull", postId, "--config", cfgPath, "--dir", mirrorDir, "--json"],
+      { cwd: dir, env: {}, fetchImpl: mock.fetchImpl },
+    );
+    expect(pulled.code).toBe(0);
+    const mirrorFile = JSON.parse(pulled.out).written[0].file as string;
+    const mirrorBib = mirrorFile.replace(/\.md$/, ".bib");
+    const initialBib = "@book{k1,\n  title={One},\n  year={2020}\n}\n";
+    await writeFile(mirrorBib, initialBib, "utf8");
+    const syncedAtInit = await execCli(
+      [
+        "update",
+        postId,
+        "--config",
+        cfgPath,
+        "--body",
+        `---\ncitationStyle: ieee\nbibliography: |-\n  @book{k1,\n    title={One},\n    year={2020}\n  }\n---\n\nInitial body [@k1].`,
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: mock.fetchImpl },
+    );
+    expect(syncedAtInit.code).toBe(0);
+    const repulled = await execCli(
+      [
+        "pull",
+        postId,
+        "--config",
+        cfgPath,
+        "--dir",
+        mirrorDir,
+        "--force",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: mock.fetchImpl },
+    );
+    expect(repulled.code).toBe(0);
+
+    // Link 1 blog + 1 WeChat binding in post-links.json
+    await writeFile(
+      postLinksPath,
+      JSON.stringify({
+        version: 1,
+        records: {
+          doc1: {
+            docId: "doc1",
+            localFilePath: mirrorFile,
+            bindings: {
+              [blogUrl]: { postId, status: "draft" },
+              "wechat://wx123": { postId: "wx_media_1", status: "draft" },
+            },
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const updated1 = await execCli(
+      [
+        "update",
+        postId,
+        "--config",
+        cfgPath,
+        "--body",
+        `---\ncitationStyle: ieee\nbibliography: |-\n  @book{k1,\n    title={One},\n    year={2020}\n  }\n  @book{k2,\n    title={Two},\n    year={2021}\n  }\n---\n\nUpdated body [@k1; @k2].`,
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: mock.fetchImpl },
+    );
+    expect(updated1.code).toBe(0);
+    const afterBlogWechatMd = await readFile(mirrorFile, "utf8");
+    const afterBlogWechatBib = await readFile(mirrorBib, "utf8");
+    expect(afterBlogWechatMd).toContain("Updated body [@k1; @k2].");
+    expect(afterBlogWechatBib).toContain("k2");
+
+    // Add a 2nd blog binding: unilateral fast-forward must stop
+    await writeFile(
+      postLinksPath,
+      JSON.stringify({
+        version: 1,
+        records: {
+          doc1: {
+            docId: "doc1",
+            localFilePath: mirrorFile,
+            bindings: {
+              [blogUrl]: { postId, status: "draft" },
+              "https://other-blog.example.com": {
+                postId: "other-1",
+                status: "draft",
+              },
+              "wechat://wx123": { postId: "wx_media_1", status: "draft" },
+            },
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const updated2 = await execCli(
+      [
+        "update",
+        postId,
+        "--config",
+        cfgPath,
+        "--body",
+        "Third body should not overwrite mirror.",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: mock.fetchImpl },
+    );
+    expect(updated2.code).toBe(0);
+    const afterTwoBlogsMd = await readFile(mirrorFile, "utf8");
+    expect(afterTwoBlogsMd).toContain("Updated body [@k1; @k2].");
+    expect(afterTwoBlogsMd).not.toContain("Third body should not overwrite");
+  });
+
+  it("guards update and push when Desktop Studio reports target activeDraft dirty, unless clean or --force", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "post-cli-dirty-guard-"));
+    tempDirs.push(dir);
+    const blogUrl = "https://example.test";
+    const cfgPath = path.join(dir, "config.json");
+    const bridgeFile = path.join(dir, "studio-bridge.json");
+    const mock = createMockAdminApi({ initialPosts: [] });
+
+    await writeFile(
+      cfgPath,
+      JSON.stringify({
+        sites: {
+          [blogUrl]: { authType: "bearer", token: "secret-api-token" },
+        },
+      }),
+      "utf8",
+    );
+    await writeFile(
+      bridgeFile,
+      JSON.stringify({ port: 45556, token: "bridge-tok" }),
+      "utf8",
+    );
+
+    let studioDirty = false;
+    let activePostId = "";
+    const guardedFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.startsWith("http://127.0.0.1:45556")) {
+        const u = new URL(url);
+        if (u.pathname === "/state") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              activeDraft: {
+                id: activePostId,
+                siteUrl: blogUrl,
+                dirty: studioDirty,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return mock.fetchImpl(input, init);
+    };
+
+    const created = await execCli(
+      [
+        "create",
+        "--config",
+        cfgPath,
+        "--bridge-file",
+        bridgeFile,
+        "--title",
+        "Guarded Post",
+        "--body",
+        "Original.",
+        "--status",
+        "draft",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: guardedFetch },
+    );
+    expect(created.code).toBe(0);
+    activePostId = JSON.parse(created.out).post.id as string;
+
+    const pullDir = path.join(dir, "pulled");
+    const pulled = await execCli(
+      [
+        "pull",
+        activePostId,
+        "--config",
+        cfgPath,
+        "--dir",
+        pullDir,
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: guardedFetch },
+    );
+    expect(pulled.code).toBe(0);
+    const pulledFile = JSON.parse(pulled.out).written[0].file as string;
+
+    // Dirty Studio blocks update and push with exit 2 (CONFLICT)
+    studioDirty = true;
+    const blockedUpdate = await execCli(
+      [
+        "update",
+        activePostId,
+        "--config",
+        cfgPath,
+        "--bridge-file",
+        bridgeFile,
+        "--body",
+        "From CLI.",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: guardedFetch },
+    );
+    expect(blockedUpdate.code).toBe(2);
+    expect(JSON.parse(blockedUpdate.err).error.code).toBe("CONFLICT");
+
+    const blockedPush = await execCli(
+      [
+        "push",
+        pulledFile,
+        "--config",
+        cfgPath,
+        "--bridge-file",
+        bridgeFile,
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: guardedFetch },
+    );
+    expect(blockedPush.code).toBe(2);
+    expect(JSON.parse(blockedPush.err).error.code).toBe("CONFLICT");
+
+    // Clean Studio allows update
+    studioDirty = false;
+    const cleanUpdate = await execCli(
+      [
+        "update",
+        activePostId,
+        "--config",
+        cfgPath,
+        "--bridge-file",
+        bridgeFile,
+        "--body",
+        "Clean update.",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: guardedFetch },
+    );
+    expect(cleanUpdate.code).toBe(0);
+
+    // Dirty Studio allows update with --force
+    studioDirty = true;
+    const forcedUpdate = await execCli(
+      [
+        "update",
+        activePostId,
+        "--config",
+        cfgPath,
+        "--bridge-file",
+        bridgeFile,
+        "--body",
+        "Forced update.",
+        "--force",
+        "--json",
+      ],
+      { cwd: dir, env: {}, fetchImpl: guardedFetch },
+    );
+    expect(forcedUpdate.code).toBe(0);
+  });
+
+  it("enforces --if-unmodified-since optimistic concurrency on update", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "post-cli-ius-"));
+    tempDirs.push(dir);
+    const mock = createMockAdminApi({ initialPosts: [] });
+    const env = {
+      POST_CLI_URL: "https://example.test",
+      POST_CLI_TOKEN: "secret-api-token",
+    };
+
+    const created = await execCli(
+      [
+        "create",
+        "--title",
+        "Concurrent Post",
+        "--body",
+        "v1",
+        "--status",
+        "draft",
+        "--json",
+      ],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(created.code).toBe(0);
+    const post = JSON.parse(created.out).post as { id: string; updatedAt: string };
+    const staleIso = new Date(Date.parse(post.updatedAt) - 60_000).toISOString();
+
+    const invalidTs = await execCli(
+      [
+        "update",
+        post.id,
+        "--if-unmodified-since",
+        "not-a-date",
+        "--body",
+        "v2",
+        "--json",
+      ],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(invalidTs.code).toBe(2);
+    expect(JSON.parse(invalidTs.err).error.code).toBe("USAGE_ERROR");
+
+    const stale = await execCli(
+      [
+        "update",
+        post.id,
+        "--if-unmodified-since",
+        staleIso,
+        "--body",
+        "v2",
+        "--json",
+      ],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(stale.code).toBe(2);
+    expect(JSON.parse(stale.err).error.code).toBe("CONFLICT");
+
+    const matching = await execCli(
+      [
+        "update",
+        post.id,
+        "--if-unmodified-since",
+        post.updatedAt,
+        "--body",
+        "v2",
+        "--json",
+      ],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(matching.code).toBe(0);
+    expect(JSON.parse(matching.out).post.body).toBe("v2");
+
+    const forced = await execCli(
+      [
+        "update",
+        post.id,
+        "--if-unmodified-since",
+        staleIso,
+        "--body",
+        "v3",
+        "--force",
+        "--json",
+      ],
+      { cwd: dir, env, fetchImpl: mock.fetchImpl },
+    );
+    expect(forced.code).toBe(0);
+    expect(JSON.parse(forced.out).post.body).toBe("v3");
+  });
 });
