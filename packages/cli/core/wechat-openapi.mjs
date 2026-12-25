@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { ApiError } from "./client.mjs";
@@ -17,6 +18,28 @@ import {
 } from "./wechat-shared.mjs";
 
 const DEFAULT_WECHAT_API_ORIGIN = "https://api.weixin.qq.com";
+/** @type {WeakMap<Function, Map<string, { token: string, expiresAt: number }>>} */
+const accessTokenCachesByFetch = new WeakMap();
+/** @type {WeakMap<Function, Map<string, number>>} */
+const freepublishCooldownsByFetch = new WeakMap();
+
+/**
+ * @template T
+ * @param {WeakMap<Function, Map<string, T>>} store
+ * @param {unknown} fetchImpl
+ * @returns {Map<string, T>}
+ */
+function getSharedMap(store, fetchImpl) {
+  if (typeof fetchImpl !== "function") {
+    return new Map();
+  }
+  let map = store.get(fetchImpl);
+  if (!map) {
+    map = new Map();
+    store.set(fetchImpl, map);
+  }
+  return map;
+}
 
 export const WECHAT_QUOTA_ENDPOINTS = Object.freeze([
   Object.freeze({
@@ -199,8 +222,13 @@ export function createWechatOpenApiClient({
   const trimmedAppId = String(appId ?? "").trim();
   const trimmedAppSecret = String(appSecret ?? "").trim();
 
-  /** @type {{ token: string, expiresAt: number } | null} */
-  let cachedToken = null;
+  const tokenCache = getSharedMap(accessTokenCachesByFetch, fetchImpl);
+  const cooldownCache = getSharedMap(freepublishCooldownsByFetch, fetchImpl);
+  const secretHash = trimmedAppSecret
+    ? createHash("sha256").update(trimmedAppSecret).digest("hex")
+    : "";
+  const tokenCacheKey = `${apiOrigin}\0${trimmedAppId}\0${secretHash}`;
+  const cooldownCacheKey = `${apiOrigin}\0${trimmedAppId}`;
 
   /**
    * @param {boolean} [forceRefresh]
@@ -214,6 +242,7 @@ export function createWechatOpenApiClient({
         401,
       );
     }
+    const cachedToken = tokenCache.get(tokenCacheKey);
     if (!forceRefresh && cachedToken && Date.now() < cachedToken.expiresAt) {
       return cachedToken.token;
     }
@@ -267,11 +296,11 @@ export function createWechatOpenApiClient({
       typeof data.expires_in === "number" && data.expires_in > 360
         ? data.expires_in - 300
         : 6600;
-    cachedToken = {
+    tokenCache.set(tokenCacheKey, {
       token: data.access_token,
       expiresAt: Date.now() + expiresInSec * 1000,
-    };
-    return cachedToken.token;
+    });
+    return data.access_token;
   }
 
   /**
@@ -331,7 +360,7 @@ export function createWechatOpenApiClient({
 
     if (data && typeof data.errcode === "number" && data.errcode !== 0) {
       if (!retried && (data.errcode === 40001 || data.errcode === 42001)) {
-        cachedToken = null;
+        tokenCache.delete(tokenCacheKey);
         return wechatRequest(endpoint, opts, true);
       }
       throw mapWechatOpenApiError(data.errcode, String(data.errmsg ?? ""));
@@ -386,6 +415,16 @@ export function createWechatOpenApiClient({
       filename = `${filename}${ext}`;
     }
     return { buffer: buf, filename, mime };
+  }
+
+  /**
+   * @param {any} item
+   * @returns {boolean}
+   */
+  function isNewspicWechatItem(item) {
+    const news =
+      item?.content?.news_item?.[0] ?? item?.news_item?.[0] ?? item ?? {};
+    return String(news?.article_type ?? "").trim().toLowerCase() === "newspic";
   }
 
   /**
@@ -566,29 +605,39 @@ export function createWechatOpenApiClient({
         });
         const list = Array.isArray(res?.item) ? res.item : [];
         for (const entry of list) {
+          if (isNewspicWechatItem(entry)) continue;
           items.push(normalizeRemotePost(entry, "draft", true));
         }
         if (list.length < pageSize) break;
         offset += pageSize;
       }
 
-      try {
-        const pubRes = await wechatRequest("/cgi-bin/freepublish/batchget", {
-          method: "POST",
-          body: { offset: 0, count: 20, no_content: 0 },
-        });
-        const pubList = Array.isArray(pubRes?.item) ? pubRes.item : [];
-        for (const entry of pubList) {
-          items.push(normalizeRemotePost(entry, "published", true));
+      if (Date.now() >= (cooldownCache.get(cooldownCacheKey) ?? 0)) {
+        try {
+          const pubRes = await wechatRequest("/cgi-bin/freepublish/batchget", {
+            method: "POST",
+            body: { offset: 0, count: 20, no_content: 0 },
+          });
+          const pubList = Array.isArray(pubRes?.item) ? pubRes.item : [];
+          for (const entry of pubList) {
+            if (isNewspicWechatItem(entry)) continue;
+            items.push(normalizeRemotePost(entry, "published", true));
+          }
+        } catch (error) {
+          if (
+            error instanceof ApiError &&
+            (error.code === "UNAUTHORIZED" || error.status === 401)
+          ) {
+            throw error;
+          }
+          if (
+            error instanceof ApiError &&
+            (error.code === "RATE_LIMITED" || error.details?.errcode === 45009)
+          ) {
+            cooldownCache.set(cooldownCacheKey, Date.now() + 10 * 60_000);
+          }
+          // Some accounts lack freepublish permission; ignore non-auth errors cleanly
         }
-      } catch (error) {
-        if (
-          error instanceof ApiError &&
-          (error.code === "UNAUTHORIZED" || error.status === 401)
-        ) {
-          throw error;
-        }
-        // Some accounts lack freepublish permission; ignore non-auth errors cleanly
       }
       return items;
     },

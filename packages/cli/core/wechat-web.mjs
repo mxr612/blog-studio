@@ -343,6 +343,19 @@ export function createWechatWebClient({
   }
 
   /**
+   * @param {any} item
+   * @param {any} first
+   * @returns {boolean}
+   */
+  function isNewspicWebItem(item, first) {
+    const articleType = String(first?.article_type ?? item?.article_type ?? "")
+      .trim()
+      .toLowerCase();
+    if (articleType === "newspic") return true;
+    return Number(first?.item_show_type ?? item?.item_show_type) === 8;
+  }
+
+  /**
    * @param {number} [begin]
    * @param {number} [count]
    */
@@ -389,6 +402,9 @@ export function createWechatWebClient({
           : [];
       const first = exList[0];
       if (!first) continue;
+      if (isNewspicWebItem(info, first) || isNewspicWebItem(row, first)) {
+        continue;
+      }
       const title = String(first.title ?? "").trim() || "(无标题文章)";
       const updatedAt = unixSecondsToIso(
         first.update_time ?? first.create_time ?? info?.sent_info?.time,
@@ -581,7 +597,14 @@ export function createWechatWebClient({
     },
     async listPosts() {
       const drafts = await listDraftCards(0, 20);
-      const mappedDrafts = drafts.list.map((/** @type {any} */ item) => {
+      const mappedDrafts = drafts.list
+        .filter((/** @type {any} */ item) => {
+          const multi = Array.isArray(item.multi_item)
+            ? item.multi_item[0]
+            : null;
+          return !isNewspicWebItem(item, multi ?? item);
+        })
+        .map((/** @type {any} */ item) => {
         const multi = Array.isArray(item.multi_item) ? item.multi_item[0] : null;
         const first = multi ?? item;
         const title = String(first.title ?? item.title ?? "").trim() || "(无标题草稿)";

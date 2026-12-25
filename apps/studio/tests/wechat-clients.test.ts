@@ -553,6 +553,103 @@ describe("wechat-openapi client", () => {
       })?.autoSyncDraft,
     ).toBe(false);
   });
+
+  it("filters out newspic items from draft/batchget and freepublish/batchget while preserving news and omitted article_type", async () => {
+    const fetchImpl: typeof globalThis.fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/stable_token") {
+        return new Response(
+          JSON.stringify({ access_token: "tok_np", expires_in: 7200 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/draft/batchget") {
+        return new Response(
+          JSON.stringify({
+            item: [
+              {
+                media_id: "draft_newspic",
+                update_time: 1700000001,
+                content: {
+                  news_item: [
+                    { article_type: "newspic", title: "贴图草稿", content: "短文案" },
+                  ],
+                },
+              },
+              {
+                media_id: "draft_news",
+                update_time: 1700000002,
+                content: {
+                  news_item: [
+                    { article_type: "news", title: "普通图文", content: "<p>正文</p>" },
+                  ],
+                },
+              },
+              {
+                media_id: "draft_omitted",
+                update_time: 1700000003,
+                content: {
+                  news_item: [{ title: "未标类型草稿", content: "<p>兼容</p>" }],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/freepublish/batchget") {
+        return new Response(
+          JSON.stringify({
+            item: [
+              {
+                article_id: "pub_newspic",
+                update_time: 1700000004,
+                content: {
+                  news_item: [
+                    { article_type: "newspic", title: "已发贴图", url: "https://mp.weixin.qq.com/s/np" },
+                  ],
+                },
+              },
+              {
+                article_id: "pub_news",
+                update_time: 1700000005,
+                content: {
+                  news_item: [
+                    { article_type: "news", title: "已发图文", url: "https://mp.weixin.qq.com/s/n1" },
+                  ],
+                },
+              },
+              {
+                article_id: "pub_omitted",
+                update_time: 1700000006,
+                content: {
+                  news_item: [
+                    { title: "已发无类型", url: "https://mp.weixin.qq.com/s/n2" },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
+    const client = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_newspic_filter",
+      appId: "wx_newspic_filter",
+      appSecret: "sec_np",
+      fetchImpl,
+    });
+    const posts = await client.listPosts();
+    expect(posts.map((p) => p.id)).toEqual([
+      "draft_news",
+      "draft_omitted",
+      "pub:pub_news",
+      "pub:pub_omitted",
+    ]);
+  });
 });
 
 describe("wechat-web client & post-links wechat persistence", () => {
@@ -787,5 +884,248 @@ describe("wechat-web client & post-links wechat persistence", () => {
       coverHash: "covhash",
       remoteKind: "draft",
     });
+
+    // Published binding preserves sourceDraftId; reverting to draft clears it
+    upsertRecordBinding(store, {
+      docId: rec.docId,
+      siteUrl: "wechat://wx123456",
+      binding: {
+        postId: "pub-pending:job_42",
+        status: "published",
+        remoteKind: "published",
+        sourceDraftId: "draft_abc",
+      },
+    });
+    await writePostLinks(linksPath, store);
+    const reloadedPub = await readPostLinks(linksPath);
+    expect(reloadedPub.records["doc_wx"]?.bindings["wechat://wx123456"]).toMatchObject({
+      postId: "pub-pending:job_42",
+      remoteKind: "published",
+      sourceDraftId: "draft_abc",
+    });
+
+    upsertRecordBinding(reloadedPub, {
+      docId: "doc_wx",
+      siteUrl: "wechat://wx123456",
+      binding: {
+        postId: "draft_new",
+        status: "draft",
+        remoteKind: "draft",
+      },
+    });
+    expect(
+      reloadedPub.records["doc_wx"]?.bindings["wechat://wx123456"]?.sourceDraftId,
+    ).toBeUndefined();
+  });
+
+  it("cools down freepublish/batchget after 45009 daily quota limit", async () => {
+    let batchgetCalls = 0;
+    const fetchImpl: typeof globalThis.fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/stable_token") {
+        return new Response(
+          JSON.stringify({ access_token: "tok_cd", expires_in: 7200 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/draft/batchget") {
+        return new Response(JSON.stringify({ item: [] }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/freepublish/batchget") {
+        batchgetCalls += 1;
+        return new Response(
+          JSON.stringify({ errcode: 45009, errmsg: "reach max api daily quota limit" }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ errcode: 0 }), { status: 200 });
+    };
+
+    const client = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_cooldown",
+      appId: "wx_cooldown",
+      appSecret: "sec_cooldown",
+      fetchImpl,
+    });
+    await client.listPosts();
+    await client.listPosts();
+    expect(batchgetCalls).toBe(1);
+  });
+
+  it("shares access_token cache and freepublish/batchget cooldown across client instances with the same fetchImpl, isolated by secret and fetchImpl", async () => {
+    let tokenCalls = 0;
+    let batchgetCalls = 0;
+    const sharedFetch: typeof globalThis.fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/stable_token") {
+        tokenCalls += 1;
+        return new Response(
+          JSON.stringify({ access_token: `tok_s_${tokenCalls}`, expires_in: 7200 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/draft/batchget") {
+        return new Response(JSON.stringify({ item: [] }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/freepublish/batchget") {
+        batchgetCalls += 1;
+        return new Response(
+          JSON.stringify({ errcode: 45009, errmsg: "reach max api daily quota limit" }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ errcode: 0 }), { status: 200 });
+    };
+
+    const clientA = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_shared",
+      appId: "wx_shared",
+      appSecret: "sec_v1",
+      fetchImpl: sharedFetch,
+    });
+    const clientB = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_shared",
+      appId: "wx_shared",
+      appSecret: "sec_v1",
+      fetchImpl: sharedFetch,
+    });
+    await clientA.listPosts();
+    await clientB.listPosts();
+    expect(tokenCalls).toBe(1);
+    expect(batchgetCalls).toBe(1);
+
+    // Changing appSecret refreshes token while keeping freepublish cooldown
+    const clientRotatedSecret = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_shared",
+      appId: "wx_shared",
+      appSecret: "sec_v2",
+      fetchImpl: sharedFetch,
+    });
+    await clientRotatedSecret.listPosts();
+    expect(tokenCalls).toBe(2);
+    expect(batchgetCalls).toBe(1);
+
+    // A separate fetchImpl stays completely isolated
+    let isolatedTokenCalls = 0;
+    let isolatedBatchgetCalls = 0;
+    const otherFetch: typeof globalThis.fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/stable_token") {
+        isolatedTokenCalls += 1;
+        return new Response(
+          JSON.stringify({ access_token: "tok_other", expires_in: 7200 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/draft/batchget") {
+        return new Response(JSON.stringify({ item: [] }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/freepublish/batchget") {
+        isolatedBatchgetCalls += 1;
+        return new Response(JSON.stringify({ item: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ errcode: 0 }), { status: 200 });
+    };
+    const clientOther = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_shared",
+      appId: "wx_shared",
+      appSecret: "sec_v1",
+      fetchImpl: otherFetch,
+    });
+    await clientOther.listPosts();
+    expect(isolatedTokenCalls).toBe(1);
+    expect(isolatedBatchgetCalls).toBe(1);
+  });
+
+  it("filters out newspic / item_show_type=8 items in wechat-web listPosts", async () => {
+    const fetchImpl: typeof globalThis.fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/appmsg") {
+        return new Response(
+          JSON.stringify({
+            base_resp: { ret: 0 },
+            app_msg_cnt: 4,
+            app_msg_list: [
+              {
+                app_id: "draft_show8",
+                item_show_type: 8,
+                title: "贴图草稿8",
+                update_time: 1700000001,
+              },
+              {
+                app_id: "draft_np",
+                article_type: "newspic",
+                title: "贴图草稿np",
+                update_time: 1700000002,
+              },
+              {
+                app_id: "draft_show0",
+                item_show_type: 0,
+                title: "正常图文0",
+                update_time: 1700000003,
+              },
+              {
+                app_id: "draft_plain",
+                title: "正常图文无类型",
+                update_time: 1700000004,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/appmsgpublish") {
+        return new Response(
+          JSON.stringify({
+            base_resp: { ret: 0 },
+            publish_page: {
+              publish_list: [
+                {
+                  publish_info: {
+                    appmsgex: [
+                      {
+                        aid: "pub_8",
+                        item_show_type: 8,
+                        title: "已发贴图",
+                        link: "https://mp.weixin.qq.com/s/p8",
+                        update_time: 1700000005,
+                      },
+                    ],
+                  },
+                },
+                {
+                  publish_info: {
+                    appmsgex: [
+                      {
+                        aid: "pub_0",
+                        item_show_type: 0,
+                        title: "已发图文",
+                        link: "https://mp.weixin.qq.com/s/p0",
+                        update_time: 1700000006,
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected web request: ${url}`);
+    };
+
+    const client = createWechatWebClient({
+      baseUrl: "wechat://gh_newspic_filter",
+      webToken: "112233",
+      webCookie: "slave_sid=mock",
+      fetchImpl,
+    });
+    const posts = await client.listPosts();
+    expect(posts.map((p) => p.id)).toEqual([
+      "draft_show0",
+      "draft_plain",
+      "pub:pub_0",
+    ]);
   });
 });

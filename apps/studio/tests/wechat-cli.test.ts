@@ -29,6 +29,7 @@ function createIoRecorder(homeDir: string, cwd: string, fetchImpl: typeof global
     HOME: homeDir,
     USERPROFILE: homeDir,
     XDG_CONFIG_HOME: path.join(homeDir, ".config"),
+    POST_CLI_CONFIG: path.join(homeDir, ".config", "blog-studio", "config.json"),
   };
   return {
     get stdout() {
