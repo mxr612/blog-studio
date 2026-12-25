@@ -93,7 +93,11 @@ export interface CardPaginationOptions {
 }
 
 const HEADING_TAG_RE = /^H[1-6]$/i;
-const SENTENCE_SPLIT_RE = /(?<=[。！？；!?])|(?<=\.)\s+/;
+const ABBREVIATION_RE =
+  /(?:^|[\s(（[【“"'])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|eg|ie|e\.g|i\.e|al|vol|no|pp|ch|fig|eq|inc|ltd|co|cf|ca|approx|eds?)$/i;
+const SHORT_CITATION_RE = /^\[\d+(?:\s*[-–,]\s*\d+)*\]$/;
+const CLOSING_AFTER_TERM_RE = /^[”’」』"'）)]$/;
+const VALID_NEXT_START_RE = /^[A-Z\u3400-\u9fff“‘「『《【（("']/;
 
 /**
  * Pure greedy block paginator with orphan-heading protection and oversized-block safety.
@@ -313,8 +317,9 @@ export function mergeCardUnitsToHtml(units: CardUnit[]): string {
 }
 
 /**
- * Split a prose `<p>` element into atomic inline HTML / sentence tokens while
- * preserving inline tags (`<code>`, `<strong>`, `<a>`, `<span>`, etc.) intact.
+ * Split a prose `<p>` element into complete, natural HTML sentences while keeping
+ * inline tags (`<code>`, `<strong>`, `<a>`, `<span>`, etc.) intact, never breaking
+ * inside paired brackets/quotes, and never splitting after initials/abbreviations.
  */
 export function tokenizeParagraphHtml(
   paragraphHtml: string,
@@ -323,9 +328,7 @@ export function tokenizeParagraphHtml(
   const doc = new DOMParser().parseFromString(paragraphHtml, "text/html");
   const p = doc.body.firstElementChild;
   if (!p || p.tagName.toUpperCase() !== "P") return null;
-  if (
-    p.querySelector("img, svg, [data-blog-studio-math], math")
-  ) {
+  if (p.querySelector("img, svg, [data-blog-studio-math], math")) {
     return null;
   }
 
@@ -334,19 +337,184 @@ export function tokenizeParagraphHtml(
     .join("");
   const openTag = `<p${attrs}>`;
 
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let bookDepth = 0;
+  let quoteDepth = 0;
+  let asciiDoubleQuoteOpen = false;
+
+  const updateDepthForChar = (ch: string, prevCh: string) => {
+    if (ch === "(" || ch === "（") parenDepth += 1;
+    else if ((ch === ")" || ch === "）") && parenDepth > 0) parenDepth -= 1;
+    else if (ch === "[" || ch === "【") bracketDepth += 1;
+    else if ((ch === "]" || ch === "】") && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === "《" || ch === "「" || ch === "『") bookDepth += 1;
+    else if ((ch === "》" || ch === "」" || ch === "』") && bookDepth > 0) {
+      bookDepth -= 1;
+    } else if (ch === "“" || ch === "‘") quoteDepth += 1;
+    else if ((ch === "”" || ch === "’") && quoteDepth > 0) quoteDepth -= 1;
+    else if (ch === '"' && prevCh !== "\\") {
+      asciiDoubleQuoteOpen = !asciiDoubleQuoteOpen;
+    }
+  };
+
+  const isTopLevelBalanced = () =>
+    parenDepth === 0 &&
+    bracketDepth === 0 &&
+    bookDepth === 0 &&
+    quoteDepth === 0 &&
+    !asciiDoubleQuoteOpen;
+
+  const updateDepthForText = (text: string) => {
+    for (let k = 0; k < text.length; k += 1) {
+      updateDepthForChar(text[k]!, text[k - 1] ?? "");
+    }
+  };
+
+  const nodes = [...p.childNodes];
   const tokens: string[] = [];
-  for (const node of [...p.childNodes]) {
-    if (node.nodeType === 3) {
-      const raw = node.textContent ?? "";
-      if (!raw) continue;
-      const parts = raw.split(SENTENCE_SPLIT_RE).filter((part) => part.length > 0);
-      for (const part of parts) {
-        tokens.push(escapeHtmlText(part));
+  let currentSentence = "";
+
+  const flushSentence = () => {
+    const trimmed = currentSentence.trim();
+    if (trimmed) tokens.push(trimmed);
+    currentSentence = "";
+  };
+
+  const nextNodeNonSpaceFirstChar = (nodeIdx: number): string | null => {
+    for (let j = nodeIdx + 1; j < nodes.length; j += 1) {
+      const t = (nodes[j]?.textContent ?? "").trimStart();
+      if (t.length > 0) return t[0]!;
+    }
+    return null;
+  };
+
+  for (let nodeIdx = 0; nodeIdx < nodes.length; nodeIdx += 1) {
+    const node = nodes[nodeIdx]!;
+    if (node.nodeType === 1) {
+      const el = node as Element;
+      currentSentence += el.outerHTML;
+      updateDepthForText(el.textContent ?? "");
+      continue;
+    }
+    if (node.nodeType !== 3) continue;
+
+    const raw = node.textContent ?? "";
+    if (!raw) continue;
+
+    let segStart = 0;
+    let i = 0;
+    while (i < raw.length) {
+      const ch = raw[i]!;
+      const prevCh = raw[i - 1] ?? "";
+      updateDepthForChar(ch, prevCh);
+
+      const isCjkTerm = ch === "。" || ch === "！" || ch === "？";
+      const isAsciiTerm = ch === "." || ch === "!" || ch === "?";
+
+      if (isCjkTerm || isAsciiTerm) {
+        let shouldBreak = isCjkTerm;
+
+        if (isAsciiTerm) {
+          const nextCh = raw[i + 1] ?? "";
+          if (ch === ".") {
+            const before = raw.slice(0, i);
+            const after = raw.slice(i + 1);
+            const isEllipsis = prevCh === "." || nextCh === ".";
+            const isDecimalOrDomain =
+              /\d$/.test(before) || /^[a-z0-9]/i.test(after);
+            const isSingleInitial =
+              i >= 1 &&
+              /[A-Za-z]/.test(raw[i - 1]!) &&
+              (i === 1 || /[\s(（[【“"']/.test(raw[i - 2]!));
+            const isAbbrev = ABBREVIATION_RE.test(before);
+            shouldBreak =
+              !isEllipsis &&
+              !isDecimalOrDomain &&
+              !isSingleInitial &&
+              !isAbbrev;
+          } else {
+            shouldBreak = true;
+          }
+        }
+
+        if (shouldBreak) {
+          // Absorb immediately adjacent closing quotes/brackets
+          let endIdx = i + 1;
+          while (
+            endIdx < raw.length &&
+            CLOSING_AFTER_TERM_RE.test(raw[endIdx]!)
+          ) {
+            updateDepthForChar(raw[endIdx]!, raw[endIdx - 1] ?? "");
+            endIdx += 1;
+          }
+
+          if (isTopLevelBalanced()) {
+            const afterRest = raw.slice(endIdx);
+            let boundaryValid = isCjkTerm;
+            if (!boundaryValid) {
+              if (afterRest === "") {
+                const nextFirst = nextNodeNonSpaceFirstChar(nodeIdx);
+                boundaryValid =
+                  nextFirst === null || VALID_NEXT_START_RE.test(nextFirst);
+              } else if (/^\s/.test(afterRest)) {
+                const trimmedAfter = afterRest.trimStart();
+                boundaryValid =
+                  trimmedAfter === "" ||
+                  VALID_NEXT_START_RE.test(trimmedAfter[0]!);
+              } else {
+                boundaryValid = false;
+              }
+            }
+
+            if (boundaryValid) {
+              let chunk = raw.slice(segStart, endIdx);
+              if (currentSentence === "") chunk = chunk.trimStart();
+              currentSentence += escapeHtmlText(chunk);
+
+              // Absorb a trailing inline citation immediately after sentence end
+              if (endIdx === raw.length && nodeIdx + 1 < nodes.length) {
+                const nextNode = nodes[nodeIdx + 1]!;
+                if (nextNode.nodeType === 1) {
+                  const nextEl = nextNode as Element;
+                  const tag = nextEl.tagName.toUpperCase();
+                  if (
+                    (tag === "SUP" || tag === "SPAN") &&
+                    SHORT_CITATION_RE.test((nextEl.textContent ?? "").trim())
+                  ) {
+                    currentSentence += nextEl.outerHTML;
+                    updateDepthForText(nextEl.textContent ?? "");
+                    nodeIdx += 1;
+                  }
+                }
+              }
+
+              flushSentence();
+              while (endIdx < raw.length && /\s/.test(raw[endIdx]!)) {
+                endIdx += 1;
+              }
+              segStart = endIdx;
+              i = endIdx;
+              continue;
+            }
+          }
+
+          i = endIdx;
+          continue;
+        }
       }
-    } else if (node.nodeType === 1) {
-      tokens.push((node as Element).outerHTML);
+
+      i += 1;
+    }
+
+    if (segStart < raw.length) {
+      let rest = raw.slice(segStart);
+      if (currentSentence === "") rest = rest.trimStart();
+      currentSentence += escapeHtmlText(rest);
     }
   }
+
+  flushSentence();
 
   const nonEmptyCount = tokens.filter((tk) => tk.trim().length > 0).length;
   if (nonEmptyCount < 2) return null;
@@ -370,10 +538,13 @@ function splitParagraphAtIndex(
   cutIndex: number,
 ): [CardUnit, CardUnit] | null {
   const headTokens = tokens.slice(0, cutIndex);
-  const tailTokens = tokens.slice(cutIndex);
+  const tailTokens = [...tokens.slice(cutIndex)];
+  if (tailTokens[0]) {
+    tailTokens[0] = tailTokens[0].replace(/^\s+/, "");
+  }
   const headText = headTokens.join("").replace(/<[^>]+>/g, "").trim();
   const tailText = tailTokens.join("").replace(/<[^>]+>/g, "").trim();
-  if (!headText || !tailText) return null;
+  if (headText.length < 12 || tailText.length < 12) return null;
   return [
     buildParagraphSplitUnit(openTag, headTokens),
     buildParagraphSplitUnit(openTag, tailTokens),
@@ -458,7 +629,7 @@ function paginateUnitsWithDomProbe(
       if (!tokenized) return null;
       const { openTag, tokens } = tokenized;
       let bestCut = -1;
-      for (let cut = tokens.length - 1; cut >= 2; cut -= 1) {
+      for (let cut = tokens.length - 1; cut >= 1; cut -= 1) {
         const pair = splitParagraphAtIndex(openTag, tokens, cut);
         if (!pair) continue;
         const hWithHead = measurePageHeight([...existing, pair[0]]);
@@ -471,7 +642,7 @@ function paginateUnitsWithDomProbe(
           break;
         }
       }
-      if (bestCut < 2) return null;
+      if (bestCut < 1) return null;
       return splitParagraphAtIndex(openTag, tokens, bestCut);
     };
 

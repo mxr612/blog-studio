@@ -236,6 +236,38 @@ describe("wechat-render", () => {
     expect(pulledMinimal).toContain("print('ok')");
   });
 
+  it("strips Milkdown image-block resize ratios from WeChat captions and alt text", () => {
+    const bareRatio = renderWechatArticleHtml(
+      "![1.00](https://example.com/a.jpg)",
+      { theme: "classic" },
+    );
+    expect(bareRatio.html).not.toContain("1.00");
+    expect(bareRatio.html).not.toContain("<p ");
+    expect(bareRatio.plainText).not.toContain("1.00");
+
+    const ratioWithTitle = renderWechatArticleHtml(
+      '![0.75](https://example.com/b.jpg "教室一角")',
+      { theme: "classic" },
+    );
+    expect(ratioWithTitle.html).not.toContain("0.75");
+    expect(ratioWithTitle.html).toContain(">教室一角</p>");
+    expect(ratioWithTitle.plainText).toContain("[图片: 教室一角]");
+
+    const altWithRatio = renderWechatArticleHtml(
+      "![校园|0.80](https://example.com/c.jpg)",
+      { theme: "classic" },
+    );
+    expect(altWithRatio.html).not.toContain("|0.80");
+    expect(altWithRatio.html).toContain('alt="校园"');
+    expect(altWithRatio.html).toContain(">校园</p>");
+
+    const plainAlt = renderWechatArticleHtml(
+      "![示例图](https://example.com/d.jpg)",
+      { theme: "classic" },
+    );
+    expect(plainAlt.html).toContain(">示例图</p>");
+  });
+
   it("handles CommonMark escapes, HTML entities, autolinks, ATX hashes, emphasis edges, GFM tables, and code URLs", () => {
     expect(unescapeMarkdownText("Skill\\&Cli \\<tag\\>")).toBe("Skill&Cli <tag>");
 
@@ -613,4 +645,5 @@ describe("multi-provider site-utils & config", () => {
     expect(conn.wechat?.appSecret).toBe("env_secret");
     expect(conn.wechat?.proxyUrl).toBe("https://env-relay.example.com");
   });
+
 });

@@ -1,6 +1,7 @@
 import {
   canRenderInlineLatexAsHtml,
   stripLeadingFrontmatter,
+  stripMilkdownImageRatio,
   unescapeMarkdownText,
   type WechatThemeTokens,
 } from "@mxr612/blog-cli/wechat-render";
@@ -351,7 +352,9 @@ async function buildInlineChildren(
       if (closeBracket > i && text[closeBracket + 1] === "(") {
         const closeParen = text.indexOf(")", closeBracket + 2);
         if (closeParen > closeBracket) {
-          const alt = unescapeMarkdownText(text.slice(i + 2, closeBracket)).trim();
+          const alt = stripMilkdownImageRatio(
+            unescapeMarkdownText(text.slice(i + 2, closeBracket)),
+          );
           const destRaw = text.slice(closeBracket + 2, closeParen).trim();
           const dest = destRaw.split(/\s+/)[0]?.replace(/^<|>$/g, "") ?? "";
           flushText();
@@ -1007,36 +1010,42 @@ export async function buildExportDocxBase64(
     }
 
     // Standalone image paragraph
-    const standaloneImg = /^!\[((?:\\.|[^\]])*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)\s*$/.exec(
+    const standaloneImg = /^!\[((?:\\.|[^\]])*)\]\(\s*<?([^\s)>]+)>?(?:\s+"((?:\\.|[^"])*)")?\s*\)\s*$/.exec(
       line.trim(),
     );
     if (standaloneImg) {
-      const alt = unescapeMarkdownText(standaloneImg[1] ?? "").trim();
+      const alt = stripMilkdownImageRatio(
+        unescapeMarkdownText(standaloneImg[1] ?? ""),
+      );
       const dest = standaloneImg[2] ?? "";
+      const title = unescapeMarkdownText(standaloneImg[3] ?? "").trim();
+      const caption = title || alt;
       const img = dest ? await loadImageForDocx(dest, article, 540) : null;
       if (img) {
         docChildren.push(
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            spacing: { before: 120, after: alt ? 40 : 140 },
+            spacing: { before: 120, after: caption ? 40 : 140 },
             children: [
               new ImageRun({
                 type: img.type,
                 data: img.bytes,
                 transformation: { width: img.width, height: img.height },
-                altText: alt ? { title: alt, description: alt, name: alt } : undefined,
+                altText: caption
+                  ? { title: caption, description: caption, name: caption }
+                  : undefined,
               }),
             ],
           }),
         );
-        if (alt) {
+        if (caption) {
           docChildren.push(
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { after: 140 },
               children: [
                 new TextRun({
-                  text: alt,
+                  text: caption,
                   font: fontFamily,
                   size: 18,
                   color: mutedHex,

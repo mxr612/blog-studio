@@ -30,6 +30,8 @@ export function stripLeadingFrontmatter(markdown: string): string;
 
 export function unescapeMarkdownText(text: string): string;
 
+export function stripMilkdownImageRatio(rawAlt: string | null | undefined): string;
+
 export function canRenderInlineLatexAsHtml(expr: string): boolean;
 
 export function extractWechatRenderAssets(markdown: string): {

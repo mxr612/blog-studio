@@ -151,4 +151,21 @@ describe("export-docx", () => {
     expect(documentXml).not.toContain("The TeXbook");
     expect(documentXml).not.toContain("References");
   });
+
+  it("strips Milkdown resize ratio captions while keeping explicit titles in docx", async () => {
+    const base64 = await buildExportDocxBase64({
+      title: "Ratio Test",
+      body: [
+        `![1.00](${ONE_BY_ONE_PNG_DATA_URL})`,
+        "",
+        `![0.75](${ONE_BY_ONE_PNG_DATA_URL} "Figure Caption")`,
+      ].join("\n"),
+    });
+    const zip = Buffer.from(base64, "base64");
+    const documentXml = readZipEntryUtf8(zip, "word/document.xml");
+    expect(documentXml).toBeTruthy();
+    expect(documentXml).not.toContain("1.00");
+    expect(documentXml).not.toContain("0.75");
+    expect(documentXml).toContain("Figure Caption");
+  });
 });

@@ -106,4 +106,38 @@ describe("export-markdown", () => {
     expect(withFm).toContain("@article{smith2024");
     expect(withFm).toContain("/uploads/a.png");
   });
+
+  it("strips Milkdown resize ratios in clean mode outside code while preserving them in frontmatter mode", () => {
+    const article = {
+      title: "Image Ratio",
+      body: [
+        "![1.00](/uploads/a.jpg)",
+        "![campus|0.75](/uploads/b.jpg)",
+        "`![1.00](/uploads/inline.jpg)`",
+      ].join("\n\n"),
+      status: "published" as const,
+      slug: "image-ratio",
+    };
+
+    const clean = buildExportMarkdown(article, {
+      mode: "clean",
+      citationMode: "expand",
+      absolutizeUploads: false,
+      includeTitle: false,
+      includeSummary: false,
+    });
+    expect(clean).toContain("![](/uploads/a.jpg)");
+    expect(clean).toContain("![campus](/uploads/b.jpg)");
+    expect(clean).toContain("`![1.00](/uploads/inline.jpg)`");
+
+    const withFm = buildExportMarkdown(article, {
+      mode: "frontmatter",
+      citationMode: "keep-pandoc",
+      absolutizeUploads: false,
+      includeTitle: false,
+      includeSummary: false,
+    });
+    expect(withFm).toContain("![1.00](/uploads/a.jpg)");
+    expect(withFm).toContain("![campus|0.75](/uploads/b.jpg)");
+  });
 });

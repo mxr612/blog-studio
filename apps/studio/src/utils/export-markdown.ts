@@ -2,6 +2,7 @@ import {
   extractCitationFrontmatter,
   stripCitationFrontmatter,
 } from "@mxr612/blog-cli/bibtex";
+import { stripMilkdownImageRatio } from "@mxr612/blog-cli/wechat-render";
 import type { CitationStyle, PostStatus } from "../types/studio";
 import { formatStudioCitations, referenceEntryHtmlToPlainText } from "./citations";
 import { extractMarkdownCitationClusters } from "./markdown-source";
@@ -379,7 +380,13 @@ export function buildExportMarkdown(
         .join("\n"),
     );
   }
-  const trimmedBody = body.replace(/^\n+|\n+$/g, "");
+  const trimmedBody = mapOutsideCode(body, (segment) =>
+    segment.replace(
+      /!\[((?:\\.|[^\]])*)\](\(\s*<?[^\s)>]+>?)/g,
+      (_full, rawAlt: string, tail: string) =>
+        `![${stripMilkdownImageRatio(rawAlt)}]${tail}`,
+    ),
+  ).replace(/^\n+|\n+$/g, "");
   if (trimmedBody) {
     parts.push(trimmedBody);
   }

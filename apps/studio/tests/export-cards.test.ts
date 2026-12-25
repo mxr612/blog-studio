@@ -147,15 +147,44 @@ describe("export-cards", () => {
     expect(result.pages[0]?.html).not.toContain("export-card-head");
   });
 
-  it("tokenizes prose paragraphs on sentence boundaries while keeping inline tags intact", () => {
+  it("tokenizes prose paragraphs into complete sentences while keeping inline tags intact", () => {
     const res = tokenizeParagraphHtml(
       '<p>第一句含 <code>excludeFromRss</code> 字段。第二句说明原因！第三句总结。</p>',
     );
     expect(res).not.toBeNull();
-    expect(res!.tokens.some((tk) => tk === "<code>excludeFromRss</code>")).toBe(
-      true,
+    expect(res!.tokens).toHaveLength(3);
+    expect(res!.tokens[0]).toBe(
+      "第一句含 <code>excludeFromRss</code> 字段。",
     );
-    expect(res!.tokens.length).toBeGreaterThanOrEqual(4);
+    expect(res!.tokens[1]).toBe("第二句说明原因！");
+    expect(res!.tokens[2]).toBe("第三句总结。");
+  });
+
+  it("never breaks inside parentheses, initials, or inline citations (Albert O. Hirschman regression)", () => {
+    const res = tokenizeParagraphHtml(
+      '<p>特征 <span>[4]</span>，凯约瓦视非强制的自愿性为前提 <span>[1]</span>，尤尔的“可协商后果”<span>[6]</span> 也预设了离场不危及生计。经济学家兼社会学家阿尔伯特·赫希曼（Albert O. Hirschman）在《退出、呼吁与忠诚》中指出，“退出”（exit）究竟是真实选项还是空洞形式，取决于离开一套制度或规则体系的代价高低 <span>[17]</span>。当游戏融入现实生产，退出成本便成为调节双母题权重的连接点。</p>',
+    );
+    expect(res).not.toBeNull();
+    expect(res!.tokens).toHaveLength(3);
+    expect(res!.tokens[0]?.endsWith("也预设了离场不危及生计。")).toBe(true);
+    expect(res!.tokens[1]).toContain("（Albert O. Hirschman）");
+    expect(res!.tokens[1]?.endsWith("<span>[17]</span>。")).toBe(true);
+    expect(res!.tokens[2]).toBe(
+      "当游戏融入现实生产，退出成本便成为调节双母题权重的连接点。",
+    );
+  });
+
+  it("handles English abbreviations, initials, decimals, and quoted sentences cleanly", () => {
+    const res = tokenizeParagraphHtml(
+      '<p>Dr. Smith and J. P. Carse studied e.g. games in v1.2 (see Fig. 3). However, Prof. Suits disagreed! "Play is voluntary." Then he left.</p>',
+    );
+    expect(res).not.toBeNull();
+    expect(res!.tokens).toEqual([
+      "Dr. Smith and J. P. Carse studied e.g. games in v1.2 (see Fig. 3).",
+      "However, Prof. Suits disagreed!",
+      "&quot;Play is voluntary.&quot;",
+      "Then he left.",
+    ]);
   });
 
   it("decomposes references section into heading + per-entry units and paginates all 12 across multiple cards", () => {

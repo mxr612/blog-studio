@@ -203,6 +203,21 @@ export function unescapeMarkdownText(text) {
   return String(text ?? "").replace(COMMONMARK_UNESCAPE_RE, "$1");
 }
 
+const MILKDOWN_WHOLE_ALT_RATIO_RE = /^\d+\.\d+$/;
+const MILKDOWN_ALT_RATIO_SUFFIX_RE = /\|\d+\.\d{2}$/;
+
+/**
+ * Strip Milkdown Crepe `image-block` resize ratio encoding from Markdown alt text
+ * (`![1.00](src)` -> `""`, `![alt|0.75](src)` -> `"alt"`).
+ * @param {string | null | undefined} rawAlt
+ * @returns {string}
+ */
+export function stripMilkdownImageRatio(rawAlt) {
+  const trimmed = String(rawAlt ?? "").trim();
+  if (!trimmed || MILKDOWN_WHOLE_ALT_RATIO_RE.test(trimmed)) return "";
+  return trimmed.replace(MILKDOWN_ALT_RATIO_SUFFIX_RE, "").trim();
+}
+
 const MARKDOWN_NAMED_ENTITIES = Object.freeze({
   amp: "&",
   lt: "<",
@@ -1109,7 +1124,9 @@ export function extractWechatRenderAssets(markdown) {
         if (closeBracket >= 0 && line[closeBracket + 1] === "(") {
           const closeParen = findClosingParen(line, closeBracket + 1);
           if (closeParen >= 0) {
-            const alt = line.slice(cursor + 2, closeBracket);
+            const alt = stripMilkdownImageRatio(
+              unescapeMarkdownText(line.slice(cursor + 2, closeBracket)),
+            );
             const rawTarget = line.slice(closeBracket + 2, closeParen);
             const { dest } = parseDestAndTitle(rawTarget);
             if (dest && !seenImages.has(dest)) {
@@ -1669,20 +1686,22 @@ function renderInline(text, ctx) {
       if (closeBracket >= 0 && text[closeBracket + 1] === "(") {
         const closeParen = findClosingParen(text, closeBracket + 1);
         if (closeParen >= 0) {
-          const alt = unescapeMarkdownText(text.slice(i + 2, closeBracket)).trim();
+          const alt = stripMilkdownImageRatio(
+            unescapeMarkdownText(text.slice(i + 2, closeBracket)),
+          );
           const { dest, title: rawImgTitle } = parseDestAndTitle(
             text.slice(closeBracket + 2, closeParen),
           );
-          const title = unescapeMarkdownText(rawImgTitle);
+          const title = unescapeMarkdownText(rawImgTitle).trim();
           const resolved = resolveRenderImageSrc(dest, ctx);
+          const caption = title || alt;
           if (resolved) {
             ctx.imageUrls.push(resolved);
-            const caption = alt || title;
             html += `<section data-blog-studio-figure="1" style="margin:18px 0;text-align:center;"><img src="${escapeAttr(resolved)}"${alt ? ` alt="${escapeAttr(alt)}"` : ""}${title ? ` title="${escapeAttr(title)}"` : ""} style="max-width:100%;height:auto;border-radius:6px;display:block;margin:0 auto;" />${caption ? `<p style="margin:8px 0 0;font-size:13px;color:${t.muted};line-height:1.5;text-align:center;">${escapeHtml(caption)}</p>` : ""}</section>`;
-          } else if (alt) {
-            html += escapeHtml(alt);
+          } else if (caption) {
+            html += escapeHtml(caption);
           }
-          plain += alt ? `[图片: ${alt}]` : "";
+          plain += caption ? `[图片: ${caption}]` : "";
           i = closeParen + 1;
           continue;
         }
