@@ -148,6 +148,34 @@ describe("Local Studio Bridge", () => {
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
+  it("awaits async triggerRefresh and propagates returned metadata on POST /refresh", async () => {
+    const dir = await makeTempDir();
+    const bridgeFile = path.join(dir, "await-refresh.json");
+    let settled = false;
+
+    const bridge = createStudioBridge({
+      bridgeFilePath: bridgeFile,
+      getState: () => ({}),
+      applyDraftPatch: () => ({}),
+      triggerRefresh: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        settled = true;
+        return { awaited: true };
+      },
+    });
+    await bridge.start();
+    try {
+      const res = await callStudioBridge<{ ok: boolean; awaited: boolean }>(
+        "/refresh",
+        { method: "POST", bridgeFilePath: bridgeFile, timeoutMs: 2000 },
+      );
+      expect(settled).toBe(true);
+      expect(res).toEqual({ ok: true, awaited: true });
+    } finally {
+      await bridge.close();
+    }
+  });
+
   it("returns 404 for removed POST /site/switch route", async () => {
     const dir = await makeTempDir();
     const bridgeNoSwitch = createStudioBridge({

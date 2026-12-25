@@ -1232,6 +1232,7 @@ import {
 import {
   buildPostContextMenuSections,
   canAutoSyncPostStatus,
+  canRefreshActiveDocFromRemote,
   hasLocalImagesInMarkdown,
   hasPendingDraftItems,
   hasStagedLocalImagesInMarkdown,
@@ -5441,7 +5442,7 @@ async function refreshList(
           if (
             listIsCurrent &&
             savePromise === null &&
-            match.syncState === "synced"
+            canRefreshActiveDocFromRemote(match, isWechatSiteUrl)
           ) {
             const contentChanged = !sameContent(incoming, currentContent());
             const bodyChanged = incoming.body !== draft.body;
@@ -7346,9 +7347,14 @@ onMounted(() => {
       await localSaveChain;
       await historyChain;
     }),
-    window.studio.onBridgeRefresh(() => {
-      void refreshList(true, true);
-    }),
+    typeof window.studio?.onBridgeRefreshRequest === "function"
+      ? window.studio.onBridgeRefreshRequest(async () => {
+          await refreshList(true, true);
+          return { ok: true };
+        })
+      : window.studio.onBridgeRefresh(() => {
+          void refreshList(true, true);
+        }),
     typeof window.studio?.onAgentEvent === "function"
       ? window.studio.onAgentEvent((event) => {
           if (

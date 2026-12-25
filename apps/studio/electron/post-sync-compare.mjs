@@ -170,3 +170,50 @@ export function computeLocalSyncStateAgainstWorking(
 
   return { syncState: "modified", needsWriteWorking: false };
 }
+
+/**
+ * Return true when a linked record can safely 3-way fast-forward its local
+ * Markdown mirror from a remote blog site. One-way WeChat distribution sites
+ * do not block fast-forwarding when at most one blog binding exists.
+ */
+export function canFastForwardLocalForBindings(bindingSiteUrls, isWechatFn) {
+  const nonWechatCount = (bindingSiteUrls ?? []).filter(
+    (url) => !isWechatFn(url),
+  ).length;
+  return nonWechatCount <= 1;
+}
+
+/**
+ * Order `[siteUrl, binding]` entries so blog sites reconcile (and potentially
+ * fast-forward `localFile`) before WeChat sites hash `localFile`.
+ */
+export function orderRecordBindingsBlogFirst(entries, isWechatFn) {
+  const blogEntries = [];
+  const wechatEntries = [];
+  for (const entry of entries ?? []) {
+    if (isWechatFn(entry[0])) {
+      wechatEntries.push(entry);
+    } else {
+      blogEntries.push(entry);
+    }
+  }
+  return [...blogEntries, ...wechatEntries];
+}
+
+/**
+ * Decide whether aggregated item fields should read from the local Markdown
+ * mirror instead of the primary remote blog snapshot. A modified one-way
+ * WeChat binding must not cause a synced blog post to fall back to stale disk.
+ */
+export function shouldPreferLocalContent({
+  localFile,
+  siteBindings,
+  isWechatFn,
+}) {
+  if (!localFile) return false;
+  if (!Array.isArray(siteBindings) || siteBindings.length === 0) return true;
+  if (siteBindings.every((b) => isWechatFn(b.siteUrl))) return true;
+  return siteBindings.some(
+    (b) => !isWechatFn(b.siteUrl) && b.syncState === "modified",
+  );
+}

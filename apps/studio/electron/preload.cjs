@@ -51,6 +51,10 @@ const onBridgeApplyDraftPatch = registerRequestHandler(
   "bridge:apply-draft-patch",
   "bridge:apply-draft-patch-result",
 );
+const onBridgeRefreshRequest = registerRequestHandler(
+  "bridge:refresh-request",
+  "bridge:refresh-result",
+);
 
 const flushBeforeCloseHandlers = new Set();
 async function runFlushHandlers() {
@@ -236,6 +240,7 @@ contextBridge.exposeInMainWorld("studio", {
   onAgentApplyLiveEdit,
   onAgentApplyLiveBib,
   onBridgeApplyDraftPatch,
+  onBridgeRefreshRequest,
   /** Run (and await) `cb` before the window closes, e.g. to flush saves. */
   onFlushBeforeClose: (cb) => {
     flushBeforeCloseHandlers.add(cb);

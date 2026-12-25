@@ -157,9 +157,12 @@ import {
 } from "./wechat-bridge.mjs";
 import {
   applyAssetMapToBody,
+  canFastForwardLocalForBindings,
   computeLocalSyncStateAgainstWorking,
   isLocalFileUntouchedSinceSync,
+  orderRecordBindingsBlogFirst,
   postsContentDiffers,
+  shouldPreferLocalContent,
 } from "./post-sync-compare.mjs";
 import {
   deduplicateSiteLocalsForAutoSync,
@@ -3274,15 +3277,11 @@ function registerIpcHandlers() {
             ? "remote-only"
             : "synced";
 
-    const allBindingsWechat =
-      siteBindings.length > 0 &&
-      siteBindings.every((b) => isWechatSiteUrl(b.siteUrl));
-    const useLocalContent = Boolean(
-      localFile &&
-        (siteBindings.length === 0 ||
-          syncState === "modified" ||
-          allBindingsWechat),
-    );
+    const useLocalContent = shouldPreferLocalContent({
+      localFile,
+      siteBindings,
+      isWechatFn: isWechatSiteUrl,
+    });
 
     const status = primaryBinding?.status ?? localFile?.status ?? "draft";
     const excludeFromRss = primaryBinding
@@ -4072,9 +4071,16 @@ function registerIpcHandlers() {
       let primaryWorking = null;
       let primaryScore = 99;
 
-      for (const [siteUrl, cachedBinding] of Object.entries(
-        record.bindings ?? {},
-      )) {
+      const bindingEntries = orderRecordBindingsBlogFirst(
+        Object.entries(record.bindings ?? {}),
+        isWechatSiteUrl,
+      );
+      const canFastForwardLocal = canFastForwardLocalForBindings(
+        Object.keys(record.bindings ?? {}),
+        isWechatSiteUrl,
+      );
+
+      for (const [siteUrl, cachedBinding] of bindingEntries) {
         const siteCtx = siteResults.get(siteUrl);
         const siteMeta = sitesByUrl.get(siteUrl) ?? {
           url: siteUrl,
@@ -4204,7 +4210,7 @@ function registerIpcHandlers() {
             );
             syncState = cmp.syncState;
             if (cmp.needsWriteWorking) {
-              if (!isMultiSiteRecord) {
+              if (canFastForwardLocal) {
                 try {
                   const wrote = await writeLocalPostFileIfUnchanged(
                     localFile.filePath,
@@ -4218,6 +4224,7 @@ function registerIpcHandlers() {
                     localFile.summary = working.summary ?? "";
                     localFile.body = working.body ?? "";
                     localFile.status = working.status ?? "draft";
+                    localFile.excludeFromRss = Boolean(working.excludeFromRss);
                     localFile.tags = working.tags ?? [];
                     localFile.publishedAt = working.publishedAt ?? null;
                     localFile.bibliography = working.bibliography ?? "";
@@ -4463,13 +4470,13 @@ function registerIpcHandlers() {
         consumedLocalPaths.add(path.resolve(localFile.filePath));
       }
 
-      const effectiveBody =
-        localFile &&
-        (siteBindings.length === 0 ||
-          siteBindings.every((b) => isWechatSiteUrl(b.siteUrl)) ||
-          siteBindings.some((b) => b.syncState === "modified"))
-          ? (localFile.body ?? "")
-          : (primaryWorking?.body ?? localFile?.body ?? "");
+      const effectiveBody = shouldPreferLocalContent({
+        localFile,
+        siteBindings,
+        isWechatFn: isWechatSiteUrl,
+      })
+        ? (localFile.body ?? "")
+        : (primaryWorking?.body ?? localFile?.body ?? "");
 
       let hasPendingLocalImages = false;
       if (siteBindings.length > 0 && effectiveBody) {
@@ -9226,11 +9233,18 @@ app.whenReady().then(async () => {
       return activeDraft;
     },
     triggerRefresh: async () => {
+      const at = new Date().toISOString();
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("bridge:refresh", {
-          at: new Date().toISOString(),
-        });
+        const ipcRes = await requestRendererAction(
+          "bridge:refresh-request",
+          "bridge:refresh-result",
+          { at },
+          12000,
+        );
+        mainWindow.webContents.send("bridge:refresh", { at });
+        return { awaited: Boolean(ipcRes?.handled) };
       }
+      return { awaited: false };
     },
     focusWindow: focusMainWindow,
   });

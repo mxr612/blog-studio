@@ -467,3 +467,28 @@ export function buildPostContextMenuSections(params: {
 
   return sections;
 }
+
+/**
+ * Determine whether a refreshed post list item may overwrite a clean open
+ * editor buffer from remote content. A modified one-way WeChat binding does
+ * not block refreshing when every bound blog site is synced.
+ */
+export function canRefreshActiveDocFromRemote(
+  match: {
+    syncState?: SyncState | string;
+    siteBindings?: Array<{
+      siteUrl: string;
+      syncState?: SyncState | string;
+    }>;
+  },
+  isWechatFn: (raw: unknown) => boolean,
+): boolean {
+  if (match.syncState === "synced") return true;
+  const blogBindings = (match.siteBindings ?? []).filter(
+    (b) => !isWechatFn(b.siteUrl),
+  );
+  return (
+    blogBindings.length > 0 &&
+    blogBindings.every((b) => b.syncState === "synced")
+  );
+}

@@ -1,8 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { computePostSyncHash } from "@mxr612/blog-cli/frontmatter";
 import {
+  canFastForwardLocalForBindings,
   computeLocalSyncStateAgainstWorking,
   isLocalFileUntouchedSinceSync,
+  orderRecordBindingsBlogFirst,
+  shouldPreferLocalContent,
 } from "../electron/post-sync-compare.mjs";
 
 function makeBaseDoc(overrides: Record<string, unknown> = {}) {
@@ -356,5 +359,96 @@ describe("computeLocalSyncStateAgainstWorking", () => {
         ignoreStatus: true,
       }).syncState,
     ).toBe("synced");
+  });
+});
+
+describe("multi-site blog+WeChat fast-forward helpers", () => {
+  const isWechat = (url: unknown) =>
+    typeof url === "string" && url.startsWith("wechat://");
+
+  test("canFastForwardLocalForBindings allows at most one blog binding regardless of WeChat bindings", () => {
+    expect(
+      canFastForwardLocalForBindings(
+        ["https://blog.example.com", "wechat://wx1"],
+        isWechat,
+      ),
+    ).toBe(true);
+    expect(
+      canFastForwardLocalForBindings(
+        ["https://blog.example.com", "wechat://wx1", "wechat://wx2"],
+        isWechat,
+      ),
+    ).toBe(true);
+    expect(
+      canFastForwardLocalForBindings(
+        ["https://blog-a.example.com", "https://blog-b.example.com"],
+        isWechat,
+      ),
+    ).toBe(false);
+    expect(
+      canFastForwardLocalForBindings(
+        [
+          "https://blog-a.example.com",
+          "https://blog-b.example.com",
+          "wechat://wx1",
+        ],
+        isWechat,
+      ),
+    ).toBe(false);
+  });
+
+  test("orderRecordBindingsBlogFirst places blog bindings before WeChat bindings preserving order", () => {
+    const entries: Array<[string, { postId: string }]> = [
+      ["wechat://wx1", { postId: "w1" }],
+      ["https://blog-a.example.com", { postId: "b1" }],
+      ["wechat://wx2", { postId: "w2" }],
+      ["https://blog-b.example.com", { postId: "b2" }],
+    ];
+    expect(
+      orderRecordBindingsBlogFirst(entries, isWechat).map(([url]) => url),
+    ).toEqual([
+      "https://blog-a.example.com",
+      "https://blog-b.example.com",
+      "wechat://wx1",
+      "wechat://wx2",
+    ]);
+  });
+
+  test("shouldPreferLocalContent ignores modified one-way WeChat bindings when blog binding is synced", () => {
+    const localFile = makeBaseDoc();
+    expect(
+      shouldPreferLocalContent({
+        localFile,
+        siteBindings: [
+          { siteUrl: "https://blog.example.com", syncState: "synced" },
+          { siteUrl: "wechat://wx1", syncState: "modified" },
+        ],
+        isWechatFn: isWechat,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPreferLocalContent({
+        localFile,
+        siteBindings: [
+          { siteUrl: "https://blog.example.com", syncState: "modified" },
+          { siteUrl: "wechat://wx1", syncState: "synced" },
+        ],
+        isWechatFn: isWechat,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreferLocalContent({
+        localFile,
+        siteBindings: [{ siteUrl: "wechat://wx1", syncState: "synced" }],
+        isWechatFn: isWechat,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreferLocalContent({
+        localFile,
+        siteBindings: [],
+        isWechatFn: isWechat,
+      }),
+    ).toBe(true);
   });
 });

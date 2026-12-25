@@ -130,8 +130,11 @@ export function createStudioBridge(options) {
       }
 
       if (method === "POST" && reqUrl.pathname === "/refresh") {
-        await options.triggerRefresh();
-        sendJson(res, 200, { ok: true });
+        const result = await options.triggerRefresh();
+        sendJson(res, 200, {
+          ok: true,
+          ...(result && typeof result === "object" ? result : {}),
+        });
         return;
       }
 
@@ -254,6 +257,7 @@ export async function readBridgeInfo(bridgeFilePath = defaultBridgeFilePath()) {
  *   body?: unknown,
  *   bridgeFilePath?: string,
  *   fetchImpl?: typeof globalThis.fetch,
+ *   timeoutMs?: number,
  * }} [opts]
  * @returns {Promise<T>}
  */
@@ -270,6 +274,12 @@ export async function callStudioBridge(endpoint, opts = {}) {
 
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const url = `http://127.0.0.1:${info.port}${endpoint}`;
+  const signal =
+    typeof opts.timeoutMs === "number" &&
+    opts.timeoutMs > 0 &&
+    typeof AbortSignal?.timeout === "function"
+      ? AbortSignal.timeout(opts.timeoutMs)
+      : undefined;
   /** @type {Response} */
   let response;
   try {
@@ -283,6 +293,7 @@ export async function callStudioBridge(endpoint, opts = {}) {
           : {}),
       },
       ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+      ...(signal ? { signal } : {}),
     });
   } catch (error) {
     throw new ApiError(

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { applyLocalePreference, resetLocaleState } from "../src/i18n";
 import {
   buildPostContextMenuSections,
+  canRefreshActiveDocFromRemote,
   hasPendingDraftItems,
   hasStagedLocalImagesInMarkdown,
   isStagedAssetTarget,
@@ -796,5 +797,58 @@ describe("buildPostContextMenuSections", () => {
         isScheduled,
       }),
     ).toEqual([]);
+  });
+});
+
+describe("canRefreshActiveDocFromRemote", () => {
+  const isWechat = (raw: unknown) =>
+    typeof raw === "string" && raw.startsWith("wechat://");
+
+  it("allows refreshing when blog bindings are synced even if a WeChat binding is modified", () => {
+    expect(
+      canRefreshActiveDocFromRemote(
+        {
+          syncState: "modified",
+          siteBindings: [
+            { siteUrl: "https://blog.example.com", syncState: "synced" },
+            { siteUrl: "wechat://wx1", syncState: "modified" },
+          ],
+        },
+        isWechat,
+      ),
+    ).toBe(true);
+
+    expect(
+      canRefreshActiveDocFromRemote(
+        {
+          syncState: "modified",
+          siteBindings: [
+            { siteUrl: "https://blog.example.com", syncState: "modified" },
+            { siteUrl: "wechat://wx1", syncState: "synced" },
+          ],
+        },
+        isWechat,
+      ),
+    ).toBe(false);
+
+    expect(
+      canRefreshActiveDocFromRemote(
+        {
+          syncState: "modified",
+          siteBindings: [{ siteUrl: "wechat://wx1", syncState: "modified" }],
+        },
+        isWechat,
+      ),
+    ).toBe(false);
+
+    expect(
+      canRefreshActiveDocFromRemote(
+        {
+          syncState: "synced",
+          siteBindings: [{ siteUrl: "wechat://wx1", syncState: "synced" }],
+        },
+        isWechat,
+      ),
+    ).toBe(true);
   });
 });

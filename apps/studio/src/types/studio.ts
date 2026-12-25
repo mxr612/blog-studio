@@ -1572,6 +1572,9 @@ export interface StudioApi {
   onBridgeApplyDraftPatch?: (
     cb: (patch: Record<string, unknown>) => unknown | Promise<unknown>,
   ) => () => void;
+  onBridgeRefreshRequest?: (
+    cb: (payload: { at: string }) => unknown | Promise<unknown>,
+  ) => () => void;
   onFlushBeforeClose: (cb: () => Promise<void> | void) => () => void;
 }
 
