@@ -30,6 +30,10 @@ description: Manage articles, comments, and links on Blog Studio Protocol v3 sit
    - `2`: Usage, validation, frontmatter, image, conflict (`409`), or ambiguous reference error
    - `3`: Authentication missing or unauthorized (`401` / `403`)
    - `4`: Post or resource not found (`404`)
+8. **Live-Draft-First & Partial Updates**: Before modifying an existing post, inspect `blog-studio studio current --json`:
+   - If Desktop Studio has the target post open as `activeDraft`, prefer `blog-studio studio patch --stdin-json --json` (patching only changed fields, or using targeted `edits` + `bibliographyMode: "upsert"`) so Desktop Studio remains the single source of truth for the live editor, local `.md/.bib` mirror, user-edited `tags`, and multi-site bindings.
+   - If the post is not open in Studio (or Studio is closed), use `blog-studio update <ref> --stdin-json --json` with **partial fields only** (omit unchanged `tags`/`publishedAt` so user edits in Studio are never clobbered), optionally guarded with `--if-unmodified-since <updatedAt>`.
+   - Remote mutating commands (`update`, `draft save`/`discard`, `publish`, `hide`, `unpublish`, `archive`, `push`) return `CONFLICT` (exit `2`) if Desktop Studio reports the target post open with unsaved edits (`dirty: true`), unless `--force` is passed.
 
 ## Multi-Site Management
 
@@ -136,8 +140,8 @@ blog-studio translations set <id-or-slug> --stdin-json --json <<'EOF'
 }
 EOF
 
-# 3. Partial update (preserves omitted fields such as publishedAt)
-blog-studio update <id-or-slug> --stdin-json --json <<'EOF'
+# 3. Partial update (preserves omitted fields such as tags and publishedAt; optional optimistic lock)
+blog-studio update <id-or-slug> --if-unmodified-since 2026-12-20T09:00:00Z --stdin-json --json <<'EOF'
 {
   "tags": ["postgres", "ops", "architecture"],
   "publishedAt": "2026-12-21T12:00:00Z"
@@ -184,6 +188,8 @@ blog-studio skill install --json
 ```
 
 ## Workflow 3: Live Collaboration with Desktop Studio
+
+Check `studio current --json` first whenever editing an existing post: route changes through `studio patch` whenever the target matches `activeDraft` (preserving user-edited `tags`, citations, and multi-site bindings).
 
 ```bash
 blog-studio studio current --json
