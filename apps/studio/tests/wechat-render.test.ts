@@ -646,4 +646,102 @@ describe("multi-provider site-utils & config", () => {
     expect(conn.wechat?.proxyUrl).toBe("https://env-relay.example.com");
   });
 
+  it("keeps the first body image as auto-cover even when all or first body images are already cached", async () => {
+    const { createHash } = await import("node:crypto");
+    const img1 = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const img2 = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const img1Hash = createHash("sha256").update(img1).digest("hex");
+    const img1DataUrl = `data:image/png;base64,${img1.toString("base64")}`;
+    const img2DataUrl = `data:image/png;base64,${img2.toString("base64")}`;
+    const html = [
+      `<section data-blog-studio-theme="minimal">`,
+      `<section data-blog-studio-figure="1"><img src="${img1DataUrl}" alt="first" /></section>`,
+      `<section data-blog-studio-figure="1"><img src="${img2DataUrl}" alt="second" /></section>`,
+      `</section>`,
+    ].join("");
+
+    // Case 1: All body images already cached + matching existingBinding.coverHash -> reuses thumbMediaId, no solid black fallback
+    const thumbsWhenAllCached: Buffer[] = [];
+    const preparedCached = await prepareWechatArticleForUpload({
+      markdown: "body",
+      preRenderedHtml: html,
+      title: "极简黑白测试",
+      wechatMeta: { theme: "minimal" },
+      uploadedAssetMap: {
+        [img1DataUrl]: "https://mmbiz.qpic.cn/mmbiz_png/cached1/0",
+        [img2DataUrl]: "https://mmbiz.qpic.cn/mmbiz_png/cached2/0",
+      },
+      existingBinding: {
+        thumbMediaId: "existing_thumb_photo",
+        thumbUrl: "https://mmbiz.qpic.cn/mmbiz_png/thumb1/0",
+        coverHash: img1Hash,
+      },
+      client: {
+        uploadImage: async () => {
+          throw new Error("should not re-upload cached body images");
+        },
+        uploadThumbImage: async (_f: string, opts?: { buffer?: Buffer }) => {
+          if (opts?.buffer) thumbsWhenAllCached.push(opts.buffer);
+          return { mediaId: "unexpected_fallback" };
+        },
+      },
+    });
+    expect(thumbsWhenAllCached).toHaveLength(0);
+    expect(preparedCached.article.thumbMediaId).toBe("existing_thumb_photo");
+    expect(preparedCached.coverHash).toBe(img1Hash);
+
+    // Case 2: All body images cached, no existingBinding -> uploads image #1, NOT solid black cover-minimal.png
+    const thumbsNoBinding: Buffer[] = [];
+    const preparedNoBinding = await prepareWechatArticleForUpload({
+      markdown: "body",
+      preRenderedHtml: html,
+      title: "极简黑白测试",
+      wechatMeta: { theme: "minimal" },
+      uploadedAssetMap: {
+        [img1DataUrl]: "https://mmbiz.qpic.cn/mmbiz_png/cached1/0",
+        [img2DataUrl]: "https://mmbiz.qpic.cn/mmbiz_png/cached2/0",
+      },
+      client: {
+        uploadImage: async () => {
+          throw new Error("should not re-upload cached body images");
+        },
+        uploadThumbImage: async (_f: string, opts?: { buffer?: Buffer }) => {
+          if (opts?.buffer) thumbsNoBinding.push(opts.buffer);
+          return { mediaId: "thumb_from_first" };
+        },
+      },
+    });
+    expect(thumbsNoBinding).toHaveLength(1);
+    expect(thumbsNoBinding[0]).toEqual(img1);
+    expect(preparedNoBinding.article.thumbMediaId).toBe("thumb_from_first");
+
+    // Case 3: Image #1 cached, image #2 newly added -> cover stays image #1, never hijacked by image #2
+    const thumbsSecondNew: Buffer[] = [];
+    await prepareWechatArticleForUpload({
+      markdown: "body",
+      preRenderedHtml: html,
+      title: "极简黑白测试",
+      wechatMeta: { theme: "minimal" },
+      uploadedAssetMap: {
+        [img1DataUrl]: "https://mmbiz.qpic.cn/mmbiz_png/cached1/0",
+      },
+      client: {
+        uploadImage: async () => ({
+          url: "https://mmbiz.qpic.cn/mmbiz_png/uploaded2/0",
+        }),
+        uploadThumbImage: async (_f: string, opts?: { buffer?: Buffer }) => {
+          if (opts?.buffer) thumbsSecondNew.push(opts.buffer);
+          return { mediaId: "thumb_still_first" };
+        },
+      },
+    });
+    expect(thumbsSecondNew).toHaveLength(1);
+    expect(thumbsSecondNew[0]).toEqual(img1);
+  });
 });

@@ -309,6 +309,7 @@ import {
   siteDisplayName,
   WECHAT_THEMES,
 } from "@mxr612/blog-cli/site-utils";
+import { extractWechatRenderAssets } from "@mxr612/blog-cli/wechat-render";
 import type {
   PostSiteBinding,
   PostWechatMeta,
@@ -418,10 +419,19 @@ const validCustomSourceUrl = computed(() =>
 );
 
 const coverPreviewUrl = computed(() => {
-  const raw = wechatCoverImage.value.trim();
+  const rawInput = wechatCoverImage.value.trim();
+  let raw =
+    rawInput || activeWechatSite.value?.wechat?.defaultCoverImage?.trim() || "";
+  if (!raw || raw === "auto") {
+    raw = extractWechatRenderAssets(props.body ?? "").images[0]?.rawSrc?.trim() ?? "";
+  }
   if (!raw || raw === "auto" || raw.startsWith("wechat-media://")) return "";
   if (/^(?:https?:\/\/|data:image\/|studio-asset:\/\/)/i.test(raw)) {
     return raw;
+  }
+  if (raw.startsWith("/uploads/")) {
+    const base = props.baseUrl?.trim() ?? "";
+    return /^https?:\/\//i.test(base) ? `${base.replace(/\/+$/, "")}${raw}` : "";
   }
   const normalizedRel = raw.replace(/^(?:\.\/)+/, "");
   const encoded = normalizedRel

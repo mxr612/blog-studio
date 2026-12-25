@@ -547,8 +547,12 @@ export async function prepareWechatArticleForUpload({
   let uploadedImageCount = 0;
   /** @type {{ buffer: Buffer, filename: string, sha256: string } | null} */
   let firstBodyImage = null;
+  let firstBodyImageSrc = "";
 
   for (const rawSrc of rawImageSrcs) {
+    if (!firstBodyImageSrc && !mathImageSrcs.has(rawSrc)) {
+      firstBodyImageSrc = rawSrc;
+    }
     if (isWechatCdnUrl(rawSrc)) {
       continue;
     }
@@ -567,7 +571,7 @@ export async function prepareWechatArticleForUpload({
       }),
     );
     const sha256 = createHash("sha256").update(loaded.buffer).digest("hex");
-    if (!firstBodyImage && !mathImageSrcs.has(rawSrc)) {
+    if (!firstBodyImage && rawSrc === firstBodyImageSrc) {
       firstBodyImage = {
         buffer: loaded.buffer,
         filename: loaded.filename,
@@ -632,7 +636,48 @@ export async function prepareWechatArticleForUpload({
       };
     } else if (firstBodyImage) {
       coverCandidate = firstBodyImage;
-    } else {
+    } else if (firstBodyImageSrc) {
+      /** @type {{ buffer: Buffer, filename: string, mime: string } | null} */
+      let loadedFirst = null;
+      try {
+        loadedFirst = await normalizeBytesForWechat(
+          await loadWechatImageBytes(firstBodyImageSrc, {
+            baseDir,
+            originSiteUrl,
+            resolveLocalAssetPath,
+            fetchImpl,
+          }),
+        );
+      } catch {
+        const fallbackCachedUrl = lookupCachedUrl(firstBodyImageSrc);
+        if (
+          fallbackCachedUrl &&
+          fallbackCachedUrl !== firstBodyImageSrc &&
+          /^https?:\/\//i.test(fallbackCachedUrl)
+        ) {
+          try {
+            loadedFirst = await normalizeBytesForWechat(
+              await loadWechatImageBytes(fallbackCachedUrl, {
+                baseDir,
+                originSiteUrl,
+                resolveLocalAssetPath,
+                fetchImpl,
+              }),
+            );
+          } catch {
+            loadedFirst = null;
+          }
+        }
+      }
+      if (loadedFirst) {
+        coverCandidate = {
+          buffer: loadedFirst.buffer,
+          filename: loadedFirst.filename,
+          sha256: createHash("sha256").update(loadedFirst.buffer).digest("hex"),
+        };
+      }
+    }
+    if (!coverCandidate) {
       const fallbackBuf = generateFallbackCoverPng(
         themeMeta?.accentColor ?? "#07c160",
       );
