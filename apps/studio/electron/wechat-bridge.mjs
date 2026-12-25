@@ -178,6 +178,14 @@ export async function pushArticleToWechatSite({
         });
 
   const now = new Date().toISOString();
+  const syncedLocalHash = computeWechatLocalHash({
+    title,
+    summary,
+    body: rawBody,
+    bibliography,
+    citationStyle,
+    wechatMeta: normalizedMeta,
+  });
   let wechatPublish = /** @type {any} */ ({ mode: "draft" });
   let finalPost = saved;
   let finalStatus = /** @type {"draft" | "published"} */ ("draft");
@@ -185,11 +193,13 @@ export async function pushArticleToWechatSite({
   let finalPublicPath = "";
   let finalRemoteKind = /** @type {"draft" | "published"} */ ("draft");
   let finalRemoteUrl = "";
+  let finalSourceDraftId = "";
 
   if (
     conn.wechat?.authMode === "openapi" &&
     (publishMode === "freepublish" || publishMode === "mass")
   ) {
+    finalSourceDraftId = String(saved.id ?? "").trim();
     try {
       if (publishMode === "mass") {
         if (typeof client.massSendDraft !== "function") {
@@ -251,18 +261,27 @@ export async function pushArticleToWechatSite({
         if ("status" in err) /** @type {any} */ (wrapped).status = err.status;
         if ("details" in err) /** @type {any} */ (wrapped).details = err.details;
       }
+      /** @type {any} */ (wrapped).savedDraft = {
+        post: saved,
+        bindingEntry: {
+          postId: String(saved.id),
+          slug: saved.slug ?? "",
+          status: "draft",
+          publishedAt: null,
+          publicPath: "",
+          updatedAt: saved.updatedAt || now,
+          lastSyncedAt: now,
+          syncedLocalHash,
+          thumbMediaId: prepared.article.thumbMediaId,
+          thumbUrl: prepared.article.thumbUrl,
+          coverHash: prepared.coverHash,
+          remoteKind: "draft",
+        },
+        uploadedAssets: prepared.uploadedAssets,
+      };
       throw wrapped;
     }
   }
-
-  const syncedLocalHash = computeWechatLocalHash({
-    title,
-    summary,
-    body: rawBody,
-    bibliography,
-    citationStyle,
-    wechatMeta: normalizedMeta,
-  });
 
   const resolvedMeta = siteMeta ?? {
     url: conn.baseUrl,
@@ -298,6 +317,7 @@ export async function pushArticleToWechatSite({
     coverHash: prepared.coverHash,
     remoteKind: finalRemoteKind,
     ...(finalRemoteUrl ? { remoteUrl: finalRemoteUrl } : {}),
+    ...(finalSourceDraftId ? { sourceDraftId: finalSourceDraftId } : {}),
   };
 
   return {

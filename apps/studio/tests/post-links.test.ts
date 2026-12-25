@@ -324,4 +324,131 @@ describe("post-links store", () => {
     });
     expect(store.records[rec.docId]?.bindings["https://mxr612.io"]?.excludeFromRss).toBe(true);
   });
+
+  it("ignores synthetic WeChat slugs in canonical slug selection, lookup, and unlinked grouping", () => {
+    const store = createEmptyPostLinksStore();
+    const rec = upsertRecordBinding(store, {
+      localFilePath: "/tmp/posts/local/cn-draft.md",
+      siteUrl: "https://www.mxr612.io",
+      binding: {
+        postId: "blog-1",
+        slug: "draft-0aa3848a-ac1c-43a9-b5d0-f219fe5d7c50",
+        status: "draft",
+      },
+    });
+    upsertRecordBinding(store, {
+      docId: rec.docId,
+      siteUrl: "wechat://wx3ebae12fbfb961f2",
+      binding: {
+        postId: "wx-1",
+        slug: "post",
+        status: "draft",
+      },
+    });
+
+    expect(rec.slug).toBe("draft-0aa3848a-ac1c-43a9-b5d0-f219fe5d7c50");
+    expect(pickCanonicalSlug(rec)).toBe(
+      "draft-0aa3848a-ac1c-43a9-b5d0-f219fe5d7c50",
+    );
+    expect(
+      resolveTargetSharedSlug({
+        record: rec,
+        forLivePublish: false,
+        title: "生产与游戏",
+      }),
+    ).toBe("draft-0aa3848a-ac1c-43a9-b5d0-f219fe5d7c50");
+    expect(findRecordBySlug(store, "post")).toBeNull();
+
+    const groups = groupUnlinkedRemotePostsBySlug([
+      {
+        siteUrl: "https://www.mxr612.io",
+        remote: { id: "a1", slug: "post", status: "draft" },
+      },
+      {
+        siteUrl: "wechat://wx3ebae12fbfb961f2",
+        remote: { id: "w1", slug: "post", status: "draft" },
+      },
+    ]);
+    expect(groups).toEqual([]);
+  });
+
+  it("self-heals WeChat-poisoned record slugs on read while preserving blog-owned slugs", async () => {
+    const dir = await makeTempDir();
+    const linksPath = path.join(dir, "post-links.json");
+    await writeFile(
+      linksPath,
+      JSON.stringify({
+        version: 1,
+        records: {
+          doc_poisoned: {
+            docId: "doc_poisoned",
+            slug: "post",
+            localFilePath: path.join(dir, "poisoned.md"),
+            targetSites: [
+              "https://www.mxr612.io",
+              "wechat://wx3ebae12fbfb961f2",
+            ],
+            bindings: {
+              "https://www.mxr612.io": {
+                postId: "b1",
+                slug: "draft-0aa3848a-ac1c-43a9-b5d0-f219fe5d7c50",
+                status: "draft",
+              },
+              "wechat://wx3ebae12fbfb961f2": {
+                postId: "w1",
+                slug: "post",
+                status: "draft",
+              },
+            },
+            updatedAt: "2026-12-25T06:00:00.000Z",
+          },
+          doc_blog_owned: {
+            docId: "doc_blog_owned",
+            slug: "post",
+            localFilePath: path.join(dir, "owned.md"),
+            targetSites: [
+              "https://www.mxr612.io",
+              "wechat://wx3ebae12fbfb961f2",
+            ],
+            bindings: {
+              "https://www.mxr612.io": {
+                postId: "b2",
+                slug: "post",
+                status: "draft",
+              },
+              "wechat://wx3ebae12fbfb961f2": {
+                postId: "w2",
+                slug: "post",
+                status: "draft",
+              },
+            },
+            updatedAt: "2026-12-25T06:00:00.000Z",
+          },
+          doc_wechat_only: {
+            docId: "doc_wechat_only",
+            slug: "post",
+            localFilePath: path.join(dir, "wx-only.md"),
+            targetSites: ["wechat://wx3ebae12fbfb961f2"],
+            bindings: {
+              "wechat://wx3ebae12fbfb961f2": {
+                postId: "w3",
+                slug: "post",
+                status: "draft",
+              },
+            },
+            updatedAt: "2026-12-25T06:00:00.000Z",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const store = await readPostLinks(linksPath);
+    expect(store.records.doc_poisoned?.slug).toBe(
+      "draft-0aa3848a-ac1c-43a9-b5d0-f219fe5d7c50",
+    );
+    expect(store.records.doc_blog_owned?.slug).toBe("post");
+    expect(store.records.doc_wechat_only?.slug).toBeUndefined();
+    expect(findRecordBySlug(store, "post")?.docId).toBe("doc_blog_owned");
+  });
 });

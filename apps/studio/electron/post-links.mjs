@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   defaultConfigPath,
   defaultWorkspaceDir,
+  isWechatSiteUrl,
   normalizeBaseUrl,
 } from "@mxr612/blog-cli/config";
 import { postTitleSlug } from "@mxr612/blog-cli/frontmatter";
@@ -41,6 +42,7 @@ const DRAFT_SLUG_PATTERN =
  * @property {string} [coverHash]
  * @property {"draft" | "published"} [remoteKind]
  * @property {string} [remoteUrl]
+ * @property {string} [sourceDraftId]
  */
 
 /**
@@ -100,8 +102,32 @@ export function createSharedPublishedSlug(title, uuid = randomUUID()) {
 }
 
 /**
+ * True when `record.slug` is a synthetic slug matching a WeChat binding while
+ * no non-WeChat blog binding on the record owns that slug.
+ * @param {Partial<PostLinkRecord> | null | undefined} record
+ * @returns {boolean}
+ */
+function isRecordSlugPoisonedByWechat(record) {
+  const recordSlug = normalizeSharedSlug(record?.slug);
+  if (!recordSlug || isDraftSlug(recordSlug)) return false;
+  const blogSlugs = new Set();
+  const wechatSlugs = new Set();
+  for (const [siteUrl, b] of Object.entries(record?.bindings ?? {})) {
+    const slug = normalizeSharedSlug(b?.slug);
+    if (!slug) continue;
+    if (isWechatSiteUrl(siteUrl)) {
+      wechatSlugs.add(slug);
+    } else {
+      blogSlugs.add(slug);
+    }
+  }
+  return wechatSlugs.has(recordSlug) && !blogSlugs.has(recordSlug);
+}
+
+/**
  * Pick the canonical shared slug across a record's bindings, persisted slug,
  * and extra candidate slugs, strongly preferring non-draft live slugs.
+ * WeChat bindings use synthetic title-derived slugs and are ignored.
  * @param {Partial<PostLinkRecord> | null | undefined} record
  * @param {Array<string | null | undefined>} [extraSlugs]
  * @returns {string}
@@ -111,7 +137,8 @@ export function pickCanonicalSlug(record, extraSlugs = []) {
   const liveBindingSlugs = [];
   /** @type {string[]} */
   const draftBindingSlugs = [];
-  for (const b of Object.values(record?.bindings ?? {})) {
+  for (const [siteUrl, b] of Object.entries(record?.bindings ?? {})) {
+    if (isWechatSiteUrl(siteUrl)) continue;
     const slug = normalizeSharedSlug(b?.slug);
     if (!slug) continue;
     if (b?.status === "published" || b?.status === "hidden") {
@@ -120,7 +147,9 @@ export function pickCanonicalSlug(record, extraSlugs = []) {
       draftBindingSlugs.push(slug);
     }
   }
-  const recordSlug = normalizeSharedSlug(record?.slug);
+  const recordSlug = isRecordSlugPoisonedByWechat(record)
+    ? ""
+    : normalizeSharedSlug(record?.slug);
   const extras = extraSlugs
     .map((s) => normalizeSharedSlug(s))
     .filter(Boolean);
@@ -269,6 +298,9 @@ function normalizeBindingEntry(rawBinding) {
   }
   if (typeof obj.remoteUrl === "string" && obj.remoteUrl.trim()) {
     entry.remoteUrl = obj.remoteUrl.trim();
+  }
+  if (typeof obj.sourceDraftId === "string" && obj.sourceDraftId.trim()) {
+    entry.sourceDraftId = obj.sourceDraftId.trim();
   }
   return entry;
 }
@@ -495,8 +527,12 @@ function normalizeRecord(docId, rawRecord) {
   const enrichment = normalizeEnrichmentCache(obj.enrichment);
   const pendingEnrichment = normalizePendingEnrichment(obj.pendingEnrichment);
   const wechatMeta = normalizePostWechatMeta(obj.wechatMeta);
+  const rawRecordSlug = normalizeSharedSlug(obj.slug);
   const slug =
-    normalizeSharedSlug(obj.slug) || pickCanonicalSlug({ bindings });
+    rawRecordSlug &&
+    !isRecordSlugPoisonedByWechat({ slug: rawRecordSlug, bindings })
+      ? rawRecordSlug
+      : pickCanonicalSlug({ bindings });
   const updatedAt =
     typeof obj.updatedAt === "string" && obj.updatedAt.trim()
       ? obj.updatedAt.trim()
@@ -646,10 +682,14 @@ export function findRecordBySlug(store, slug) {
   const target = normalizeSharedSlug(slug);
   if (!target) return null;
   for (const rec of Object.values(store?.records ?? {})) {
-    if (normalizeSharedSlug(rec.slug) === target) {
+    if (
+      !isRecordSlugPoisonedByWechat(rec) &&
+      normalizeSharedSlug(rec.slug) === target
+    ) {
       return rec;
     }
-    for (const b of Object.values(rec.bindings ?? {})) {
+    for (const [siteUrl, b] of Object.entries(rec.bindings ?? {})) {
+      if (isWechatSiteUrl(siteUrl)) continue;
       if (normalizeSharedSlug(b?.slug) === target) {
         return rec;
       }
@@ -670,7 +710,7 @@ export function groupUnlinkedRemotePostsBySlug(entries) {
   for (const entry of entries ?? []) {
     const slug = normalizeSharedSlug(entry?.remote?.slug);
     const siteUrl = normalizeSiteUrlSafe(entry?.siteUrl);
-    if (!slug || !siteUrl) continue;
+    if (!slug || !siteUrl || isWechatSiteUrl(siteUrl)) continue;
     let bucket = buckets.get(slug);
     if (!bucket) {
       bucket = [];
@@ -816,19 +856,25 @@ export function upsertRecordBinding(store, params) {
   if (params.localFilePath?.trim()) {
     record.localFilePath = path.resolve(params.localFilePath.trim());
   }
-  record.bindings[siteUrl] = {
+  const mergedBinding = {
     ...(record.bindings[siteUrl] ?? {}),
     ...entry,
   };
+  if (
+    entry.remoteKind === "draft" &&
+    !/^(?:pub:|pub-pending:|mass:)/.test(entry.postId)
+  ) {
+    delete mergedBinding.sourceDraftId;
+  }
+  record.bindings[siteUrl] = mergedBinding;
   if (params.addToTargets !== false && !record.targetSites.includes(siteUrl)) {
     record.targetSites = [...record.targetSites, siteUrl];
   }
-  const canonicalSlug = pickCanonicalSlug(
-    record,
-    record.slug ? [record.slug] : [],
-  );
+  const canonicalSlug = pickCanonicalSlug(record);
   if (canonicalSlug) {
     record.slug = canonicalSlug;
+  } else if (isRecordSlugPoisonedByWechat(record)) {
+    delete record.slug;
   }
   record.updatedAt = new Date().toISOString();
   return record;

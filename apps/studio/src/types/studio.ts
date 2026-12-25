@@ -241,6 +241,7 @@ export interface PublishMultiSiteResult {
   ok: boolean;
   error?: string;
   authInvalid?: boolean;
+  offline?: boolean;
   permissionDenied?: boolean;
   wechatPublish?: WechatPublishResultInfo;
   post?: StudioPostItem;
@@ -286,6 +287,7 @@ export interface SaveDraftMultiSiteResult {
   ok: boolean;
   error?: string;
   authInvalid?: boolean;
+  offline?: boolean;
   binding?: PostSiteBinding;
   uploadedImageCount?: number;
   rewrittenBody?: string;
@@ -347,6 +349,7 @@ export interface SyncWechatDraftSiteResult {
   reason?: "disabled" | "unchanged";
   error?: string;
   authInvalid?: boolean;
+  offline?: boolean;
   permissionDenied?: boolean;
   binding?: PostSiteBinding;
   uploadedImageCount?: number;

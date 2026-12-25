@@ -379,4 +379,58 @@ describe("hasExistingLocalImages and skipMissing upload mode", () => {
     ).rejects.toThrow("missing staged asset");
     expect(failOnManaged).toHaveBeenCalledTimes(1);
   });
+
+  it("tracks and caches baseDir/.assets uploads during cross-site push when workspaceDir differs", async () => {
+    const sourceWorkspace = await makeTempWorkspace();
+    const targetWorkspace = await makeTempWorkspace();
+    const staged = await stageOfflineImage(
+      sourceWorkspace,
+      JPEG_BYTES,
+      "cross-site.jpg",
+    );
+
+    const uploadImage = vi
+      .fn()
+      .mockResolvedValueOnce({ url: "/uploads/target-uploaded.jpg" });
+    const targetCache = new Map<string, string>();
+    const body = `![hero](${staged.url})`;
+
+    const first = await uploadRelativeImagesWithTracking(
+      body,
+      sourceWorkspace,
+      { uploadImage },
+      { workspaceDir: targetWorkspace, uploadedUrlCache: targetCache },
+    );
+
+    expect(uploadImage).toHaveBeenCalledTimes(1);
+    expect(first.body).toBe("![hero](/uploads/target-uploaded.jpg)");
+    expect(first.uploadedAssetPaths).toEqual([staged.filePath]);
+    expect(first.uploadedEntries).toEqual([
+      {
+        rawPath: staged.url,
+        absPath: staged.filePath,
+        remoteUrl: "/uploads/target-uploaded.jpg",
+      },
+    ]);
+    expect(targetCache.get(staged.filePath)).toBe(
+      "/uploads/target-uploaded.jpg",
+    );
+
+    const retry = await uploadRelativeImagesWithTracking(
+      body,
+      sourceWorkspace,
+      { uploadImage },
+      { workspaceDir: targetWorkspace, uploadedUrlCache: targetCache },
+    );
+    expect(uploadImage).toHaveBeenCalledTimes(1);
+    expect(retry.body).toBe("![hero](/uploads/target-uploaded.jpg)");
+    expect(retry.uploadedAssetPaths).toEqual([staged.filePath]);
+    expect(retry.uploadedEntries).toEqual([
+      {
+        rawPath: staged.url,
+        absPath: staged.filePath,
+        remoteUrl: "/uploads/target-uploaded.jpg",
+      },
+    ]);
+  });
 });

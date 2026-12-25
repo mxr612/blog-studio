@@ -227,7 +227,7 @@ export async function hasExistingLocalImages(body, baseDir, uploadedUrlCache) {
  * @param {string} baseDir
  * @param {{ uploadImage: (filePath: string) => Promise<{ url: string }> }} client
  * @param {{ workspaceDir?: string, uploadedUrlCache?: Map<string, string>, skipMissing?: boolean }} [options]
- * @returns {Promise<{ body: string, rewrittenCount: number, uploadedAssetPaths: string[] }>}
+ * @returns {Promise<{ body: string, rewrittenCount: number, uploadedAssetPaths: string[], uploadedEntries: Array<{ rawPath: string, absPath: string, remoteUrl: string }> }>}
  */
 export async function uploadRelativeImagesWithTracking(
   body,
@@ -237,22 +237,36 @@ export async function uploadRelativeImagesWithTracking(
 ) {
   const localRefs = findLocalImages(body);
   if (localRefs.length === 0) {
-    return { body, rewrittenCount: 0, uploadedAssetPaths: [] };
+    return {
+      body,
+      rewrittenCount: 0,
+      uploadedAssetPaths: [],
+      uploadedEntries: [],
+    };
   }
 
-  const assetsDir = options.workspaceDir
-    ? path.resolve(options.workspaceDir, LOCAL_ASSETS_DIR)
-    : null;
+  const managedAssetDirs = [];
+  const seenAssetDirs = new Set();
+  for (const dirCandidate of [baseDir, options.workspaceDir]) {
+    if (!dirCandidate) continue;
+    const assetDir = path.resolve(dirCandidate, LOCAL_ASSETS_DIR);
+    if (!seenAssetDirs.has(assetDir)) {
+      seenAssetDirs.add(assetDir);
+      managedAssetDirs.push(assetDir);
+    }
+  }
   const urlMap = new Map();
   /** @type {string[]} */
   const uploadedAssetPaths = [];
+  /** @type {Array<{ rawPath: string, absPath: string, remoteUrl: string }>} */
+  const uploadedEntries = [];
   const seenAssets = new Set();
 
   for (const ref of localRefs) {
     if (urlMap.has(ref.rawPath)) continue;
     const absImg = path.resolve(baseDir, ref.rawPath);
-    const isManagedAsset = Boolean(
-      assetsDir && isPathInsideDir(assetsDir, absImg),
+    const isManagedAsset = managedAssetDirs.some((dir) =>
+      isPathInsideDir(dir, absImg),
     );
     let remoteUrl = options.uploadedUrlCache?.get(absImg);
     if (!remoteUrl) {
@@ -281,6 +295,11 @@ export async function uploadRelativeImagesWithTracking(
       }
     }
     urlMap.set(ref.rawPath, remoteUrl);
+    uploadedEntries.push({
+      rawPath: ref.rawPath,
+      absPath: absImg,
+      remoteUrl,
+    });
     if (isManagedAsset && !seenAssets.has(absImg)) {
       seenAssets.add(absImg);
       uploadedAssetPaths.push(absImg);
@@ -288,7 +307,12 @@ export async function uploadRelativeImagesWithTracking(
   }
 
   if (urlMap.size === 0) {
-    return { body, rewrittenCount: 0, uploadedAssetPaths: [] };
+    return {
+      body,
+      rewrittenCount: 0,
+      uploadedAssetPaths: [],
+      uploadedEntries: [],
+    };
   }
 
   const rewritten = rewriteMarkdownImages(body, urlMap);
@@ -296,6 +320,7 @@ export async function uploadRelativeImagesWithTracking(
     body: rewritten.body,
     rewrittenCount: rewritten.rewrittenCount,
     uploadedAssetPaths,
+    uploadedEntries,
   };
 }
 

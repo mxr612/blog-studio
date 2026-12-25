@@ -1297,6 +1297,35 @@ function isNetworkError(err: unknown) {
   );
 }
 
+function isResultOfflineFailure(r: {
+  offline?: boolean;
+  error?: string | null;
+}) {
+  return typeof r.offline === "boolean" ? r.offline : isNetworkError(r.error);
+}
+
+function resolveOriginBlogSiteUrl(
+  siteUrl: string | null | undefined,
+  bindings: Array<{ siteUrl: string }>,
+): string | null {
+  if (siteUrl && !isWechatSiteUrl(siteUrl)) {
+    return siteUrl;
+  }
+  const boundBlog = bindings.find(
+    (b) => b.siteUrl && !isWechatSiteUrl(b.siteUrl),
+  )?.siteUrl;
+  if (boundBlog) {
+    return boundBlog;
+  }
+  if (
+    activePrimarySiteUrl.value &&
+    !isWechatSiteUrl(activePrimarySiteUrl.value)
+  ) {
+    return activePrimarySiteUrl.value;
+  }
+  return null;
+}
+
 const PENDING_SELECTION_ANCHOR_ID = "__pending_selection__";
 const sidebarMode = ref<"posts" | "outline">("posts");
 const referencesOpen = ref(false);
@@ -3967,13 +3996,17 @@ async function bindSiteToDraft(siteUrl: string) {
       let wechatPayload:
         | { html: string; plainText?: string; meta?: PostWechatMeta | null }
         | undefined;
+      const originBlogUrl = resolveOriginBlogSiteUrl(
+        draft.siteUrl,
+        draft.siteBindings,
+      );
       if (isWechatSiteUrl(siteUrl)) {
         const rendered = await renderStudioPostForWechat({
           title: draft.title.trim(),
           body: draft.body,
           bibliography: draft.bibliography,
           citationStyle: draft.citationStyle,
-          baseUrl: activePrimarySiteUrl.value || null,
+          baseUrl: originBlogUrl,
           theme: resolveWechatThemeForSites(draft.wechatMeta, [siteUrl]),
           footnoteLinks: draft.wechatMeta?.footnoteLinks ?? true,
           includeTitleHeading: false,
@@ -4006,7 +4039,7 @@ async function bindSiteToDraft(siteUrl: string) {
           publicPath: b.publicPath,
           updatedAt: b.updatedAt,
         })),
-        originSiteUrl: draft.siteUrl || null,
+        originSiteUrl: originBlogUrl,
         ...(wechatPayload ? { wechatPayload } : {}),
       });
 
@@ -4699,14 +4732,10 @@ async function onSyncWechatDraftFromPreview(payload: {
     const liveTarget = isTargetingActive ? buildActivePublishTarget() : target;
     if (!validateTargetForPublish(liveTarget)) return;
 
-    const originBlogUrl =
-      (liveTarget.siteUrl && !isWechatSiteUrl(liveTarget.siteUrl)
-        ? liveTarget.siteUrl
-        : "") ||
-      liveTarget.siteBindings.find((b) => !isWechatSiteUrl(b.siteUrl))
-        ?.siteUrl ||
-      activePrimarySiteUrl.value ||
-      null;
+    const originBlogUrl = resolveOriginBlogSiteUrl(
+      liveTarget.siteUrl,
+      liveTarget.siteBindings,
+    );
     const rendered = await renderStudioPostForWechat({
       title: liveTarget.title.trim(),
       body: liveTarget.body,
@@ -4740,7 +4769,7 @@ async function onSyncWechatDraftFromPreview(payload: {
         postId: b.postId,
         publishedAt: b.publishedAt,
       })),
-      originSiteUrl: liveTarget.siteUrl || null,
+      originSiteUrl: originBlogUrl,
       wechatPayload: {
         html: rendered.html,
         plainText: rendered.plainText,
@@ -4752,7 +4781,7 @@ async function onSyncWechatDraftFromPreview(payload: {
     const r = res.results.find((item) => item.siteUrl === payload.siteUrl);
     if (r?.ok) {
       updateSiteReachability(payload.siteUrl, true);
-    } else if (r && !r.authInvalid) {
+    } else if (r && !r.authInvalid && isResultOfflineFailure(r)) {
       updateSiteReachability(payload.siteUrl, false, r.error ?? null);
     }
 
@@ -4866,6 +4895,10 @@ async function onPublishModalSubmit(payload: {
           sendIgnoreReprint?: boolean;
         }
       | undefined;
+    const originBlogUrl = resolveOriginBlogSiteUrl(
+      liveTarget.siteUrl,
+      liveTarget.siteBindings,
+    );
     if (hasWechatSelected) {
       const effectiveWechatMeta = toPlainWechatMeta(liveTarget.wechatMeta);
       const renderedWechat = await renderStudioPostForWechat({
@@ -4873,7 +4906,7 @@ async function onPublishModalSubmit(payload: {
         body: sentBody,
         bibliography: liveTarget.bibliography,
         citationStyle: liveTarget.citationStyle,
-        baseUrl: activePrimarySiteUrl.value || null,
+        baseUrl: originBlogUrl,
         theme: resolveWechatThemeForSites(effectiveWechatMeta, payload.siteUrls),
         footnoteLinks:
           typeof effectiveWechatMeta?.footnoteLinks === "boolean"
@@ -4917,7 +4950,7 @@ async function onPublishModalSubmit(payload: {
         postId: b.postId,
         publishedAt: b.publishedAt,
       })),
-      originSiteUrl: liveTarget.siteUrl || null,
+      originSiteUrl: originBlogUrl,
       ...(wechatPayload ? { wechatPayload } : {}),
     });
 
@@ -4946,7 +4979,7 @@ async function onPublishModalSubmit(payload: {
     for (const r of res.results) {
       if (r.ok) {
         updateSiteReachability(r.siteUrl, true);
-      } else if (!r.authInvalid) {
+      } else if (!r.authInvalid && isResultOfflineFailure(r)) {
         updateSiteReachability(r.siteUrl, false, r.error ?? null);
       }
     }
@@ -4956,7 +4989,9 @@ async function onPublishModalSubmit(payload: {
       remoteOk.value = res.ok;
     } else if (
       res.results.length > 0 &&
-      res.results.every((r) => !r.ok && !r.authInvalid)
+      res.results.every(
+        (r) => !r.ok && !r.authInvalid && isResultOfflineFailure(r),
+      )
     ) {
       remoteOk.value = false;
     }
@@ -5883,7 +5918,8 @@ async function flushAutoSave() {
   }
 }
 
-async function syncCurrentDraft() {
+async function syncCurrentDraft(opts?: { silent?: boolean }) {
+  const silent = opts?.silent !== false;
   if (syncDraftPromise) {
     return syncDraftPromise;
   }
@@ -5957,13 +5993,16 @@ async function syncCurrentDraft() {
           publicPath: b.publicPath,
           updatedAt: b.updatedAt,
         })),
-        originSiteUrl: draft.siteUrl || null,
+        originSiteUrl: resolveOriginBlogSiteUrl(
+          draft.siteUrl,
+          draft.siteBindings,
+        ),
       });
 
       for (const r of res.results) {
         if (r.ok) {
           updateSiteReachability(r.siteUrl, true);
-        } else if (!r.authInvalid) {
+        } else if (!r.authInvalid && isResultOfflineFailure(r)) {
           updateSiteReachability(r.siteUrl, false, r.error ?? null);
         }
       }
@@ -5972,7 +6011,9 @@ async function syncCurrentDraft() {
         remoteOk.value = res.ok;
       } else if (
         res.results.length > 0 &&
-        res.results.every((r) => !r.ok && !r.authInvalid)
+        res.results.every(
+          (r) => !r.ok && !r.authInvalid && isResultOfflineFailure(r),
+        )
       ) {
         remoteOk.value = false;
       }
@@ -6091,17 +6132,19 @@ async function syncCurrentDraft() {
       } else if (hasActiveDoc.value && docSession === sessionAtStart) {
         draft.docId = res.docId ?? draft.docId;
         draft.localFilePath = res.localFilePath || draft.localFilePath;
-        const failedSet = new Set(
-          res.results.filter((r) => !r.ok).map((r) => r.siteUrl),
+        const failedBySite = new Map(
+          res.results.filter((r) => !r.ok).map((r) => [r.siteUrl, r]),
         );
         if (res.siteBindings.length > 0) {
           draft.siteBindings = res.siteBindings.map((b) => ({ ...b }));
-        } else if (failedSet.size > 0 && draft.siteBindings.length > 0) {
-          draft.siteBindings = draft.siteBindings.map((b) =>
-            failedSet.has(b.siteUrl)
+        } else if (failedBySite.size > 0 && draft.siteBindings.length > 0) {
+          draft.siteBindings = draft.siteBindings.map((b) => {
+            const fail = failedBySite.get(b.siteUrl);
+            if (!fail) return b;
+            return isResultOfflineFailure(fail)
               ? { ...b, syncState: "modified" as const, offline: true }
-              : b,
-          );
+              : { ...b, syncState: "modified" as const };
+          });
         }
         draft.targetSites = resolveEffectiveTargetSites({
           targetSites: res.targetSites?.length ? res.targetSites : draft.targetSites,
@@ -6130,7 +6173,25 @@ async function syncCurrentDraft() {
           );
         }
       }
+      if (!silent) {
+        const firstFail = res.results.find((r) => !r.ok && !r.authInvalid);
+        if (firstFail) {
+          const label = siteDisplayForUrl(firstFail.siteUrl);
+          emit(
+            "toast",
+            firstFail.error ? `${label}: ${firstFail.error}` : label,
+            "error",
+          );
+        }
+      }
     } catch (err) {
+      if (!silent && !isAuthError(err)) {
+        emit(
+          "toast",
+          err instanceof Error ? err.message : String(err),
+          "error",
+        );
+      }
       if (!isAuthError(err) && isNetworkError(err)) {
         remoteOk.value = false;
         const errMsg = err instanceof Error ? err.message : String(err);
@@ -6257,7 +6318,7 @@ async function syncWechatDraftsNow(opts?: {
         if (r.skipped) continue;
         if (r.ok) {
           updateSiteReachability(r.siteUrl, true);
-        } else if (!r.authInvalid) {
+        } else if (!r.authInvalid && isResultOfflineFailure(r)) {
           updateSiteReachability(r.siteUrl, false, r.error ?? null);
         }
       }
@@ -6322,7 +6383,7 @@ async function flushAndSyncNow() {
         activeListPost.value?.hasPendingLocalImages,
     })
   ) {
-    await syncCurrentDraft();
+    await syncCurrentDraft({ silent: false });
   }
   if (getEligibleWechatAutoSyncSiteUrls().length > 0) {
     await syncWechatDraftsNow({ silent: false });

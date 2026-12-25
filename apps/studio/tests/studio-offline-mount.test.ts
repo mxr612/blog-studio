@@ -3050,4 +3050,130 @@ describe("App offline and multi-site mount flows", () => {
       },
     });
   });
+
+  it("does not mark site offline on non-network saveDraftMulti errors such as 409 slug conflicts", async () => {
+    vi.useFakeTimers();
+    try {
+      const siteA = makeSite("https://mxr612.io", "mxr612.io");
+      const draftItem = {
+        id: "post-mxr-409",
+        docId: "doc_409_1",
+        siteUrl: siteA.url,
+        targetSites: [siteA.url],
+        siteBindings: [
+          {
+            siteUrl: siteA.url,
+            siteAlias: "mxr612.io",
+            siteName: "mxr612.io",
+            postId: "post-mxr-409",
+            slug: "draft-0aa3848a-ac1c-43a9-b5d0-f219fe5d7c50",
+            status: "draft" as const,
+            publishedAt: null,
+            updatedAt: "2026-12-25T05:00:00.000Z",
+            publicPath: "",
+            hasDraft: false,
+            draftUpdatedAt: null,
+            syncState: "synced" as const,
+          },
+        ],
+        slug: "draft-0aa3848a-ac1c-43a9-b5d0-f219fe5d7c50",
+        title: "非离线错误测试",
+        summary: "",
+        body: "Initial body",
+        status: "draft" as const,
+        tags: [],
+        publishedAt: null,
+        updatedAt: "2026-12-25T05:00:00.000Z",
+        translationStatus: "missing",
+        publicPath: "",
+        key: "doc:doc_409_1",
+        localFilePath: "/tmp/posts/local/non-offline.md",
+        localFilename: "non-offline.md",
+        syncState: "synced" as const,
+      };
+
+      const saveDraftMulti = vi.fn().mockResolvedValue({
+        ok: false,
+        docId: "doc_409_1",
+        localFilePath: "/tmp/posts/local/non-offline.md",
+        targetSites: [siteA.url],
+        siteBindings: [],
+        results: [
+          {
+            siteUrl: siteA.url,
+            ok: false,
+            offline: false,
+            error: "slug already exists",
+          },
+        ],
+        uploadedImageCount: 0,
+      });
+
+      window.studio = makeStudioMock({
+        getConfig: vi.fn().mockResolvedValue(makeConfig([siteA])),
+        listPosts: vi.fn().mockResolvedValue({
+          items: [draftItem],
+          localOnly: false,
+          remoteOk: true,
+          authenticated: true,
+          remoteError: null,
+          siteStatuses: [
+            {
+              url: siteA.url,
+              alias: "mxr612.io",
+              name: "mxr612.io",
+              authenticated: true,
+              remoteOk: true,
+              remoteError: null,
+              postsEnabled: true,
+            },
+          ],
+          workspaceDir: "/tmp/posts/local",
+        }),
+        readLocalFile: vi.fn().mockResolvedValue({
+          filePath: "/tmp/posts/local/non-offline.md",
+          title: "非离线错误测试",
+          body: "Initial body",
+          status: "draft",
+          tags: [],
+          publishedAt: null,
+        }),
+        saveLocalFile: vi.fn().mockResolvedValue({
+          filePath: "/tmp/posts/local/non-offline.md",
+          id: "post-mxr-409",
+          docId: "doc_409_1",
+        }),
+        saveDraftMulti,
+      });
+
+      activeWrapper = mount(App, {
+        global: {
+          stubs: { Teleport: true },
+        },
+      });
+      await flushPromises();
+
+      await activeWrapper.find(".post-item").trigger("click");
+      await flushPromises();
+
+      const editor = activeWrapper.find<HTMLTextAreaElement>(".mock-crepe-editor");
+      await editor.setValue("Updated body triggers conflict");
+      await flushPromises();
+
+      await vi.advanceTimersByTimeAsync(900);
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(1300);
+      await flushPromises();
+
+      expect(saveDraftMulti).toHaveBeenCalledTimes(1);
+      const chip = activeWrapper.find(".doc-sites-row .doc-site-chip");
+      expect(chip.classes()).not.toContain("site-tone-pending");
+      expect(chip.text()).not.toContain("待同步");
+      expect(activeWrapper.find(".post-item .badge-site").classes()).not.toContain(
+        "site-tone-pending",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

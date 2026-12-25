@@ -147,6 +147,18 @@ import {
   writePostLinks,
 } from "./post-links.mjs";
 import {
+  collectWechatConsumedIds,
+  createPostWithSlugFallback,
+  findMatchingPublishedWechatPost,
+  isAuthFailure,
+  isPublishedWechatBinding,
+  isPublishedWechatPostId,
+  pickOriginBlogSiteUrl,
+  selectCrossSiteRootUploadRefs,
+  shouldKeepCachedWechatPublishedBinding,
+  updatePostWithSlugFallback,
+} from "./post-push-helpers.mjs";
+import {
   clearWechatWebSession,
   openWechatWebLoginWindow,
 } from "./wechat-auth.mjs";
@@ -251,6 +263,20 @@ const recentlyArchivedPostKeys = new Map();
 const unsupportedSlugSyncKeys = new Set();
 /** @type {Set<string>} */
 const unsupportedDraftSummarySites = new Set();
+const WECHAT_REMOTE_LIST_CACHE_TTL_MS = 60_000;
+/** @type {Map<string, { remotePosts: any[], fetchedAtMs: number }>} */
+const wechatRemoteListCache = new Map();
+/** @type {Map<string, number>} */
+const wechatPublishStatusCheckedAt = new Map();
+
+function invalidateWechatListCache(siteUrl) {
+  if (siteUrl) {
+    wechatRemoteListCache.delete(siteUrl);
+  } else {
+    wechatRemoteListCache.clear();
+    wechatPublishStatusCheckedAt.clear();
+  }
+}
 /** @type {Promise<unknown>} */
 let startupInstallSyncPromise = Promise.resolve();
 import { mainT, resolveMainUiLocale } from "./i18n.mjs";
@@ -476,18 +502,6 @@ function isAuthConnection(conn) {
   return Boolean(conn && conn.authSource && conn.authSource !== "none");
 }
 
-function isAuthFailure(error) {
-  if (!error || typeof error !== "object") return false;
-  const record = /** @type {{ code?: unknown, status?: unknown, details?: { permissionDenied?: unknown } }} */ (error);
-  if (record.details?.permissionDenied === true) return false;
-  return (
-    record.code === "UNAUTHORIZED" ||
-    record.code === "AUTH_REQUIRED" ||
-    record.status === 401 ||
-    record.status === 403
-  );
-}
-
 function formatSiteConnectionError(error) {
   if (isAuthFailure(error)) return mT("err.authExpired");
   if (isNetworkFailure(error)) return mT("err.offline");
@@ -699,9 +713,16 @@ function isRecentSelfWrite(filePath) {
   return at !== undefined && Date.now() - at < 3000;
 }
 
-function createTimeoutFetch(timeoutMs = 10000) {
+function createTimeoutFetch(
+  timeoutMs = 10000,
+  uploadTimeoutMs = Math.max(timeoutMs, 45000),
+) {
   return (input, init = {}) => {
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const isUpload =
+      typeof FormData !== "undefined" && init?.body instanceof FormData;
+    const timeoutSignal = AbortSignal.timeout(
+      isUpload ? uploadTimeoutMs : timeoutMs,
+    );
     const signal = init?.signal
       ? AbortSignal.any([init.signal, timeoutSignal])
       : timeoutSignal;
@@ -709,12 +730,15 @@ function createTimeoutFetch(timeoutMs = 10000) {
   };
 }
 
+const blogTimeoutFetch = createTimeoutFetch(15000, 45000);
+const wechatTimeoutFetch = createTimeoutFetch(20000);
+
 async function getConnectionAndClient(overrideUrl) {
   const conn = await resolveStudioConnection(overrideUrl);
   if (conn.provider === "wechat" || isWechatSiteUrl(conn.baseUrl)) {
     return {
       conn,
-      client: createStudioWechatClient(conn, createTimeoutFetch(20000)),
+      client: createStudioWechatClient(conn, wechatTimeoutFetch),
     };
   }
   const persistToken = async (nextToken, nextUser) => {
@@ -751,7 +775,7 @@ async function getConnectionAndClient(overrideUrl) {
     cookie: conn.cookie,
     username: conn.username,
     password: conn.password,
-    fetchImpl: createTimeoutFetch(10000),
+    fetchImpl: blogTimeoutFetch,
     onTokenUpdate: (nextToken, nextUser) => persistToken(nextToken, nextUser),
     onCookieUpdate: (nextCookie) => persistCookie(nextCookie, "login"),
     onCookieRefresh: (nextCookie) => persistCookie(nextCookie, "refresh"),
@@ -849,6 +873,7 @@ function stopAllWorkspaceWatchers() {
   watchTimers.clear();
   uploadedAssetUrlCacheBySite.clear();
   pendingCleanupAssetPaths.clear();
+  invalidateWechatListCache();
   currentWorkspaceDir = "";
 }
 
@@ -1401,20 +1426,25 @@ async function uploadRelativeImages(
   });
   /** @type {Array<{ rawKey: string, remoteUrl: string }>} */
   const uploadedAssetEntries = [];
+  const seenEntryKeys = new Set();
   for (const assetPath of result.uploadedAssetPaths) {
     pendingCleanupAssetPaths.add(assetPath);
-    const remoteUrl = siteCache.get(assetPath);
-    if (siteUrl && remoteUrl) {
-      const relKey = `./${path.relative(baseDir, assetPath).replace(/\\/g, "/")}`;
-      uploadedAssetEntries.push({ rawKey: relKey, remoteUrl });
-      if (linksStore && linkRecord) {
-        recordPostLinkUploadedAsset(linksStore, {
-          docId: linkRecord.docId,
-          siteUrl,
-          rawKey: relKey,
-          remoteUrl,
-        });
-      }
+  }
+  for (const entry of result.uploadedEntries ?? []) {
+    if (!siteUrl || !entry?.remoteUrl) continue;
+    const relKey = isPathInsideDir(baseDir, entry.absPath)
+      ? `./${path.relative(baseDir, entry.absPath).replace(/\\/g, "/")}`
+      : entry.rawPath;
+    if (!relKey || seenEntryKeys.has(relKey)) continue;
+    seenEntryKeys.add(relKey);
+    uploadedAssetEntries.push({ rawKey: relKey, remoteUrl: entry.remoteUrl });
+    if (linksStore && linkRecord) {
+      recordPostLinkUploadedAsset(linksStore, {
+        docId: linkRecord.docId,
+        siteUrl,
+        rawKey: relKey,
+        remoteUrl: entry.remoteUrl,
+      });
     }
   }
   return { ...result, uploadedAssetEntries };
@@ -1445,7 +1475,11 @@ async function prepareBodyForSite({
   const uploadedAssetEntries = [...uploadedLocal.uploadedAssetEntries];
 
   if (originSiteUrl && originSiteUrl !== siteUrl) {
-    const rootRefs = findRootUploadImages(nextBody);
+    const rootRefs = selectCrossSiteRootUploadRefs(
+      body,
+      nextBody,
+      findRootUploadImages,
+    );
     if (rootRefs.length > 0) {
       const originBase = originSiteUrl.replace(/\/+$/, "");
       const urlByRawPath = new Map();
@@ -1460,7 +1494,7 @@ async function prepareBodyForSite({
         }
         try {
           const res = await fetch(`${originBase}${ref.rawPath}`, {
-            signal: AbortSignal.timeout(10000),
+            signal: AbortSignal.timeout(20000),
           });
           if (res.ok) {
             const buf = Buffer.from(await res.arrayBuffer());
@@ -3433,7 +3467,7 @@ function registerIpcHandlers() {
 
       const boundEntries = Object.entries(record.bindings ?? {});
       const editGeneration = localEditGeneration(resolvedPath);
-      const originSiteUrl = boundEntries[0]?.[0] ?? null;
+      const originSiteUrl = pickOriginBlogSiteUrl(...boundEntries.map(([u]) => u));
       let canonicalSlug = resolveTargetSharedSlug({
         record,
         extraSlugs: [local.slug],
@@ -3473,7 +3507,14 @@ function registerIpcHandlers() {
             bibliography: local.bibliography ?? "",
             citationStyle: local.citationStyle ?? "apa",
           });
-          const created = await siteCtx.client.createPost(payload);
+          const created = await createPostWithSlugFallback(
+            siteCtx.client,
+            payload,
+            {
+              forLivePublish: false,
+              title: local.title,
+            },
+          );
           const enriched = enrichPost(created);
           siteCtx.remotePosts.push(enriched);
           const bindingEntry = {
@@ -3592,28 +3633,39 @@ function registerIpcHandlers() {
               linkRecord: record,
               linksStore: null,
             });
-            const payload = buildUpdatePayload(unpackedRemote, {
-              title: local.title?.trim() ?? "",
-              summary: local.summary ?? "",
-              body: prepared.body,
-              status: "draft",
-              tags: local.tags ?? [],
-              ...(canonicalSlug && remoteNormSlug !== canonicalSlug
-                ? { slug: canonicalSlug }
-                : {}),
-              hasPublishedAt: local.hasPublishedAt,
-              publishedAt: local.publishedAt ?? null,
-              bibliography: local.bibliography ?? null,
-              citationStyle: local.citationStyle ?? "apa",
-            });
-            const updated = await siteCtx.client.updatePost(
-              binding.postId,
-              payload,
-            );
+            const requestedSlug =
+              canonicalSlug && remoteNormSlug !== canonicalSlug
+                ? canonicalSlug
+                : undefined;
+            const { post: updated, slugFallbackUsed } =
+              await updatePostWithSlugFallback(
+                siteCtx.client,
+                binding.postId,
+                unpackedRemote,
+                (nextSlug) =>
+                  buildUpdatePayload(unpackedRemote, {
+                    title: local.title?.trim() ?? "",
+                    summary: local.summary ?? "",
+                    body: prepared.body,
+                    status: "draft",
+                    tags: local.tags ?? [],
+                    ...(nextSlug ? { slug: nextSlug } : {}),
+                    hasPublishedAt: local.hasPublishedAt,
+                    publishedAt: local.publishedAt ?? null,
+                    bibliography: local.bibliography ?? null,
+                    citationStyle: local.citationStyle ?? "apa",
+                  }),
+                {
+                  requestedSlug,
+                  forLivePublish: false,
+                  title: local.title,
+                },
+              );
             const enriched = enrichPost(updated);
             if (
-              needsSlugAlign &&
-              normalizeSharedSlug(enriched.slug) !== canonicalSlug
+              (needsSlugAlign &&
+                normalizeSharedSlug(enriched.slug) !== canonicalSlug) ||
+              slugFallbackUsed
             ) {
               unsupportedSlugSyncKeys.add(slugSyncKey);
             }
@@ -3829,6 +3881,28 @@ function registerIpcHandlers() {
         authedPostSites.map(async (site) => {
           const { client, workspaceDir } = await getSiteClientContext(site.url);
           workspaceDirBySite.set(site.url, workspaceDir);
+          const isWechat = isWechatSiteUrl(site.url);
+          const cachedWechat =
+            isWechat && !options?.forceRefresh
+              ? wechatRemoteListCache.get(site.url)
+              : null;
+          if (
+            cachedWechat &&
+            Date.now() - cachedWechat.fetchedAtMs <
+              WECHAT_REMOTE_LIST_CACHE_TTL_MS
+          ) {
+            siteResults.set(site.url, {
+              site,
+              client,
+              workspaceDir,
+              remotePosts: cachedWechat.remotePosts,
+              remoteOk: true,
+              authInvalid: false,
+              remoteError: null,
+              fetchedAtMs: cachedWechat.fetchedAtMs,
+            });
+            return;
+          }
           let remotePosts = [];
           let remoteOk = true;
           let authInvalid = false;
@@ -3836,6 +3910,9 @@ function registerIpcHandlers() {
           const fetchedAtMs = Date.now();
           try {
             remotePosts = await client.listPosts();
+            if (isWechat) {
+              wechatRemoteListCache.set(site.url, { remotePosts, fetchedAtMs });
+            }
           } catch (error) {
             remoteOk = false;
             if (isAuthFailure(error)) {
@@ -4080,30 +4157,162 @@ function registerIpcHandlers() {
         isWechatSiteUrl,
       );
 
-      for (const [siteUrl, cachedBinding] of bindingEntries) {
+      for (const [siteUrl, rawCachedBinding] of bindingEntries) {
+        let cachedBinding = rawCachedBinding;
         const siteCtx = siteResults.get(siteUrl);
         const siteMeta = sitesByUrl.get(siteUrl) ?? {
           url: siteUrl,
           alias: null,
         };
         const isWechat = isWechatSiteUrl(siteUrl);
+        if (isWechat) {
+          for (const ownedId of collectWechatConsumedIds(cachedBinding)) {
+            consumedRemoteKeys.add(`${siteUrl}\0${ownedId}`);
+            consumedSitePostIds.add(`${siteUrl}\0${ownedId}`);
+          }
+        }
         if (siteCtx && siteCtx.remoteOk) {
-          const remote = remoteByIdBySite
+          let remote = remoteByIdBySite
             .get(siteUrl)
             ?.get(String(cachedBinding.postId));
+          if (
+            isWechat &&
+            !remote &&
+            String(cachedBinding.postId ?? "").startsWith("pub-pending:") &&
+            typeof siteCtx.client?.getPublishStatus === "function"
+          ) {
+            const publishId = String(cachedBinding.postId)
+              .slice("pub-pending:".length)
+              .trim();
+            if (
+              publishId &&
+              Date.now() - (wechatPublishStatusCheckedAt.get(publishId) ?? 0) >=
+                30_000
+            ) {
+              wechatPublishStatusCheckedAt.set(publishId, Date.now());
+              try {
+                const st = await siteCtx.client.getPublishStatus(publishId);
+                if (st?.publishState === "published" && st.articleId) {
+                  const previousPostId = cachedBinding.postId;
+                  const nextPostId = `pub:${st.articleId}`;
+                  cachedBinding = {
+                    ...cachedBinding,
+                    postId: nextPostId,
+                    status: "published",
+                    remoteKind: "published",
+                    ...(st.articleUrl
+                      ? { publicPath: st.articleUrl, remoteUrl: st.articleUrl }
+                      : {}),
+                  };
+                  record.bindings[siteUrl] = cachedBinding;
+                  consumedRemoteKeys.add(`${siteUrl}\0${nextPostId}`);
+                  consumedSitePostIds.add(`${siteUrl}\0${nextPostId}`);
+                  remote = remoteByIdBySite.get(siteUrl)?.get(nextPostId);
+                  updatedBindingsToPersist.push({
+                    docId: record.docId,
+                    siteUrl,
+                    previousPostId,
+                    binding: cachedBinding,
+                  });
+                } else if (
+                  st?.publishState === "failed" &&
+                  cachedBinding.sourceDraftId
+                ) {
+                  const fallbackDraft = remoteByIdBySite
+                    .get(siteUrl)
+                    ?.get(String(cachedBinding.sourceDraftId));
+                  if (fallbackDraft) {
+                    const previousPostId = cachedBinding.postId;
+                    const reverted = {
+                      ...cachedBinding,
+                      postId: String(fallbackDraft.id),
+                      status: "draft",
+                      remoteKind: "draft",
+                      publishedAt: null,
+                      publicPath: "",
+                    };
+                    delete reverted.remoteUrl;
+                    delete reverted.sourceDraftId;
+                    cachedBinding = reverted;
+                    record.bindings[siteUrl] = cachedBinding;
+                    remote = fallbackDraft;
+                    updatedBindingsToPersist.push({
+                      docId: record.docId,
+                      siteUrl,
+                      previousPostId,
+                      binding: cachedBinding,
+                    });
+                  }
+                }
+              } catch {
+                // Keep pub-pending binding until WeChat returns a final state
+              }
+            }
+          }
+          if (isWechat && !remote) {
+            const matchedPublished = findMatchingPublishedWechatPost(
+              cachedBinding,
+              siteCtx.remotePosts,
+              {
+                localTitle: localFile?.title ?? "",
+                consumedKeys: consumedRemoteKeys,
+                siteUrl,
+              },
+            );
+            if (matchedPublished) {
+              const previousPostId = cachedBinding.postId;
+              const nextPostId = String(matchedPublished.id);
+              const nextUrl = String(matchedPublished.publicPath ?? "").trim();
+              cachedBinding = {
+                ...cachedBinding,
+                postId: nextPostId,
+                status: "published",
+                remoteKind: "published",
+                ...(nextUrl
+                  ? { publicPath: nextUrl, remoteUrl: nextUrl }
+                  : {}),
+              };
+              record.bindings[siteUrl] = cachedBinding;
+              remote = matchedPublished;
+              consumedRemoteKeys.add(`${siteUrl}\0${nextPostId}`);
+              consumedSitePostIds.add(`${siteUrl}\0${nextPostId}`);
+              updatedBindingsToPersist.push({
+                docId: record.docId,
+                siteUrl,
+                previousPostId,
+                binding: cachedBinding,
+              });
+            }
+          }
           const syncedMs = cachedBinding.lastSyncedAt
             ? Date.parse(cachedBinding.lastSyncedAt)
             : 0;
           const keepCachedWechatPublished = Boolean(
             isWechat &&
-              !remote &&
-              String(cachedBinding.postId ?? "").startsWith("pub:"),
+              shouldKeepCachedWechatPublishedBinding(cachedBinding, remote),
           );
           if ((!remote && syncedMs > (siteCtx.fetchedAtMs ?? 0)) || keepCachedWechatPublished) {
-            if (cachedBinding.postId) {
-              consumedSitePostIds.add(
-                `${siteUrl}\0${String(cachedBinding.postId)}`,
-              );
+            for (const ownedId of collectWechatConsumedIds(cachedBinding)) {
+              consumedRemoteKeys.add(`${siteUrl}\0${ownedId}`);
+              consumedSitePostIds.add(`${siteUrl}\0${ownedId}`);
+            }
+            if (isWechat) {
+              const targetUrl = String(
+                cachedBinding.remoteUrl ?? cachedBinding.publicPath ?? "",
+              ).trim();
+              if (targetUrl) {
+                const matchedPub = siteCtx.remotePosts.find(
+                  (p) =>
+                    String(p?.id ?? "").startsWith("pub:") &&
+                    String(p?.publicPath ?? "").trim() === targetUrl,
+                );
+                if (matchedPub?.id) {
+                  consumedRemoteKeys.add(`${siteUrl}\0${matchedPub.id}`);
+                  consumedSitePostIds.add(
+                    `${siteUrl}\0${String(matchedPub.id)}`,
+                  );
+                }
+              }
             }
             let cachedSyncState = "synced";
             if (!localFile) {
@@ -4125,7 +4334,7 @@ function registerIpcHandlers() {
             }
             const cachedRemoteKind = isWechat
               ? (cachedBinding.remoteKind ??
-                  (String(cachedBinding.postId ?? "").startsWith("pub:")
+                  (isPublishedWechatBinding(cachedBinding)
                     ? "published"
                     : "draft"))
               : undefined;
@@ -4343,7 +4552,7 @@ function registerIpcHandlers() {
           }
           const offlineRemoteKind = isWechat
             ? (cachedBinding.remoteKind ??
-                (String(cachedBinding.postId ?? "").startsWith("pub:")
+                (isPublishedWechatBinding(cachedBinding)
                   ? "published"
                   : "draft"))
             : undefined;
@@ -4378,7 +4587,9 @@ function registerIpcHandlers() {
       // Discover matching posts on other online sites sharing this record's canonical slug
       const recordSlug = pickCanonicalSlug(record, [
         localFile?.slug,
-        ...siteBindings.map((b) => b.slug),
+        ...siteBindings
+          .filter((b) => !isWechatSiteUrl(b.siteUrl))
+          .map((b) => b.slug),
       ]);
       if (recordSlug) {
         for (const [siteUrl, siteCtx] of siteResults.entries()) {
@@ -4549,11 +4760,22 @@ function registerIpcHandlers() {
         }
         for (const upd of updatedBindingsToPersist) {
           const rec = findPostLinkByDocId(latestStore, upd.docId);
-          if (rec && rec.bindings?.[upd.siteUrl]?.postId === upd.binding.postId) {
+          if (
+            rec &&
+            rec.bindings?.[upd.siteUrl]?.postId ===
+              (upd.previousPostId ?? upd.binding.postId)
+          ) {
             rec.bindings[upd.siteUrl] = {
               ...rec.bindings[upd.siteUrl],
               ...upd.binding,
             };
+            if (
+              upd.binding.remoteKind === "draft" &&
+              !isPublishedWechatPostId(upd.binding.postId)
+            ) {
+              delete rec.bindings[upd.siteUrl].sourceDraftId;
+              delete rec.bindings[upd.siteUrl].remoteUrl;
+            }
             rec.updatedAt = new Date().toISOString();
             markDirty();
           }
@@ -5384,18 +5606,20 @@ function registerIpcHandlers() {
       const sharedSlug = resolveTargetSharedSlug({
         record: initialLinkRecord,
         extraSlugs: [
-          ...inputExistingBindings.map((b) => b?.slug),
+          ...inputExistingBindings
+            .filter((b) => !isWechatSiteUrl(b?.siteUrl))
+            .map((b) => b?.slug),
           legacyDiskSlug,
           input?.slug,
         ],
         forLivePublish: isLivePostStatus(status),
         title: input?.title,
       });
-      const originSiteUrl =
-        normalizeBaseUrlSafe(input?.originSiteUrl) ||
-        normalizeBaseUrlSafe(inputExistingBindings[0]?.siteUrl) ||
-        Object.keys(initialLinkRecord.bindings ?? {})[0] ||
-        null;
+      const originSiteUrl = pickOriginBlogSiteUrl(
+        input?.originSiteUrl,
+        ...inputExistingBindings.map((b) => b?.siteUrl),
+        ...Object.keys(initialLinkRecord.bindings ?? {}),
+      );
 
       const blogSiteUrls = uniqueSiteUrls.filter((u) => !isWechatSiteUrl(u));
       const wechatSiteUrls = uniqueSiteUrls.filter((u) => isWechatSiteUrl(u));
@@ -5469,36 +5693,90 @@ function registerIpcHandlers() {
             }
 
             const cachedEnrichment = initialLinkRecord.enrichment;
-            let basePayload;
+            const attachEnrichment = (basePayload) => {
+              const sitePackedHash = enrichmentContentHash(
+                basePayload.title,
+                basePayload.summary ?? "",
+                basePayload.body,
+              );
+              const hit =
+                cachedEnrichment &&
+                (cachedEnrichment.sourceHash === sitePackedHash ||
+                  cachedEnrichment.baseContentHash === sitePackedHash)
+                  ? cachedEnrichment
+                  : null;
+              const cachedSummarySource = hit
+                ? hit.summarySource
+                : input?.summary !== undefined &&
+                    (basePayload.summary ?? "").trim() &&
+                    cachedEnrichment?.summarySource === "ai" &&
+                    (basePayload.summary ?? "").trim() ===
+                      cachedEnrichment.summary
+                  ? "ai"
+                  : undefined;
+              const payload = hit
+                ? {
+                    ...basePayload,
+                    summary: hit.summary,
+                    sourceLocale: hit.sourceLocale,
+                    ...(hit.summarySource
+                      ? { summarySource: hit.summarySource }
+                      : {}),
+                    translations: hit.translations,
+                  }
+                : cachedSummarySource
+                  ? { ...basePayload, summarySource: cachedSummarySource }
+                  : basePayload;
+              return { payload, cachedHit: hit };
+            };
+            let cachedHit = null;
+            let saved;
             if (existingPostId) {
               const existing = await client.getPost(existingPostId);
-              basePayload = buildUpdatePayload(existing, {
-                title: input.title,
-                ...(input?.summary !== undefined
-                  ? { summary: input.summary }
-                  : {}),
-                body: prepared.body,
-                status,
-                ...(hasExplicitExcludeFromRss
-                  ? { excludeFromRss: effectiveExcludeFromRss }
-                  : {}),
-                tags: Array.isArray(input?.tags) ? input.tags : [],
-                ...(sharedSlug &&
-                normalizeSharedSlug(existing.slug) !== sharedSlug
-                  ? { slug: sharedSlug }
-                  : {}),
-                hasPublishedAt,
-                publishedAt,
-                clearPublishedAt,
-                ...(input?.bibliography !== undefined
-                  ? { bibliography: input.bibliography }
-                  : {}),
-                ...(input?.citationStyle !== undefined
-                  ? { citationStyle: input.citationStyle }
-                  : {}),
-              });
+              const requestedSlug =
+                sharedSlug && normalizeSharedSlug(existing.slug) !== sharedSlug
+                  ? sharedSlug
+                  : undefined;
+              const updated = await updatePostWithSlugFallback(
+                client,
+                existingPostId,
+                existing,
+                (nextSlug) => {
+                  const basePayload = buildUpdatePayload(existing, {
+                    title: input.title,
+                    ...(input?.summary !== undefined
+                      ? { summary: input.summary }
+                      : {}),
+                    body: prepared.body,
+                    status,
+                    ...(hasExplicitExcludeFromRss
+                      ? { excludeFromRss: effectiveExcludeFromRss }
+                      : {}),
+                    tags: Array.isArray(input?.tags) ? input.tags : [],
+                    ...(nextSlug ? { slug: nextSlug } : {}),
+                    hasPublishedAt,
+                    publishedAt,
+                    clearPublishedAt,
+                    ...(input?.bibliography !== undefined
+                      ? { bibliography: input.bibliography }
+                      : {}),
+                    ...(input?.citationStyle !== undefined
+                      ? { citationStyle: input.citationStyle }
+                      : {}),
+                  });
+                  const attached = attachEnrichment(basePayload);
+                  cachedHit = attached.cachedHit;
+                  return attached.payload;
+                },
+                {
+                  requestedSlug,
+                  forLivePublish: isLivePostStatus(status),
+                  title: input?.title,
+                },
+              );
+              saved = updated.post;
             } else {
-              basePayload = buildCreatePayload({
+              const basePayload = buildCreatePayload({
                 title: input?.title,
                 ...(input?.summary !== undefined
                   ? { summary: input.summary }
@@ -5518,42 +5796,17 @@ function registerIpcHandlers() {
                   ? { citationStyle: input.citationStyle }
                   : {}),
               });
+              const attached = attachEnrichment(basePayload);
+              cachedHit = attached.cachedHit;
+              saved = await createPostWithSlugFallback(
+                client,
+                attached.payload,
+                {
+                  forLivePublish: isLivePostStatus(status),
+                  title: input?.title,
+                },
+              );
             }
-            const sitePackedHash = enrichmentContentHash(
-              basePayload.title,
-              basePayload.summary ?? "",
-              basePayload.body,
-            );
-            const cachedHit =
-              cachedEnrichment &&
-              (cachedEnrichment.sourceHash === sitePackedHash ||
-                cachedEnrichment.baseContentHash === sitePackedHash)
-                ? cachedEnrichment
-                : null;
-            const cachedSummarySource = cachedHit
-              ? cachedHit.summarySource
-              : input?.summary !== undefined &&
-                  (basePayload.summary ?? "").trim() &&
-                  cachedEnrichment?.summarySource === "ai" &&
-                  (basePayload.summary ?? "").trim() === cachedEnrichment.summary
-                ? "ai"
-                : undefined;
-            const payload = cachedHit
-              ? {
-                  ...basePayload,
-                  summary: cachedHit.summary,
-                  sourceLocale: cachedHit.sourceLocale,
-                  ...(cachedHit.summarySource
-                    ? { summarySource: cachedHit.summarySource }
-                    : {}),
-                  translations: cachedHit.translations,
-                }
-              : cachedSummarySource
-                ? { ...basePayload, summarySource: cachedSummarySource }
-                : basePayload;
-            const saved = existingPostId
-              ? await client.updatePost(existingPostId, payload)
-              : await client.createPost(payload);
 
             const enriched = enrichPost(saved);
             const binding = buildSiteBindingFromRemote(
@@ -5599,6 +5852,7 @@ function registerIpcHandlers() {
               siteUrl,
               ok: false,
               isWechat: false,
+              offline: isNetworkFailure(error),
               error: formatSiteConnectionError(error),
             };
           }
@@ -5639,6 +5893,12 @@ function registerIpcHandlers() {
         ? input.wechatPayload.meta
         : (initialLinkRecord.wechatMeta ?? null);
 
+      const effectiveWechatOriginSiteUrl =
+        originSiteUrl ||
+        pickOriginBlogSiteUrl(
+          ...blogResults.filter((r) => r.ok).map((r) => r.siteUrl),
+        );
+
       /** @type {any[]} */
       const wechatResults = [];
       for (const siteUrl of wechatSiteUrls) {
@@ -5676,7 +5936,7 @@ function registerIpcHandlers() {
             publishMode: input?.wechatPayload?.publishMode ?? "draft",
             sendIgnoreReprint: Boolean(input?.wechatPayload?.sendIgnoreReprint),
             baseDir,
-            originSiteUrl,
+            originSiteUrl: effectiveWechatOriginSiteUrl,
             linkRecord: initialLinkRecord,
             existingBinding: bindingBySite.get(siteUrl) ?? null,
             resolvedBlogPublicUrl,
@@ -5686,8 +5946,9 @@ function registerIpcHandlers() {
                 assetUrl,
                 workspaceRoot,
               ),
-            fetchImpl: createTimeoutFetch(20000),
+            fetchImpl: wechatTimeoutFetch,
           });
+          invalidateWechatListCache(siteUrl);
           wechatResults.push({
             siteUrl,
             ok: true,
@@ -5704,6 +5965,12 @@ function registerIpcHandlers() {
           });
         } catch (error) {
           const permissionDenied = Boolean(error?.details?.permissionDenied);
+          const savedDraft = error?.savedDraft?.bindingEntry
+            ? error.savedDraft
+            : null;
+          if (savedDraft) {
+            invalidateWechatListCache(siteUrl);
+          }
           if (isAuthFailure(error)) {
             await invalidateExpiredAuthForSite(siteUrl);
             wechatResults.push({
@@ -5712,6 +5979,7 @@ function registerIpcHandlers() {
               isWechat: true,
               authInvalid: true,
               permissionDenied,
+              ...(savedDraft ? { savedDraft } : {}),
               error: mT("err.authExpired"),
             });
           } else {
@@ -5719,7 +5987,9 @@ function registerIpcHandlers() {
               siteUrl,
               ok: false,
               isWechat: true,
+              offline: isNetworkFailure(error),
               permissionDenied,
+              ...(savedDraft ? { savedDraft } : {}),
               error: formatSiteConnectionError(error),
             });
           }
@@ -5781,6 +6051,26 @@ function registerIpcHandlers() {
             rec.enrichment.syncedSites[r.siteUrl] = r.syncedCachedSourceHash;
           }
         }
+        for (const r of wechatResults) {
+          if (r.ok || !r.savedDraft?.bindingEntry) continue;
+          for (const asset of r.savedDraft.uploadedAssets ?? []) {
+            recordPostLinkUploadedAsset(linksStore, {
+              docId: rec.docId,
+              siteUrl: r.siteUrl,
+              rawKey: asset.rawKey,
+              remoteUrl: asset.remoteUrl,
+            });
+          }
+          if (!isPublishedWechatBinding(rec.bindings?.[r.siteUrl])) {
+            upsertPostLinkBinding(linksStore, {
+              docId: rec.docId,
+              localFilePath: targetLocalPath,
+              siteUrl: r.siteUrl,
+              binding: r.savedDraft.bindingEntry,
+              addToTargets: true,
+            });
+          }
+        }
         rec.targetSites = [
           ...new Set([
             ...(rec.targetSites ?? []),
@@ -5788,7 +6078,7 @@ function registerIpcHandlers() {
           ]),
         ];
         const finalRecordSlug = pickCanonicalSlug(rec, [
-          sharedSlug,
+          ...(blogSucceeded.length > 0 ? [sharedSlug] : []),
           ...blogSucceeded.map((r) => r.post.slug),
         ]);
         if (finalRecordSlug) {
@@ -5813,7 +6103,7 @@ function registerIpcHandlers() {
       }, linksPath);
 
       const finalSlug = pickCanonicalSlug(committedLinkRecord, [
-        sharedSlug,
+        ...(blogSucceeded.length > 0 ? [sharedSlug] : []),
         ...blogSucceeded.map((r) => r.post.slug),
       ]);
       if (isLivePostStatus(status) && finalSlug && !isDraftSlug(finalSlug)) {
@@ -6027,7 +6317,7 @@ function registerIpcHandlers() {
             publicPath: b.publicPath ?? "",
             hasDraft: false,
             draftUpdatedAt: null,
-            syncState: fail ? "modified" : "synced",
+            syncState: fail ? (fail.savedDraft ? "synced" : "modified") : "synced",
             ...(isWechat
               ? {
                   remoteKind:
@@ -6038,7 +6328,7 @@ function registerIpcHandlers() {
                   ...(b.remoteUrl ? { remoteUrl: b.remoteUrl } : {}),
                 }
               : {}),
-            ...(fail ? { offline: true } : {}),
+            ...(fail?.offline ? { offline: true } : {}),
           };
         },
       );
@@ -6135,6 +6425,7 @@ function registerIpcHandlers() {
           ok: r.ok,
           error: r.error,
           authInvalid: r.authInvalid,
+          ...(typeof r.offline === "boolean" ? { offline: r.offline } : {}),
           ...(r.permissionDenied ? { permissionDenied: true } : {}),
           ...(r.wechatPublish ? { wechatPublish: r.wechatPublish } : {}),
           binding: r.binding,
@@ -6303,10 +6594,10 @@ function registerIpcHandlers() {
       }
 
       const siteMeta = sitesByUrl.get(siteUrl) ?? { url: siteUrl, alias: null };
-      const originSiteUrl =
-        normalizeBaseUrlSafe(input?.originSiteUrl) ||
-        Object.keys(initialRec.bindings ?? {})[0] ||
-        null;
+      const originSiteUrl = pickOriginBlogSiteUrl(
+        input?.originSiteUrl,
+        ...Object.keys(initialRec.bindings ?? {}),
+      );
       let diskSlug = "";
       if (validatedLocalPath) {
         try {
@@ -6321,7 +6612,9 @@ function registerIpcHandlers() {
       const sharedSlug = resolveTargetSharedSlug({
         record: initialRec,
         extraSlugs: [
-          ...existingBindingsInput.map((b) => b?.slug),
+          ...existingBindingsInput
+            .filter((b) => !isWechatSiteUrl(b?.siteUrl))
+            .map((b) => b?.slug),
           diskSlug,
           input?.slug,
         ],
@@ -6380,8 +6673,9 @@ function registerIpcHandlers() {
                 assetUrl,
                 workspaceRoot,
               ),
-            fetchImpl: createTimeoutFetch(20000),
+            fetchImpl: wechatTimeoutFetch,
           });
+          invalidateWechatListCache(siteUrl);
           const committed = await mutatePostLinks((linksStore, markDirty) => {
             const rec = findOrCreatePostLinkRecord(linksStore, {
               docId: initialRec.docId,
@@ -6474,7 +6768,10 @@ function registerIpcHandlers() {
               translations: cachedBindHit.translations,
             }
           : bindBasePayload;
-        const created = await client.createPost(payload);
+        const created = await createPostWithSlugFallback(client, payload, {
+          forLivePublish: false,
+          title: input?.title,
+        });
         const enriched = enrichPost(created);
         const binding = buildSiteBindingFromRemote(
           siteMeta,
@@ -6599,14 +6896,36 @@ function registerIpcHandlers() {
             siteBindings: toSiteBindingsList(initialRec),
           };
         }
+        const offline = isNetworkFailure(error);
+        let returnedDocId = initialRec.docId;
+        let returnedTargetSites = initialRec.targetSites;
+        if (!offline) {
+          const cleaned = await mutatePostLinks((linksStore, markDirty) => {
+            const rec = findPostLinkByDocId(linksStore, initialRec.docId);
+            if (!rec) return null;
+            rec.targetSites = rec.targetSites.filter((u) => u !== siteUrl);
+            if (
+              Object.keys(rec.bindings ?? {}).length === 0 &&
+              rec.targetSites.length === 0
+            ) {
+              deletePostLinkRecord(linksStore, { docId: rec.docId });
+              markDirty();
+              return null;
+            }
+            markDirty();
+            return structuredClone(rec);
+          }, linksPath);
+          returnedDocId = cleaned ? cleaned.docId : null;
+          returnedTargetSites = cleaned?.targetSites ?? [];
+        }
         return {
           ok: false,
-          offline: !error?.details?.permissionDenied,
+          offline,
           ...(error?.details?.permissionDenied ? { permissionDenied: true } : {}),
           error: formatSiteConnectionError(error),
-          docId: initialRec.docId,
+          docId: returnedDocId,
           localFilePath: targetLocalPath,
-          targetSites: initialRec.targetSites,
+          targetSites: returnedTargetSites,
           siteBindings: toSiteBindingsList(initialRec),
         };
       }
@@ -6685,6 +7004,9 @@ function registerIpcHandlers() {
         }
         try {
           await client.archivePost(targetPostId);
+          if (isWechatSiteUrl(siteUrl)) {
+            invalidateWechatListCache(siteUrl);
+          }
           recordArchivedPostKey(siteUrl, targetPostId);
         } catch (error) {
           if (isNotFoundError(error)) {
@@ -6977,15 +7299,19 @@ function registerIpcHandlers() {
       const sites = await listAllStudioSites();
       const sitesByUrl = new Map(sites.map((s) => [s.url, s]));
       const ownerSiteUrl = await findOwnerSiteForLocalPath(targetLocalPath, sites);
-      const originSiteUrl =
-        normalizeBaseUrlSafe(input?.originSiteUrl) ||
-        [...bindingWorkMap.keys()][0] ||
-        null;
+      const originSiteUrl = pickOriginBlogSiteUrl(
+        input?.originSiteUrl,
+        ...bindingWorkMap.keys(),
+      );
       const sharedSlug = resolveTargetSharedSlug({
         record: initialRecord,
         extraSlugs: [
-          ...bindingsInput.map((b) => b?.slug),
-          ...existingBindingsInput.map((b) => b?.slug),
+          ...bindingsInput
+            .filter((b) => !isWechatSiteUrl(b?.siteUrl))
+            .map((b) => b?.slug),
+          ...existingBindingsInput
+            .filter((b) => !isWechatSiteUrl(b?.siteUrl))
+            .map((b) => b?.slug),
           input?.slug,
         ],
         forLivePublish: false,
@@ -7039,7 +7365,10 @@ function registerIpcHandlers() {
                     : "",
                 citationStyle: normalizeCitationStyle(input?.citationStyle),
               });
-              saved = await client.createPost(payload);
+              saved = await createPostWithSlugFallback(client, payload, {
+                forLivePublish: false,
+                title: input?.title,
+              });
             } else if (isLivePostStatus(item.status)) {
               const packedDraftBody = embedCitationFrontmatter(prepared.body, {
                 bibliography:
@@ -7069,24 +7398,36 @@ function registerIpcHandlers() {
               );
             } else {
               const existing = await client.getPost(item.postId);
-              const payload = buildUpdatePayload(existing, {
-                title: String(input?.title ?? ""),
-                ...(input?.summary !== undefined
-                  ? { summary: input.summary }
-                  : {}),
-                body: prepared.body,
-                status: "draft",
-                tags: Array.isArray(input?.tags) ? input.tags : [],
-                ...(sharedSlug &&
-                normalizeSharedSlug(existing.slug) !== sharedSlug
-                  ? { slug: sharedSlug }
-                  : {}),
-                hasPublishedAt: Boolean(input?.hasPublishedAt),
-                publishedAt: input?.publishedAt ?? null,
-                bibliography: input?.bibliography ?? null,
-                citationStyle: input?.citationStyle ?? "apa",
-              });
-              saved = await client.updatePost(item.postId, payload);
+              const requestedSlug =
+                sharedSlug && normalizeSharedSlug(existing.slug) !== sharedSlug
+                  ? sharedSlug
+                  : undefined;
+              const updated = await updatePostWithSlugFallback(
+                client,
+                item.postId,
+                existing,
+                (nextSlug) =>
+                  buildUpdatePayload(existing, {
+                    title: String(input?.title ?? ""),
+                    ...(input?.summary !== undefined
+                      ? { summary: input.summary }
+                      : {}),
+                    body: prepared.body,
+                    status: "draft",
+                    tags: Array.isArray(input?.tags) ? input.tags : [],
+                    ...(nextSlug ? { slug: nextSlug } : {}),
+                    hasPublishedAt: Boolean(input?.hasPublishedAt),
+                    publishedAt: input?.publishedAt ?? null,
+                    bibliography: input?.bibliography ?? null,
+                    citationStyle: input?.citationStyle ?? "apa",
+                  }),
+                {
+                  requestedSlug,
+                  forLivePublish: false,
+                  title: input?.title,
+                },
+              );
+              saved = updated.post;
             }
             const enriched = enrichPost(saved);
             const working = effectiveWorkingPost(enriched);
@@ -7143,6 +7484,7 @@ function registerIpcHandlers() {
             return {
               siteUrl,
               ok: false,
+              offline: isNetworkFailure(error),
               error: formatSiteConnectionError(error),
             };
           }
@@ -7336,7 +7678,7 @@ function registerIpcHandlers() {
               ),
               draftUpdatedAt: null,
               syncState: fail ? "modified" : "synced",
-              ...(fail ? { offline: true } : {}),
+              ...(fail?.offline ? { offline: true } : {}),
             };
           })
         : succeeded.filter((r) => r.binding).map((r) => r.binding);
@@ -7356,6 +7698,7 @@ function registerIpcHandlers() {
           ok: r.ok,
           error: r.error,
           authInvalid: r.authInvalid,
+          ...(typeof r.offline === "boolean" ? { offline: r.offline } : {}),
           binding: r.binding,
           uploadedImageCount: r.uploadedImageCount,
           ...(isSingleSite && r.working
@@ -7512,12 +7855,14 @@ function registerIpcHandlers() {
       });
 
       let resolvedBlogPublicUrl = null;
-      let originSiteUrl = normalizeBaseUrlSafe(input?.originSiteUrl) || null;
+      const originSiteUrl = pickOriginBlogSiteUrl(
+        input?.originSiteUrl,
+        ...Object.keys(initialRecord.bindings ?? {}),
+      );
       for (const [bUrl, bEntry] of Object.entries(
         initialRecord.bindings ?? {},
       )) {
         if (isWechatSiteUrl(bUrl)) continue;
-        if (!originSiteUrl) originSiteUrl = bUrl;
         if (isLivePostStatus(bEntry?.status) && bEntry?.publicPath) {
           const p = String(bEntry.publicPath);
           resolvedBlogPublicUrl = /^https?:\/\//i.test(p)
@@ -7596,7 +7941,7 @@ function registerIpcHandlers() {
                     workspaceRoot,
                   )
               : undefined,
-            fetchImpl: createTimeoutFetch(20000),
+            fetchImpl: wechatTimeoutFetch,
           });
           results.push({
             siteUrl,
@@ -7607,6 +7952,7 @@ function registerIpcHandlers() {
             uploadedImageCount: pushed.uploadedImageCount,
             uploadedAssets: pushed.uploadedAssets,
           });
+          invalidateWechatListCache(siteUrl);
         } catch (error) {
           const permissionDenied = Boolean(error?.details?.permissionDenied);
           if (isAuthFailure(error)) {
@@ -7622,6 +7968,7 @@ function registerIpcHandlers() {
             results.push({
               siteUrl,
               ok: false,
+              offline: isNetworkFailure(error),
               permissionDenied,
               error: formatSiteConnectionError(error),
             });
@@ -7709,7 +8056,7 @@ function registerIpcHandlers() {
             ),
             draftUpdatedAt: null,
             syncState: fail ? "modified" : "synced",
-            ...(fail ? { offline: true } : {}),
+            ...(fail?.offline ? { offline: true } : {}),
           };
         },
       );
@@ -7726,6 +8073,7 @@ function registerIpcHandlers() {
           ...(r.skipped ? { skipped: true, reason: r.reason } : {}),
           ...(r.error ? { error: r.error } : {}),
           ...(r.authInvalid ? { authInvalid: true } : {}),
+          ...(typeof r.offline === "boolean" ? { offline: r.offline } : {}),
           ...(r.permissionDenied ? { permissionDenied: true } : {}),
           ...(r.binding ? { binding: r.binding } : {}),
           ...(typeof r.uploadedImageCount === "number"
@@ -7923,6 +8271,9 @@ function registerIpcHandlers() {
         await runAuthedForSite(siteUrl, ({ client }) =>
           client.archivePost(postId),
         );
+        if (isWechatSiteUrl(siteUrl)) {
+          invalidateWechatListCache(siteUrl);
+        }
         recordArchivedPostKey(siteUrl, postId);
       } catch (error) {
         errors.push({
@@ -8255,6 +8606,9 @@ function registerIpcHandlers() {
         : null;
     return runAuthedForSite(targetSiteUrl, async ({ conn, client }) => {
       const result = await client.archivePost(postId);
+      if (isWechatSiteUrl(conn.baseUrl)) {
+        invalidateWechatListCache(conn.baseUrl);
+      }
       recordArchivedPostKey(conn.baseUrl, postId);
       if (localFilePath) {
         try {
