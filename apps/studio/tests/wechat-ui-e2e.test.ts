@@ -144,15 +144,47 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     expect(bounds.height).toBe(44);
   });
 
-  it("enforces PublishModal OpenAPI direct/mass UI, zero quota bar, and mixed blog+WeChat hints", async () => {
+  it("uses single-site radio selection in PublishModal and embeds WeChat preview, settings, bundle composer, and history tabs", async () => {
+    (window as unknown as { studio: Record<string, unknown> }).studio = {
+      listWechatBundles: vi.fn().mockResolvedValue({ ok: true, bundles: [] }),
+      listWechatTags: vi.fn().mockResolvedValue({ ok: true, tags: [] }),
+      getWechatMassStatus: vi.fn(),
+    };
+
     const wrapper = mount(PublishModal, {
+      attachTo: document.body,
       props: {
         open: true,
         postTitle: "Welch's t 检验",
+        postDocId: "doc_w1",
+        postBody: "检验统计量 $t$ 与正文。",
         initialWechatMeta: { theme: "lapis", author: "作者A", footnoteLinks: true },
         sites: [BLOG_SITE, WECHAT_OPENAPI_SITE],
         selectedSiteUrls: [BLOG_SITE.url, WECHAT_OPENAPI_SITE.url],
         siteBindings: [],
+        posts: [
+          {
+            key: "doc_w1",
+            docId: "doc_w1",
+            siteUrl: null,
+            targetSites: [WECHAT_OPENAPI_SITE.url],
+            siteBindings: [],
+            slug: "welch",
+            title: "Welch's t 检验",
+            summary: "",
+            body: "检验统计量 $t$ 与正文。",
+            status: "draft",
+            tags: [],
+            publishedAt: null,
+            updatedAt: "2026-12-26T00:00:00.000Z",
+            translationStatus: "missing",
+            publicPath: "",
+            localFilePath: "/tmp/welch.md",
+            localFilename: "welch.md",
+            syncState: "local-only",
+          },
+        ],
+        hasPost: true,
         currentStatus: "draft",
         currentPublishedAt: null,
         hasUnpublishedDraft: false,
@@ -162,61 +194,78 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     });
     await flushPromises();
 
-    const text = wrapper.text();
-    expect(text).not.toContain("API 今日剩余额度");
-    expect(text).not.toContain("同步草稿箱");
-    expect(text).toContain("直接发表");
-    expect(text).toContain("群发推送");
-    expect(text).toContain("（仅博客站点生效）");
-    expect(text).toContain("主题：青金科技");
-    expect(text).toContain("作者：作者A");
+    // 1. Single-site radio buttons (no checkboxes); defaults to BLOG_SITE without WeChat disclaimers
+    const radios = wrapper.findAll('.publish-site-row input[type="radio"]');
+    expect(radios).toHaveLength(2);
+    expect(wrapper.findAll('.publish-site-row input[type="checkbox"]')).toHaveLength(0);
+    expect((radios[0]!.element as HTMLInputElement).checked).toBe(true);
+    expect((radios[1]!.element as HTMLInputElement).checked).toBe(false);
+    expect(wrapper.text()).not.toContain("（仅博客站点生效）");
+    expect(wrapper.text()).not.toContain("API 今日剩余额度");
+    expect(wrapper.find(".wechat-phone-frame").exists()).toBe(false);
 
-    // Switching blog schedule mode to custom mentions WeChat immediate submit behavior
-    const scheduleBtn = wrapper
-      .findAll("button")
-      .find((b) => b.text().trim() === "指定 / 定时");
-    expect(scheduleBtn).toBeTruthy();
-    await scheduleBtn!.trigger("click");
-    expect(wrapper.text()).toContain("公众号不支持定时接口");
-
-    // Clicking settings button opens preview without mutating config
-    const settingsBtn = wrapper
-      .findAll("button")
-      .find((b) => b.text().trim() === "样式与文章设置");
-    expect(settingsBtn).toBeTruthy();
-    await settingsBtn!.trigger("click");
-    expect(wrapper.emitted("open-wechat-preview")).toBeTruthy();
-
-    // Default mode is freepublish and submits directly
+    // Submitting Blog emits only [BLOG_SITE.url]
     await wrapper.find("form").trigger("submit");
-    const submits = wrapper.emitted("submit");
-    expect(submits).toHaveLength(1);
-    expect(submits![0]![0]).toMatchObject({
-      siteUrls: [BLOG_SITE.url, WECHAT_OPENAPI_SITE.url],
+    expect(wrapper.emitted("submit")?.[0]?.[0]).toMatchObject({
+      siteUrls: [BLOG_SITE.url],
+      status: "published",
+    });
+
+    // 2. Selecting WeChat expands wide panel with 3 tabs + inline preview/settings
+    await radios[1]!.setValue(true);
+    await flushPromises();
+    expect(wrapper.find(".publish-modal-card").classes()).toContain("is-wechat-wide");
+    expect(wrapper.text()).toContain("单篇发布");
+    expect(wrapper.text()).toContain("多图文编排");
+    expect(wrapper.text()).toContain("发刊记录与数据");
+    expect(wrapper.find(".wechat-phone-frame").exists()).toBe(true);
+    expect(wrapper.text()).toContain("直接发表");
+    expect(wrapper.text()).toContain("群发推送");
+
+    // Default mode is freepublish and submits only [WECHAT_OPENAPI_SITE.url]
+    await wrapper.find("form.publish-wechat-form").trigger("submit");
+    expect(wrapper.emitted("submit")?.[1]?.[0]).toMatchObject({
+      siteUrls: [WECHAT_OPENAPI_SITE.url],
       wechatPublishMode: "freepublish",
       wechatSendIgnoreReprint: false,
     });
 
     // Mass-send mode requires explicit confirmation checkbox
     const massBtn = wrapper
-      .findAll("button")
+      .findAll(".publish-wechat-form button")
       .find((b) => b.text().trim() === "群发推送");
     await massBtn!.trigger("click");
-    const submitBtn = wrapper.find('button[type="submit"]');
+    const submitBtn = wrapper.find('.publish-wechat-form button[type="submit"]');
     expect(submitBtn.classes()).toContain("btn-danger");
     expect((submitBtn.element as HTMLButtonElement).disabled).toBe(true);
 
     const massConfirmCheckbox = wrapper
-      .findAll('input[type="checkbox"]')
+      .findAll('.publish-wechat-form input[type="checkbox"]')
       .find((c) => c.element.parentElement?.textContent?.includes("同意立即群发"));
     await massConfirmCheckbox!.setValue(true);
     expect((submitBtn.element as HTMLButtonElement).disabled).toBe(false);
 
-    await wrapper.find("form").trigger("submit");
-    expect(wrapper.emitted("submit")!.length).toBe(2);
-    expect(wrapper.emitted("submit")![1]![0]).toMatchObject({
+    await wrapper.find("form.publish-wechat-form").trigger("submit");
+    expect(wrapper.emitted("submit")?.[2]?.[0]).toMatchObject({
+      siteUrls: [WECHAT_OPENAPI_SITE.url],
       wechatPublishMode: "mass",
     });
+
+    // 3. Clicking 多图文编排 & 发刊记录与数据 renders embedded WechatBundleModal tabs
+    const bundleTab = wrapper
+      .findAll('[role="tab"]')
+      .find((b) => b.text().trim() === "多图文编排");
+    await bundleTab!.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".wechat-bundle-embedded").exists()).toBe(true);
+    expect(wrapper.find(".wechat-bundle-account-select").exists()).toBe(false);
+
+    const historyTab = wrapper
+      .findAll('[role="tab"]')
+      .find((b) => b.text().trim() === "发刊记录与数据");
+    await historyTab!.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".wechat-bundle-history").exists()).toBe(true);
 
     wrapper.unmount();
   });
@@ -1010,7 +1059,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     wrapper.unmount();
   });
 
-  it("unchecks already-published WeChat sites by default and marks republish/draft-copy actions explicitly", async () => {
+  it("prefers unpublished blog site by default and marks republish/draft-copy actions explicitly when selecting a published WeChat site", async () => {
     const publishedWxBinding = {
       siteUrl: WECHAT_OPENAPI_SITE.url,
       siteAlias: "测试认证号",
@@ -1027,11 +1076,13 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       remoteKind: "published" as const,
     };
 
-    // 1. Blog + already-published WeChat: auto-checks ONLY blog site
+    // 1. Blog + already-published WeChat: defaults to blog site
     const multiModal = mount(PublishModal, {
+      attachTo: document.body,
       props: {
         open: true,
         postTitle: "已发双端文章",
+        postBody: "正文内容。",
         sites: [BLOG_SITE, WECHAT_OPENAPI_SITE],
         selectedSiteUrls: [BLOG_SITE.url, WECHAT_OPENAPI_SITE.url],
         siteBindings: [
@@ -1051,6 +1102,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
           },
           publishedWxBinding,
         ],
+        hasPost: true,
         currentStatus: "published",
         currentPublishedAt: "2026-12-20T00:00:00.000Z",
         hasUnpublishedDraft: true,
@@ -1059,31 +1111,36 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       },
     });
     await flushPromises();
-    const checkboxes = multiModal.findAll('.publish-site-row input[type="checkbox"]');
-    expect((checkboxes[0]!.element as HTMLInputElement).checked).toBe(true);
-    expect((checkboxes[1]!.element as HTMLInputElement).checked).toBe(false);
+    const radios = multiModal.findAll('.publish-site-row input[type="radio"]');
+    expect((radios[0]!.element as HTMLInputElement).checked).toBe(true);
+    expect((radios[1]!.element as HTMLInputElement).checked).toBe(false);
     expect(multiModal.text()).toContain("重新发表（新建）");
     expect(multiModal.text()).not.toContain("微信不支持修改已发正文");
 
-    // Explicitly checking WeChat reveals republish warning & mass-new label
-    await checkboxes[1]!.setValue(true);
+    // Explicitly selecting WeChat radio shows inline preview + immutable pill + draft copy + republish warning
+    await radios[1]!.setValue(true);
     await flushPromises();
+    expect(multiModal.text()).toContain("已发表 · 正文不可原地修改");
+    expect(multiModal.text()).toContain("新建草稿副本");
     expect(multiModal.text()).toContain("微信不支持修改已发正文");
     const massBtn = multiModal
-      .findAll("button")
+      .findAll(".publish-wechat-form button")
       .find((b) => b.text().trim() === "群发推送");
     await massBtn!.trigger("click");
     expect(multiModal.text()).toContain("重新群发（新建）");
     multiModal.unmount();
 
-    // 2. WeChat-only already-published post stays unchecked by default
+    // 2. WeChat-only already-published post selects the only authed site and shows republish warning + bundle/history tabs
     const wxOnlyModal = mount(PublishModal, {
+      attachTo: document.body,
       props: {
         open: true,
         postTitle: "仅公众号已发文章",
+        postBody: "正文内容。",
         sites: [WECHAT_OPENAPI_SITE],
         selectedSiteUrls: [WECHAT_OPENAPI_SITE.url],
         siteBindings: [publishedWxBinding],
+        hasPost: true,
         currentStatus: "published",
         currentPublishedAt: "2026-12-20T00:00:00.000Z",
         hasUnpublishedDraft: false,
@@ -1092,11 +1149,14 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       },
     });
     await flushPromises();
-    const onlyCb = wxOnlyModal.find('.publish-site-row input[type="checkbox"]');
-    expect((onlyCb.element as HTMLInputElement).checked).toBe(false);
+    const onlyRadio = wxOnlyModal.find('.publish-site-row input[type="radio"]');
+    expect((onlyRadio.element as HTMLInputElement).checked).toBe(true);
+    expect(wxOnlyModal.text()).toContain("微信不支持修改已发正文");
+    expect(wxOnlyModal.text()).toContain("多图文编排");
+    expect(wxOnlyModal.text()).toContain("发刊记录与数据");
     wxOnlyModal.unmount();
 
-    // 3. WechatPreviewModal shows immutable status pill, draft-copy button, and omits draft-only quick preview
+    // 3. Standalone WechatPreviewModal still works when mounted directly
     const previewModal = mount(WechatPreviewModal, {
       attachTo: document.body,
       props: {

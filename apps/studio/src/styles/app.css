@@ -1748,7 +1748,61 @@ textarea {
 
 .publish-modal-card {
   width: 100%;
-  max-width: 500px;
+  max-width: 520px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.publish-modal-card.is-wechat-wide {
+  max-width: 980px;
+}
+
+.publish-site-selector-wrap {
+  padding: 14px 18px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.publish-modal-card.is-wechat-wide .publish-site-selector-wrap {
+  border-bottom: 1px solid var(--border);
+}
+
+.publish-site-list.is-compact {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 6px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.publish-wechat-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.publish-step-host,
+.publish-wechat-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wechat-preview-embedded-backdrop,
+.wechat-preview-embedded,
+.wechat-bundle-embedded-host,
+.wechat-bundle-embedded {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .publish-modal-subtitle {
@@ -1761,6 +1815,9 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .publish-section-head {

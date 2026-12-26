@@ -230,26 +230,7 @@
     </template>
 
     <template #topbar-right>
-      <button
-        v-if="authedWechatSites.length > 0"
-        class="btn btn-quiet btn-sm topbar-wechat-btn"
-        :class="{ active: wechatBundleOpen }"
-        type="button"
-        :title="t('posts.wechatBundleTitle')"
-        @click="openWechatBundleModal()"
-      >
-        <span>{{ t("posts.wechatBundleBtn") }}</span>
-      </button>
       <template v-if="hasActiveDoc">
-        <button
-          class="btn btn-quiet btn-sm topbar-wechat-btn"
-          :class="{ active: wechatPreviewOpen }"
-          type="button"
-          :title="t('posts.wechatPreviewTitle')"
-          @click="openWechatPreviewModal()"
-        >
-          <span>{{ t("posts.wechatPreviewBtn") }}</span>
-        </button>
         <button
           class="btn btn-quiet btn-sm topbar-wechat-btn"
           :class="{ active: exportModalOpen }"
@@ -297,6 +278,16 @@
           {{ publishActionLabel }}
         </button>
       </template>
+      <button
+        v-else-if="authedWechatSites.length > 0"
+        class="btn btn-primary btn-sm"
+        type="button"
+        :disabled="pushingRemote"
+        :title="t('posts.publishBtnTitle')"
+        @click="openPublishModal()"
+      >
+        {{ t("posts.publishBtn") }}
+      </button>
     </template>
 
     <template #banner>
@@ -761,15 +752,6 @@
           {{ t("posts.publishEllipsis") }}
         </button>
         <button
-          v-if="authedWechatSites.length > 0"
-          class="context-menu-item"
-          type="button"
-          role="menuitem"
-          @click="addContextItemToWechatBundle(contextMenu.item)"
-        >
-          {{ t("posts.addToWechatBundle") }}
-        </button>
-        <button
           v-if="
             contextMenu.item.syncState === 'remote-only' &&
             contextMenu.item.siteUrl &&
@@ -1108,12 +1090,21 @@
 
       <PublishModal
         :open="publishModalOpen"
-        :post-title="publishModalTarget?.title ?? draft.title"
-        :initial-wechat-meta="publishModalTarget?.wechatMeta ?? draft.wechatMeta"
+        :post-title="publishModalTarget?.title ?? ''"
+        :post-doc-id="publishModalTarget?.docId ?? null"
+        :post-body="publishModalTarget?.body ?? ''"
+        :post-bibliography="publishModalTarget?.bibliography ?? ''"
+        :post-citation-style="publishModalTarget?.citationStyle ?? 'apa'"
+        :post-base-url="publishModalOriginBlogUrl"
+        :post-local-file-path="publishModalTarget?.localFilePath ?? null"
+        :initial-wechat-meta="publishModalTarget?.wechatMeta ?? null"
         :sites="config.sites"
         :site-statuses="siteStatuses"
         :selected-site-urls="publishModalTarget?.targetSites ?? []"
         :site-bindings="publishModalTarget?.siteBindings ?? []"
+        :posts="posts"
+        :has-post="Boolean(publishModalTarget)"
+        :syncing-wechat-draft="syncingWechatPreviewDraft"
         :focus-site-url="publishModalTarget?.focusSiteUrl ?? null"
         :current-status="publishModalTarget?.status ?? draft.status"
         :current-exclude-from-rss="
@@ -1142,39 +1133,9 @@
         @discard-draft="onPublishModalDiscardDraft"
         @revert-to-draft="onPublishModalRevertToDraft"
         @add-site="onAddSiteFromModal"
-        @open-wechat-preview="onOpenWechatPreviewFromPublish"
-        @open-wechat-bundle="onOpenWechatBundleFromPublish"
-      />
-
-      <WechatBundleModal
-        :open="wechatBundleOpen"
-        :wechat-sites="authedWechatSites"
-        :posts="posts"
-        :initial-site-url="wechatBundleSeedSiteUrl"
-        :initial-doc-id="wechatBundleSeedDocId"
-        @close="wechatBundleOpen = false"
-        @updated="refreshList(true, true)"
-        @toast="(m, k) => emit('toast', m, k)"
-      />
-
-      <WechatPreviewModal
-        :open="wechatPreviewOpen"
-        :title="wechatPreviewDoc.title"
-        :body="wechatPreviewDoc.body"
-        :bibliography="wechatPreviewDoc.bibliography"
-        :citation-style="wechatPreviewDoc.citationStyle"
-        :base-url="wechatPreviewDoc.baseUrl"
-        :local-file-path="wechatPreviewDoc.localFilePath"
-        :initial-wechat-meta="wechatPreviewDoc.wechatMeta"
-        :wechat-sites="authedWechatSites"
-        :site-bindings="wechatPreviewDoc.siteBindings"
-        :has-wechat-sites="hasWechatSites"
-        :syncing-draft="syncingWechatPreviewDraft"
-        :from-publish-modal="wechatPreviewFromPublish"
-        @close="closeWechatPreviewModal"
         @update:wechat-meta="onWechatPreviewMetaChange"
-        @sync-draft="onSyncWechatDraftFromPreview"
-        @open-publish="onPublishFromWechatPreview"
+        @sync-wechat-draft="onSyncWechatDraftFromPreview"
+        @bundle-updated="refreshList(true, true)"
         @toast="(m, k) => emit('toast', m, k)"
       />
 
@@ -1254,10 +1215,8 @@ import CrepeEditor, {
 import EditorFindBar from "./EditorFindBar.vue";
 import ExportModal from "./ExportModal.vue";
 import MarkdownSourceEditor from "./MarkdownSourceEditor.vue";
-import WechatBundleModal from "./WechatBundleModal.vue";
 import PublishModal from "./PublishModal.vue";
 import ReferencesPanel from "./ReferencesPanel.vue";
-import WechatPreviewModal from "./WechatPreviewModal.vue";
 import WorkspaceShell from "./WorkspaceShell.vue";
 import { t } from "../i18n";
 import { renderStudioPostForWechat } from "../utils/wechat-preview";
@@ -1607,12 +1566,7 @@ const contextMenu = ref<{
 const publishModalOpen = ref(false);
 const publishModalTarget = ref<PublishTarget | null>(null);
 const publishModalResults = ref<PublishMultiSiteResult[] | null>(null);
-const wechatPreviewOpen = ref(false);
-const wechatPreviewFromPublish = ref(false);
 const syncingWechatPreviewDraft = ref(false);
-const wechatBundleOpen = ref(false);
-const wechatBundleSeedDocId = ref<string | null>(null);
-const wechatBundleSeedSiteUrl = ref<string | null>(null);
 const exportModalOpen = ref(false);
 const exportModalTarget = ref<PublishTarget | null>(null);
 let addSiteSource: "picker" | "modal" | null = null;
@@ -1744,38 +1698,16 @@ const activePrimarySiteUrl = computed(() => {
   return nonWechatBinding?.siteUrl || "";
 });
 
-const wechatPreviewDoc = computed(() => {
-  const t = publishModalTarget.value;
-  if (wechatPreviewFromPublish.value && t && !t.isActive) {
-    const originBlog =
-      (t.siteUrl && !isWechatSiteUrl(t.siteUrl) ? t.siteUrl : "") ||
-      t.siteBindings.find((b) => !isWechatSiteUrl(b.siteUrl))?.siteUrl ||
-      "";
-    return {
-      isActive: false,
-      docId: t.docId ?? null,
-      localFilePath: t.localFilePath ?? null,
-      title: t.title,
-      body: t.body,
-      bibliography: t.bibliography,
-      citationStyle: t.citationStyle,
-      baseUrl: originBlog,
-      siteBindings: t.siteBindings,
-      wechatMeta: t.wechatMeta ?? null,
-    };
+const publishModalOriginBlogUrl = computed(() => {
+  const target = publishModalTarget.value;
+  if (!target) return null;
+  if (target.siteUrl && !isWechatSiteUrl(target.siteUrl)) {
+    return target.siteUrl;
   }
-  return {
-    isActive: true,
-    docId: draft.docId || null,
-    localFilePath: draft.localFilePath,
-    title: draft.title,
-    body: draft.body,
-    bibliography: draft.bibliography,
-    citationStyle: draft.citationStyle,
-    baseUrl: activePrimarySiteUrl.value,
-    siteBindings: draft.siteBindings,
-    wechatMeta: draft.wechatMeta ?? null,
-  };
+  const blogBinding = target.siteBindings.find(
+    (b) => !isWechatSiteUrl(b.siteUrl),
+  );
+  return blogBinding?.siteUrl || activePrimarySiteUrl.value || null;
 });
 
 function resolveWechatThemeForSites(
@@ -2693,8 +2625,6 @@ function resetEditorState() {
   publishModalOpen.value = false;
   publishModalTarget.value = null;
   publishModalResults.value = null;
-  wechatPreviewOpen.value = false;
-  wechatPreviewFromPublish.value = false;
   savePendingAfterFlight = false;
   docSession += 1;
   selectToken += 1;
@@ -2739,8 +2669,6 @@ function resetEditorState() {
   draft.localFilePath = null;
   draft.wechatMeta = null;
   draft.dirty = false;
-  wechatPreviewOpen.value = false;
-  wechatPreviewFromPublish.value = false;
 }
 
 function shortFilename(filePath: string) {
@@ -3591,8 +3519,6 @@ function loadDraftFromItem(
   publishModalOpen.value = false;
   publishModalTarget.value = null;
   publishModalResults.value = null;
-  wechatPreviewOpen.value = false;
-  wechatPreviewFromPublish.value = false;
   savePendingAfterFlight = false;
   hasActiveDoc.value = true;
   activeKey.value = item.key;
@@ -3891,7 +3817,6 @@ function openFindBar() {
   if (
     !hasActiveDoc.value ||
     publishModalOpen.value ||
-    wechatPreviewOpen.value ||
     historyPreviewEntry.value
   ) {
     return;
@@ -4648,11 +4573,13 @@ async function openPublishModal(
       : hasActiveDoc.value
         ? buildActivePublishTarget()
         : null;
-    if (!target) return;
-    publishModalTarget.value = {
-      ...target,
-      focusSiteUrl: options?.siteUrl ?? null,
-    };
+    if (!target && (explicitItem || authedWechatSites.value.length === 0)) return;
+    publishModalTarget.value = target
+      ? {
+          ...target,
+          focusSiteUrl: options?.siteUrl ?? null,
+        }
+      : null;
     publishModalResults.value = null;
     publishModalOpen.value = true;
   } catch (err) {
@@ -4667,43 +4594,11 @@ function closePublishModal() {
   publishModalOpen.value = false;
   publishModalTarget.value = null;
   publishModalResults.value = null;
-  wechatPreviewOpen.value = false;
-  wechatPreviewFromPublish.value = false;
-}
-
-function openWechatPreviewModal() {
-  if (!hasActiveDoc.value) return;
-  syncLiveEditor();
-  wechatPreviewFromPublish.value = false;
-  wechatPreviewOpen.value = true;
 }
 
 const linkableLocalPosts = computed(() =>
   posts.value.filter((p) => Boolean(p.docId && p.localFilePath)),
 );
-
-function openWechatBundleModal(options?: {
-  docId?: string | null;
-  siteUrl?: string | null;
-}) {
-  if (hasActiveDoc.value) {
-    syncLiveEditor();
-  }
-  wechatBundleSeedDocId.value = options?.docId ?? null;
-  wechatBundleSeedSiteUrl.value = options?.siteUrl ?? null;
-  wechatBundleOpen.value = true;
-}
-
-function addContextItemToWechatBundle(item: StudioPostItem) {
-  contextMenu.value = null;
-  openWechatBundleModal({ docId: item.docId || item.key });
-}
-
-function onOpenWechatBundleFromPublish() {
-  const seedId = publishModalTarget.value?.docId || draft.docId || activeKey.value || null;
-  publishModalOpen.value = false;
-  openWechatBundleModal({ docId: seedId });
-}
 
 async function promptLinkRemoteWechatPost(remoteItem: StudioPostItem) {
   contextMenu.value = null;
@@ -4736,14 +4631,6 @@ async function promptLinkRemoteWechatPost(remoteItem: StudioPostItem) {
   await refreshList(true, true);
 }
 
-function closeWechatPreviewModal() {
-  wechatPreviewOpen.value = false;
-  if (wechatPreviewFromPublish.value && !publishModalOpen.value) {
-    wechatPreviewFromPublish.value = false;
-    publishModalTarget.value = null;
-  }
-}
-
 function persistWechatMetaForDoc(
   docId: string | null,
   localFilePath: string | null,
@@ -4771,13 +4658,13 @@ function persistWechatMetaForDoc(
 }
 
 function onWechatPreviewMetaChange(nextMeta: PostWechatMeta) {
-  const previewDoc = wechatPreviewDoc.value;
-  if (previewDoc.isActive) {
+  const target = publishModalTarget.value;
+  if (!target || target.isActive) {
     if (!hasActiveDoc.value) return;
     draft.wechatMeta = nextMeta;
-    if (publishModalTarget.value?.isActive) {
+    if (target?.isActive) {
       publishModalTarget.value = {
-        ...publishModalTarget.value,
+        ...target,
         wechatMeta: nextMeta,
       };
     }
@@ -4789,17 +4676,15 @@ function onWechatPreviewMetaChange(nextMeta: PostWechatMeta) {
     scheduleWechatAutoSync();
     return;
   }
-  if (publishModalTarget.value) {
-    publishModalTarget.value = {
-      ...publishModalTarget.value,
-      wechatMeta: nextMeta,
-    };
-    persistWechatMetaForDoc(
-      publishModalTarget.value.docId ?? null,
-      publishModalTarget.value.localFilePath,
-      nextMeta,
-    );
-  }
+  publishModalTarget.value = {
+    ...target,
+    wechatMeta: nextMeta,
+  };
+  persistWechatMetaForDoc(
+    target.docId ?? null,
+    target.localFilePath,
+    nextMeta,
+  );
 }
 
 const exportModalBaseUrl = computed(() => {
@@ -4840,40 +4725,20 @@ function closeExportModal() {
   exportModalTarget.value = null;
 }
 
-function onOpenWechatPreviewFromPublish() {
-  wechatPreviewFromPublish.value = true;
-  publishModalOpen.value = false;
-  wechatPreviewOpen.value = true;
-}
-
-function onPublishFromWechatPreview(meta: PostWechatMeta) {
-  onWechatPreviewMetaChange(meta);
-  if (wechatPreviewFromPublish.value && publishModalTarget.value) {
-    wechatPreviewOpen.value = false;
-    wechatPreviewFromPublish.value = false;
-    publishModalResults.value = null;
-    publishModalOpen.value = true;
-    return;
-  }
-  wechatPreviewOpen.value = false;
-  wechatPreviewFromPublish.value = false;
-  void openPublishModal();
-}
-
 async function onSyncWechatDraftFromPreview(payload: {
   siteUrl: string;
   wechatMeta: PostWechatMeta;
 }) {
   if (syncingWechatPreviewDraft.value || pushingRemote.value) return;
-  const previewDoc = wechatPreviewDoc.value;
   onWechatPreviewMetaChange(payload.wechatMeta);
 
-  const isTargetingActive = previewDoc.isActive;
+  const currentTarget = publishModalTarget.value;
+  const isTargetingActive = !currentTarget || currentTarget.isActive;
   const target = isTargetingActive
     ? hasActiveDoc.value
       ? buildActivePublishTarget()
       : null
-    : publishModalTarget.value;
+    : currentTarget;
   if (!target || !validateTargetForPublish(target)) return;
 
   syncingWechatPreviewDraft.value = true;
@@ -7361,7 +7226,6 @@ function onGlobalKeyDown(event: KeyboardEvent) {
     if (
       !hasActiveDoc.value ||
       publishModalOpen.value ||
-      wechatPreviewOpen.value ||
       historyPreviewEntry.value
     ) {
       return;
@@ -7389,7 +7253,6 @@ function onGlobalKeyDown(event: KeyboardEvent) {
     if (
       !hasActiveDoc.value ||
       publishModalOpen.value ||
-      wechatPreviewOpen.value ||
       historyPreviewEntry.value
     ) {
       return;

@@ -418,6 +418,10 @@ export const en: Record<MessageKey, string> = {
   // PublishModal
   "publish.title": "Publish Settings",
   "publish.sites": "Target sites",
+  "publish.wechatTabSingle": "Single post",
+  "publish.wechatTabBundle": "Multi-post bundle",
+  "publish.wechatTabHistory": "History & Stats",
+  "publish.selectSiteHint": "Select a target site above to configure its publish settings.",
   "publish.selectedCount": "({checked} / {total} selected)",
   "publish.noSites":
     "No blog sites connected yet. Add one to publish or sync across multiple sites.",

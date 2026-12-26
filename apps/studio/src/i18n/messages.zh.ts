@@ -417,6 +417,10 @@ export const zh = {
   // PublishModal
   "publish.title": "发布设置",
   "publish.sites": "发布站点",
+  "publish.wechatTabSingle": "单篇发布",
+  "publish.wechatTabBundle": "多图文编排",
+  "publish.wechatTabHistory": "发刊记录与数据",
+  "publish.selectSiteHint": "请先选择一个目标发布站点，再填写对应发布设置。",
   "publish.selectedCount": "（已选 {checked} / {total}）",
   "publish.noSites":
     "当前还没有已连接的博客站点。添加站点后即可一键发布或同步到多个站点。",

@@ -3030,11 +3030,11 @@ describe("App offline and multi-site mount flows", () => {
     await publishMenuItem!.trigger("click");
     await flushPromises();
 
-    const checkbox = activeWrapper.find<HTMLInputElement>(
-      '.publish-site-row input[type="checkbox"]',
+    const radio = activeWrapper.find<HTMLInputElement>(
+      '.publish-site-row input[type="radio"]',
     );
-    expect(checkbox.exists()).toBe(true);
-    await checkbox.setValue(true);
+    expect(radio.exists()).toBe(true);
+    await radio.setValue(true);
     await flushPromises();
 
     await activeWrapper.find('form button[type="submit"]').trigger("submit");

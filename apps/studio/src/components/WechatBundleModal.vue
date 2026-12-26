@@ -453,7 +453,6 @@
             </div>
           </div>
 
-          <!-- TAB 2: HISTORY & STATS -->
           <div v-else class="wechat-bundle-history">
             <div v-if="bundles.length === 0" class="muted" style="padding: 16px 0">
               {{ t("wechatBundle.historyEmpty") }}
