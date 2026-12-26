@@ -6,7 +6,7 @@
   >
     <div
       class="modal-card publish-modal-card"
-      :class="{ 'is-wechat-wide': isWechatSelected }"
+      :class="{ 'is-split-layout': hasSplitLayout }"
       role="dialog"
       aria-modal="true"
       aria-labelledby="publish-modal-title"
@@ -34,65 +34,86 @@
         </button>
       </div>
 
-      <!-- Step 1: Single-site target selector -->
-      <div class="publish-site-selector-wrap">
-        <div class="publish-section-head">
-          <label class="field-label" style="margin: 0">
-            {{ t("publish.sites") }}
-          </label>
-          <button
-            class="btn btn-quiet btn-xs"
-            type="button"
-            :disabled="submitting"
-            @click="emit('add-site')"
-          >
-            {{ t("common.addSite") }}
-          </button>
-        </div>
-
-        <div v-if="postCapableSites.length === 0" class="publish-empty-sites">
-          <div class="muted" style="font-size: 12px; line-height: 1.5">
-            {{ t("publish.noSites") }}
+      <div class="publish-split-body">
+        <div class="publish-site-rail">
+          <div class="publish-section-head">
+            <label class="field-label" style="margin: 0">
+              {{ t("publish.sites") }}
+            </label>
+            <button
+              class="btn btn-quiet btn-xs"
+              type="button"
+              :disabled="submitting"
+              @click="emit('add-site')"
+            >
+              {{ t("common.addSite") }}
+            </button>
           </div>
-          <button
-            class="btn btn-primary btn-sm"
-            type="button"
-            :disabled="submitting"
-            @click="emit('add-site')"
-          >
-            {{ t("common.addSite") }}
-          </button>
-        </div>
 
-        <div
-          v-else
-          class="publish-site-list"
-          :class="{ 'is-compact': isWechatSelected }"
-          role="radiogroup"
-          :aria-label="t('publish.sites')"
-        >
+          <div v-if="postCapableSites.length === 0" class="publish-empty-sites">
+            <div class="muted" style="font-size: 12px; line-height: 1.5">
+              {{ t("publish.noSites") }}
+            </div>
+            <button
+              class="btn btn-primary btn-sm"
+              type="button"
+              :disabled="submitting"
+              @click="emit('add-site')"
+            >
+              {{ t("common.addSite") }}
+            </button>
+          </div>
+
           <div
-            v-for="site in postCapableSites"
-            :key="site.url"
-            class="publish-site-row"
-            :class="{
-              checked: selectedSiteUrl === site.url,
-              disabled: site.authType === 'none',
-              'has-error': Boolean(siteError(site.url)),
-            }"
+            v-else
+            class="publish-site-list"
+            role="radiogroup"
+            :aria-label="t('publish.sites')"
           >
-            <label class="publish-site-check">
-              <input
-                type="radio"
-                name="publish-target-site"
-                :value="site.url"
-                :checked="selectedSiteUrl === site.url"
-                :disabled="submitting || site.authType === 'none'"
-                @change="selectSite(site.url)"
-              />
-              <div class="publish-site-info">
-                <div class="publish-site-name">
-                  <span>{{ siteDisplayName(site.url, site.alias) }}</span>
+            <div
+              v-for="site in postCapableSites"
+              :key="site.url"
+              class="publish-site-row"
+              :class="{
+                checked: selectedSiteUrl === site.url,
+                disabled: site.authType === 'none',
+                'has-error': Boolean(siteError(site.url)),
+              }"
+              @click="onSiteRowClick(site)"
+            >
+              <label class="publish-site-check">
+                <input
+                  type="radio"
+                  name="publish-target-site"
+                  :value="site.url"
+                  :checked="selectedSiteUrl === site.url"
+                  :disabled="submitting || site.authType === 'none'"
+                  @change="selectSite(site.url)"
+                />
+                <div class="publish-site-info">
+                  <div class="publish-site-name">
+                    <span class="publish-site-title">{{ siteDisplayName(site.url, site.alias) }}</span>
+                    <span
+                      v-if="!hasSplitLayout && !isWechatSiteUrl(site.url) && site.alias"
+                      class="muted publish-site-host"
+                    >
+                      {{ siteHostLabel(site.url) }}
+                    </span>
+                  </div>
+                  <div
+                    v-if="siteError(site.url)"
+                    class="publish-site-err"
+                  >
+                    {{ siteError(site.url) }}
+                    <template v-if="sitePermissionDenied(site.url)">
+                      {{ t("publish.wechatPersonalTip") }}
+                    </template>
+                  </div>
+                </div>
+              </label>
+
+              <div class="publish-site-right">
+                <template v-if="hasSplitLayout">
                   <span
                     v-if="isWechatSiteUrl(site.url)"
                     class="badge badge-wechat-site"
@@ -105,117 +126,105 @@
                   </span>
                   <span
                     v-else-if="site.alias"
-                    class="muted"
-                    style="font-size: 11px; font-weight: 400"
+                    class="muted publish-site-host"
                   >
                     {{ siteHostLabel(site.url) }}
                   </span>
-                </div>
-                <div
-                  v-if="siteError(site.url)"
-                  class="publish-site-err"
-                >
-                  {{ siteError(site.url) }}
-                  <template v-if="sitePermissionDenied(site.url)">
-                    {{ t("publish.wechatPersonalTip") }}
-                  </template>
-                </div>
+                </template>
+                <template v-if="site.authType === 'none'">
+                  <span class="badge badge-modified">{{ t("publish.needsAuth") }}</span>
+                  <button
+                    class="btn btn-quiet btn-xs"
+                    type="button"
+                    :disabled="submitting"
+                    @click.stop="reAuthSite(site)"
+                  >
+                    {{ t("common.signIn") }}
+                  </button>
+                </template>
+                <template v-else>
+                  <span
+                    v-if="isSiteOffline(site.url)"
+                    class="badge badge-modified"
+                    :title="siteStatusMap.get(site.url)?.remoteError || t('common.unreachable')"
+                  >
+                    {{ t("common.offline") }}
+                  </span>
+                  <span
+                    v-if="hasPost"
+                    class="badge"
+                    :class="siteActionBadgeClass(site.url)"
+                  >
+                    {{ siteActionLabel(site.url) }}
+                  </span>
+                </template>
               </div>
-            </label>
+            </div>
+          </div>
+        </div>
 
-            <div class="publish-site-right">
-              <template v-if="site.authType === 'none'">
-                <span class="badge badge-modified">{{ t("publish.needsAuth") }}</span>
+        <div class="publish-detail-pane">
+          <div v-if="!selectedSiteUrl" key="publish-none" class="publish-step-host">
+            <div class="modal-body publish-modal-body">
+              <div class="muted" style="font-size: 12.5px; line-height: 1.5">
+                {{ t("publish.selectSiteHint") }}
+              </div>
+            </div>
+            <div class="modal-footer publish-modal-footer">
+              <div class="publish-footer-left" />
+              <div class="publish-footer-right">
                 <button
-                  class="btn btn-quiet btn-xs"
+                  class="btn btn-sm"
                   type="button"
                   :disabled="submitting"
-                  @click="reAuthSite(site)"
+                  @click="onClose"
                 >
-                  {{ t("common.signIn") }}
+                  {{ t("common.cancel") }}
                 </button>
-              </template>
-              <template v-else>
+                <button
+                  class="btn btn-primary btn-sm"
+                  type="button"
+                  disabled
+                >
+                  {{ t("publish.selectSiteCta") }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <form
+            v-else-if="isBlogSelected"
+            key="publish-blog"
+            class="publish-blog-form"
+            @submit.prevent="onSubmit"
+          >
+            <div v-if="hasSplitLayout && selectedSiteEntry" class="publish-detail-header">
+              <div class="publish-detail-site-title">
+                <strong>{{ siteDisplayName(selectedSiteEntry.url, selectedSiteEntry.alias) }}</strong>
+                <span v-if="selectedSiteEntry.alias" class="muted" style="font-size: 12px">
+                  {{ siteHostLabel(selectedSiteEntry.url) }}
+                </span>
+              </div>
+              <div class="publish-detail-badges">
                 <span
-                  v-if="isSiteOffline(site.url)"
+                  v-if="isSiteOffline(selectedSiteEntry.url)"
                   class="badge badge-modified"
-                  :title="siteStatusMap.get(site.url)?.remoteError || t('common.unreachable')"
+                  :title="siteStatusMap.get(selectedSiteEntry.url)?.remoteError || t('common.unreachable')"
                 >
                   {{ t("common.offline") }}
                 </span>
                 <span
                   v-if="hasPost"
                   class="badge"
-                  :class="siteActionBadgeClass(site.url)"
+                  :class="siteActionBadgeClass(selectedSiteEntry.url)"
                 >
-                  {{ siteActionLabel(site.url) }}
+                  {{ siteActionLabel(selectedSiteEntry.url) }}
                 </span>
-              </template>
+              </div>
             </div>
-          </div>
-        </div>
 
-        <div v-if="isWechatSelected && hasPost" class="publish-wechat-tabs-row">
-          <div class="segmented" role="tablist">
-            <button
-              :class="{ active: wechatTab === 'single' }"
-              role="tab"
-              :aria-selected="wechatTab === 'single'"
-              type="button"
-              :disabled="submitting"
-              @click="wechatTab = 'single'"
-            >
-              {{ t("publish.wechatTabSingle") }}
-            </button>
-            <button
-              :class="{ active: wechatTab === 'bundle' }"
-              role="tab"
-              :aria-selected="wechatTab === 'bundle'"
-              type="button"
-              :disabled="submitting"
-              @click="wechatTab = 'bundle'"
-            >
-              {{ t("publish.wechatTabBundle") }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Step 2a: No site selected yet -->
-      <div v-if="!selectedSiteUrl" key="publish-none" class="publish-step-host">
-        <div class="modal-body publish-modal-body">
-          <div class="muted" style="font-size: 12.5px; line-height: 1.5">
-            {{ t("publish.selectSiteHint") }}
-          </div>
-        </div>
-        <div class="modal-footer publish-modal-footer">
-          <div class="publish-footer-left" />
-          <div class="publish-footer-right">
-            <button
-              class="btn btn-sm"
-              type="button"
-              :disabled="submitting"
-              @click="onClose"
-            >
-              {{ t("common.cancel") }}
-            </button>
-            <button
-              class="btn btn-primary btn-sm"
-              type="button"
-              disabled
-            >
-              {{ t("publish.selectSiteCta") }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <form
-        v-else-if="isBlogSelected"
-        key="publish-blog"
-        class="modal-body publish-modal-body"
-        @submit.prevent="onSubmit"
-      >
+            <div class="modal-body publish-modal-body">
+              <div class="publish-blog-fields">
         <div class="field-group">
           <label class="field-label">{{ t("publish.visibility") }}</label>
           <div
@@ -342,52 +351,89 @@
           </div>
         </div>
 
-        <div class="modal-footer publish-modal-footer">
-          <div class="publish-footer-left">
-            <button
-              v-if="hasSelectedUnpublishedDraft"
-              class="btn btn-quiet btn-sm"
-              type="button"
-              :disabled="submitting"
-              @click="emit('discard-draft', [selectedSiteUrl])"
-            >
-              {{ t("publish.discardChanges") }}
-            </button>
-            <button
-              v-if="hasSelectedLiveBinding"
-              class="btn btn-quiet btn-sm"
-              type="button"
-              :disabled="submitting"
-              @click="emit('revert-to-draft', [selectedSiteUrl])"
-            >
-              {{ t("posts.revertToDraft") }}
-            </button>
-          </div>
-          <div class="publish-footer-right">
-            <button
-              class="btn btn-sm"
-              type="button"
-              :disabled="submitting"
-              @click="onClose"
-            >
-              {{ t("common.cancel") }}
-            </button>
-            <button
-              class="btn btn-primary btn-sm"
-              type="submit"
-              :disabled="submitting"
-            >
-              {{ submitLabel }}
-            </button>
-          </div>
-        </div>
-      </form>
+              </div>
+            </div>
 
-      <div
-        v-else-if="isWechatSelected"
-        key="publish-wechat"
-        class="publish-step-host"
-      >
+            <div class="modal-footer publish-modal-footer">
+              <div class="publish-footer-left">
+                <button
+                  v-if="hasSelectedUnpublishedDraft"
+                  class="btn btn-quiet btn-sm"
+                  type="button"
+                  :disabled="submitting"
+                  @click="emit('discard-draft', [selectedSiteUrl])"
+                >
+                  {{ t("publish.discardChanges") }}
+                </button>
+                <button
+                  v-if="hasSelectedLiveBinding"
+                  class="btn btn-quiet btn-sm"
+                  type="button"
+                  :disabled="submitting"
+                  @click="emit('revert-to-draft', [selectedSiteUrl])"
+                >
+                  {{ t("posts.revertToDraft") }}
+                </button>
+              </div>
+              <div class="publish-footer-right">
+                <button
+                  class="btn btn-sm"
+                  type="button"
+                  :disabled="submitting"
+                  @click="onClose"
+                >
+                  {{ t("common.cancel") }}
+                </button>
+                <button
+                  class="btn btn-primary btn-sm"
+                  type="submit"
+                  :disabled="submitting"
+                >
+                  {{ submitLabel }}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div
+            v-else-if="isWechatSelected"
+            key="publish-wechat"
+            class="publish-step-host"
+          >
+            <div v-if="hasPost || selectedSiteEntry" class="publish-detail-header">
+              <div v-if="hasPost" class="segmented" role="tablist">
+                <button
+                  :class="{ active: wechatTab === 'single' }"
+                  role="tab"
+                  :aria-selected="wechatTab === 'single'"
+                  type="button"
+                  :disabled="submitting"
+                  @click="wechatTab = 'single'"
+                >
+                  {{ t("publish.wechatTabSingle") }}
+                </button>
+                <button
+                  :class="{ active: wechatTab === 'bundle' }"
+                  role="tab"
+                  :aria-selected="wechatTab === 'bundle'"
+                  type="button"
+                  :disabled="submitting"
+                  @click="wechatTab = 'bundle'"
+                >
+                  {{ t("publish.wechatTabBundle") }}
+                </button>
+              </div>
+              <div v-if="selectedSiteEntry" class="publish-detail-site-title">
+                <strong>{{ siteDisplayName(selectedSiteEntry.url, selectedSiteEntry.alias) }}</strong>
+                <span class="badge badge-wechat-site">
+                  {{
+                    selectedSiteEntry.wechat?.authMode === "web"
+                      ? t("common.wechatQrBadge")
+                      : t("common.wechatApiBadge")
+                  }}
+                </span>
+              </div>
+            </div>
         <form
           v-if="hasPost && wechatTab === 'single'"
           key="wechat-single"
@@ -543,6 +589,8 @@
           @updated="emit('bundle-updated')"
           @toast="(m, k) => emit('toast', m, k)"
         />
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -684,6 +732,10 @@ const postCapableSites = computed(() =>
       site.features?.posts !== false &&
       (props.hasPost || isWechatSiteUrl(site.url)),
   ),
+);
+
+const hasSplitLayout = computed(() =>
+  postCapableSites.value.some((site) => isWechatSiteUrl(site.url)),
 );
 
 const authedWechatSites = computed(() =>
@@ -948,6 +1000,13 @@ watch(hasSelectedLiveBinding, (hasLive) => {
 watch(wechatPublishMode, () => {
   wechatMassConfirmed.value = false;
 });
+
+function onSiteRowClick(site: StudioSiteEntry) {
+  if (props.submitting || site.authType === "none") return;
+  if (selectedSiteUrl.value !== site.url) {
+    selectSite(site.url);
+  }
+}
 
 function selectSite(url: string) {
   selectedSiteUrl.value = url;

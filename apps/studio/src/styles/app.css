@@ -1754,44 +1754,122 @@ textarea {
   flex-direction: column;
 }
 
-.publish-modal-card.is-wechat-wide {
-  max-width: 980px;
+.publish-modal-card.is-split-layout {
+  max-width: 1080px;
+  height: min(84vh, 720px);
 }
 
-.publish-site-selector-wrap {
-  padding: 14px 18px 12px;
+.publish-modal-card.is-split-layout .publish-modal-subtitle {
+  max-width: 760px;
+}
+
+.publish-split-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.publish-modal-card.is-split-layout .publish-split-body {
+  flex-direction: row;
+}
+
+.publish-site-rail {
+  padding: 14px 16px 8px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   flex-shrink: 0;
 }
 
-.publish-modal-card.is-wechat-wide .publish-site-selector-wrap {
-  border-bottom: 1px solid var(--border);
+.publish-modal-card.is-split-layout .publish-site-rail {
+  width: 236px;
+  padding: 14px 12px;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  min-height: 0;
+  overflow: hidden;
 }
 
-.publish-site-list.is-compact {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 6px;
-  max-height: 112px;
-  overflow-y: auto;
+.publish-detail-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.publish-wechat-tabs-row {
+.publish-detail-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  background: var(--panel);
+}
+
+.publish-detail-site-title,
+.publish-detail-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+  font-size: 13px;
 }
 
 .publish-step-host,
+.publish-blog-form,
 .publish-wechat-form {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+.publish-blog-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 520px;
+}
+
+.publish-modal-card.is-split-layout .wechat-preview-settings {
+  width: 320px;
+}
+
+.publish-modal-card.is-split-layout .wechat-phone-frame {
+  width: 356px;
+}
+
+.publish-modal-card.is-split-layout .wechat-bundle-grid {
+  grid-template-columns: minmax(260px, 1fr) minmax(260px, 1fr);
+}
+
+@media (max-width: 820px) {
+  .publish-modal-card.is-split-layout {
+    height: auto;
+    max-height: 90vh;
+  }
+
+  .publish-modal-card.is-split-layout .publish-split-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .publish-modal-card.is-split-layout .publish-site-rail {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    max-height: 180px;
+  }
 }
 
 .wechat-preview-embedded-backdrop,
@@ -1845,6 +1923,13 @@ textarea {
   overflow-y: auto;
 }
 
+.publish-modal-card.is-split-layout .publish-site-list {
+  flex: 1;
+  max-height: none;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .publish-site-row {
   display: flex;
   align-items: center;
@@ -1854,9 +1939,17 @@ textarea {
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
+  cursor: pointer;
   transition:
     border-color 0.15s ease,
     background 0.15s ease;
+}
+
+.publish-modal-card.is-split-layout .publish-site-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 9px 10px;
 }
 
 .publish-site-row.checked {
@@ -1870,6 +1963,7 @@ textarea {
 
 .publish-site-row.disabled {
   opacity: 0.8;
+  cursor: default;
 }
 
 .publish-site-check {
@@ -1895,9 +1989,26 @@ textarea {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
+}
+
+.publish-site-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.publish-site-host {
+  font-size: 11px;
+  font-weight: 400;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .publish-site-err {
@@ -1913,6 +2024,14 @@ textarea {
   flex-shrink: 0;
 }
 
+.publish-modal-card.is-split-layout .publish-site-right {
+  padding-left: 22px;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 .publish-time-custom {
   display: flex;
   flex-direction: column;
@@ -1924,6 +2043,9 @@ textarea {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .publish-footer-left,

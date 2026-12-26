@@ -194,12 +194,13 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     });
     await flushPromises();
 
-    // 1. Single-site radio buttons (no checkboxes); defaults to BLOG_SITE without WeChat disclaimers
+    // 1. Single-site radio buttons (no checkboxes); modal already uses stable split layout when WeChat exists
     const radios = wrapper.findAll('.publish-site-row input[type="radio"]');
     expect(radios).toHaveLength(2);
     expect(wrapper.findAll('.publish-site-row input[type="checkbox"]')).toHaveLength(0);
     expect((radios[0]!.element as HTMLInputElement).checked).toBe(true);
     expect((radios[1]!.element as HTMLInputElement).checked).toBe(false);
+    expect(wrapper.find(".publish-modal-card").classes()).toContain("is-split-layout");
     expect(wrapper.text()).not.toContain("（仅博客站点生效）");
     expect(wrapper.text()).not.toContain("API 今日剩余额度");
     expect(wrapper.find(".wechat-phone-frame").exists()).toBe(false);
@@ -211,10 +212,10 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       status: "published",
     });
 
-    // 2. Selecting WeChat expands wide panel with 2 tabs + inline preview/settings (no History/DataCube tab)
+    // 2. Selecting WeChat keeps the exact same split layout (zero geometry jump) with 2 tabs + inline preview/settings
     await radios[1]!.setValue(true);
     await flushPromises();
-    expect(wrapper.find(".publish-modal-card").classes()).toContain("is-wechat-wide");
+    expect(wrapper.find(".publish-modal-card").classes()).toContain("is-split-layout");
     expect(wrapper.findAll('[role="tab"]').map((b) => b.text().trim())).toEqual([
       "单篇发布",
       "多图文编排",
