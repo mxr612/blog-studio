@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@mxr612/blog-cli/client";
 import {
+  applyPublishStatusToWechatBundle,
   collectWechatConsumedIds,
   createPostWithSlugFallback,
   findMatchingPublishedWechatPost,
@@ -9,8 +10,10 @@ import {
   isPublishedWechatPostId,
   isSlugConflictError,
   pickOriginBlogSiteUrl,
+  reconcilePendingWechatPublishBinding,
   selectCrossSiteRootUploadRefs,
   shouldKeepCachedWechatPublishedBinding,
+  syncPostLinksForWechatBundleTermination,
   updatePostWithSlugFallback,
 } from "../electron/post-push-helpers.mjs";
 
@@ -393,5 +396,164 @@ describe("post-push-helpers", () => {
         { localTitle: "仅草稿文章", siteUrl },
       ),
     ).toBeNull();
+  });
+
+  it("reconciles all slots of a multi-article pub-pending publish in one shared pass (success and failure)", () => {
+    const publishedStatus = {
+      publishState: "published",
+      articleId: "art_9",
+      articleUrl: "https://mp.weixin.qq.com/s/slot0",
+      articles: [
+        { idx: 1, index: 0, articleUrl: "https://mp.weixin.qq.com/s/slot0" },
+        { idx: 2, index: 1, articleUrl: "https://mp.weixin.qq.com/s/slot1" },
+        { idx: 3, index: 2, articleUrl: "https://mp.weixin.qq.com/s/slot2" },
+      ],
+    };
+    const remoteById = new Map([
+      ["pub:art_9#0", { id: "pub:art_9#0", title: "Slot 0" }],
+      ["pub:art_9#1", { id: "pub:art_9#1", title: "Slot 1" }],
+      ["pub:art_9#2", { id: "pub:art_9#2", title: "Slot 2" }],
+    ]);
+    for (let i = 0; i < 3; i += 1) {
+      const res = reconcilePendingWechatPublishBinding({
+        cachedBinding: {
+          postId: `pub-pending:job_9#${i}`,
+          status: "published",
+          remoteKind: "published",
+          articleIndex: i,
+          articleCount: 3,
+          sourceDraftId: `draft:m_9#${i}`,
+        },
+        publishStatus: publishedStatus,
+        remoteById,
+      });
+      expect(res.action).toBe("published");
+      if (res.action === "published") {
+        expect(res.nextPostId).toBe(`pub:art_9#${i}`);
+        expect(res.nextBinding.publicPath).toBe(`https://mp.weixin.qq.com/s/slot${i}`);
+        expect(res.nextBinding.remoteUrl).toBe(`https://mp.weixin.qq.com/s/slot${i}`);
+        expect(res.matchedRemote?.id).toBe(`pub:art_9#${i}`);
+      }
+    }
+
+    const failedStatus = {
+      publishState: "failed",
+      failureReason: "原创校验未通过（第 2 篇）",
+      failIndices: [1],
+    };
+    const reverted = reconcilePendingWechatPublishBinding({
+      cachedBinding: {
+        postId: "pub-pending:job_9#0",
+        status: "published",
+        remoteKind: "published",
+        remoteUrl: "https://mp.weixin.qq.com/s/stale",
+        sourceDraftId: "draft:m_9#0",
+        articleIndex: 0,
+        articleCount: 3,
+      },
+      publishStatus: failedStatus,
+      fallbackDraft: { id: "draft:m_9#0", status: "draft" },
+    });
+    expect(reverted.action).toBe("reverted-to-draft");
+    if (reverted.action === "reverted-to-draft") {
+      expect(reverted.nextBinding.postId).toBe("draft:m_9#0");
+      expect(reverted.nextBinding.status).toBe("draft");
+      expect(reverted.nextBinding.remoteUrl).toBeUndefined();
+      expect(reverted.nextBinding.sourceDraftId).toBeUndefined();
+    }
+
+    const removed = reconcilePendingWechatPublishBinding({
+      cachedBinding: {
+        postId: "pub-pending:job_9#1",
+        status: "published",
+        remoteKind: "published",
+        articleIndex: 1,
+        articleCount: 3,
+      },
+      publishStatus: failedStatus,
+      fallbackDraft: null,
+    });
+    expect(removed).toEqual({
+      action: "remove-binding",
+      removeFromTargets: false,
+    });
+
+    const bundleRec: any = {
+      bundleId: "b_9",
+      status: "freepublish-pending",
+      items: [
+        { slotIndex: 0, docId: "d0", remoteTitle: "0" },
+        { slotIndex: 1, docId: "d1", remoteTitle: "1" },
+        { slotIndex: 2, docId: "d2", remoteTitle: "2" },
+      ],
+    };
+    expect(applyPublishStatusToWechatBundle(bundleRec, failedStatus)).toBe(true);
+    expect(bundleRec.status).toBe("freepublish-failed");
+    expect(bundleRec.items[0].failReason).toBeUndefined();
+    expect(bundleRec.items[1].failReason).toBe("原创校验未通过（第 2 篇）");
+    expect(bundleRec.items[2].failReason).toBeUndefined();
+
+    expect(applyPublishStatusToWechatBundle(bundleRec, publishedStatus)).toBe(true);
+    expect(bundleRec.status).toBe("published");
+    expect(bundleRec.remoteArticleId).toBe("art_9");
+    expect(bundleRec.items[1].failReason).toBeUndefined();
+    expect(bundleRec.items[2].articleUrl).toBe("https://mp.weixin.qq.com/s/slot2");
+  });
+
+  it("syncs post-links on mass failures, single-slot deletes, and never clobbers newer drafts", () => {
+    const wxSite = "wechat://wx_term";
+    const mkStore = (records: Record<string, any>) => ({ records });
+
+    // 1. Mass SEND_FAIL clears all 3 slots while keeping targetSites
+    const massFailStore = mkStore({
+      d0: { docId: "d0", targetSites: [wxSite], bindings: { [wxSite]: { postId: "mass:msg_1#0", status: "published", msgId: "msg_1", bundleId: "b1", articleIndex: 0 } } },
+      d1: { docId: "d1", targetSites: [wxSite], bindings: { [wxSite]: { postId: "mass:msg_1#1", status: "published", msgId: "msg_1", bundleId: "b1", articleIndex: 1 } } },
+      d2: { docId: "d2", targetSites: [wxSite], bindings: { [wxSite]: { postId: "mass:msg_1#2", status: "published", msgId: "msg_1", bundleId: "b1", articleIndex: 2 } } },
+      newerDraft: { docId: "newerDraft", targetSites: [wxSite], bindings: { [wxSite]: { postId: "draft:new_m", status: "draft", remoteKind: "draft", msgId: "msg_1", bundleId: "b1" } } },
+    });
+    const massFailRes = syncPostLinksForWechatBundleTermination(massFailStore, wxSite, {
+      mode: "mass",
+      msgId: "msg_1",
+      bundleId: "b1",
+      articleIndex: null,
+    });
+    expect(massFailRes.changed).toBe(true);
+    expect(massFailRes.removedDocIds).toEqual(["d0", "d1", "d2"]);
+    expect(massFailStore.records.d0.bindings[wxSite]).toBeUndefined();
+    expect(massFailStore.records.d0.targetSites).toEqual([wxSite]);
+    expect(massFailStore.records.newerDraft.bindings[wxSite]?.postId).toBe("draft:new_m");
+
+    // 2. Mass single-slot delete removes only slot 1
+    const massSlotStore = mkStore({
+      d0: { docId: "d0", targetSites: [wxSite], bindings: { [wxSite]: { postId: "mass:msg_2#0", status: "published", msgId: "msg_2", bundleId: "b2", articleIndex: 0 } } },
+      d1: { docId: "d1", targetSites: [wxSite], bindings: { [wxSite]: { postId: "mass:msg_2#1", status: "published", msgId: "msg_2", bundleId: "b2", articleIndex: 1 } } },
+      d2: { docId: "d2", targetSites: [wxSite], bindings: { [wxSite]: { postId: "mass:msg_2#2", status: "published", msgId: "msg_2", bundleId: "b2", articleIndex: 2 } } },
+    });
+    const massSlotRes = syncPostLinksForWechatBundleTermination(massSlotStore, wxSite, {
+      mode: "mass",
+      msgId: "msg_2",
+      bundleId: "b2",
+      articleIndex: 1,
+    });
+    expect(massSlotRes.removedDocIds).toEqual(["d1"]);
+    expect(massSlotStore.records.d0.bindings[wxSite]).toBeDefined();
+    expect(massSlotStore.records.d1.bindings[wxSite]).toBeUndefined();
+    expect(massSlotStore.records.d2.bindings[wxSite]).toBeDefined();
+
+    // 3. Free-publish single-slot delete removes only slot 0
+    const fpSlotStore = mkStore({
+      d0: { docId: "d0", targetSites: [wxSite], bindings: { [wxSite]: { postId: "pub:art_5#0", status: "published", remoteKind: "published", bundleId: "b5", articleIndex: 0 } } },
+      d1: { docId: "d1", targetSites: [wxSite], bindings: { [wxSite]: { postId: "pub:art_5#1", status: "published", remoteKind: "published", bundleId: "b5", articleIndex: 1 } } },
+    });
+    const fpSlotRes = syncPostLinksForWechatBundleTermination(fpSlotStore, wxSite, {
+      mode: "freepublish",
+      articleId: "art_5",
+      bundleId: "b5",
+      articleIndex: 0,
+    });
+    expect(fpSlotRes.removedDocIds).toEqual(["d0"]);
+    expect(fpSlotRes.removedPostIds).toEqual(["pub:art_5#0"]);
+    expect(fpSlotStore.records.d0.bindings[wxSite]).toBeUndefined();
+    expect(fpSlotStore.records.d1.bindings[wxSite]).toBeDefined();
   });
 });

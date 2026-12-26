@@ -75,9 +75,11 @@ import { createWechatOpenApiClient } from "@mxr612/blog-cli/wechat-openapi";
 import {
   defaultWechatBundlesPath,
   deleteWechatBundle,
+  findWechatBundleByArticleId,
   findWechatBundleById,
   findWechatBundleByMediaId,
   findWechatBundleByMsgId,
+  findWechatBundleByPublishId,
   listWechatBundles,
   readWechatBundles,
   upsertWechatBundle,
@@ -160,6 +162,7 @@ import {
   writePostLinks,
 } from "./post-links.mjs";
 import {
+  applyPublishStatusToWechatBundle,
   collectWechatConsumedIds,
   createPostWithSlugFallback,
   findMatchingPublishedWechatPost,
@@ -167,8 +170,10 @@ import {
   isPublishedWechatBinding,
   isPublishedWechatPostId,
   pickOriginBlogSiteUrl,
+  reconcilePendingWechatPublishBinding,
   selectCrossSiteRootUploadRefs,
   shouldKeepCachedWechatPublishedBinding,
+  syncPostLinksForWechatBundleTermination,
   updatePostWithSlugFallback,
 } from "./post-push-helpers.mjs";
 import {
@@ -3369,6 +3374,7 @@ function registerIpcHandlers() {
       const status = await resolved.client.getMassSendStatus(msgId);
       const bundleId = String(input?.bundleId ?? "").trim();
       let updatedBundle = null;
+      const rawStatus = String(status.msgStatus ?? "").toUpperCase();
       if (bundleId || msgId) {
         const bundlesPath = defaultWechatBundlesPath(process.env);
         updatedBundle = await mutateWechatBundles((store, markDirty) => {
@@ -3376,7 +3382,6 @@ function registerIpcHandlers() {
             (bundleId ? findWechatBundleById(store, bundleId) : null) ??
             findWechatBundleByMsgId(store, resolved.siteUrl, msgId);
           if (!rec) return null;
-          const rawStatus = String(status.msgStatus ?? "").toUpperCase();
           if (rawStatus === "SEND_SUCCESS") {
             rec.status = "mass-sent";
           } else if (rawStatus === "SEND_FAIL") {
@@ -3390,6 +3395,23 @@ function registerIpcHandlers() {
           markDirty();
           return rec;
         }, bundlesPath);
+      }
+      if (rawStatus === "SEND_FAIL" || rawStatus === "DELETE") {
+        const linksPath = defaultPostLinksPath(process.env);
+        await mutatePostLinks((linksStore, markDirty) => {
+          const synced = syncPostLinksForWechatBundleTermination(
+            linksStore,
+            resolved.siteUrl,
+            {
+              mode: "mass",
+              msgId,
+              bundleId: updatedBundle?.bundleId || bundleId,
+              articleIndex: null,
+            },
+          );
+          if (synced.changed) markDirty();
+        }, linksPath);
+        invalidateWechatListCache(resolved.siteUrl);
       }
       return { ...status, ...(updatedBundle ? { bundle: updatedBundle } : {}) };
     } catch (error) {
@@ -3408,37 +3430,99 @@ function registerIpcHandlers() {
         ? null
         : Number(input.articleIndex);
     try {
+      const cleanMsgId = String(input?.msgId ?? "").trim();
+      const rawArticleId = String(input?.articleId ?? "").trim();
+      const baseArticleId = rawArticleId
+        ? parseWechatCompositePostId(rawArticleId).baseId
+        : "";
       const res =
         mode === "mass"
-          ? await resolved.client.deleteMassSend(String(input?.msgId ?? ""), {
+          ? await resolved.client.deleteMassSend(cleanMsgId, {
               articleIndex,
             })
-          : await resolved.client.deletePublishedArticle(
-              String(input?.articleId ?? ""),
-              { articleIndex },
-            );
+          : await resolved.client.deletePublishedArticle(rawArticleId, {
+              articleIndex,
+            });
       const bundleId = String(input?.bundleId ?? "").trim();
-      let updatedBundle = null;
-      if (bundleId) {
-        const bundlesPath = defaultWechatBundlesPath(process.env);
-        updatedBundle = await mutateWechatBundles((store, markDirty) => {
-          const rec = findWechatBundleById(store, bundleId);
-          if (!rec) return null;
-          if (articleIndex === null) {
+      const bundlesPath = defaultWechatBundlesPath(process.env);
+      const updatedBundle = await mutateWechatBundles((store, markDirty) => {
+        const rec =
+          (bundleId ? findWechatBundleById(store, bundleId) : null) ??
+          (mode === "mass"
+            ? findWechatBundleByMsgId(store, resolved.siteUrl, cleanMsgId)
+            : findWechatBundleByArticleId(
+                store,
+                resolved.siteUrl,
+                baseArticleId,
+              ));
+        if (!rec) return null;
+        if (articleIndex === null) {
+          rec.status = "deleted";
+          rec.items = rec.items.map((it) => ({ ...it, isDeleted: true }));
+        } else {
+          rec.items = rec.items.map((it) =>
+            it.slotIndex === articleIndex ? { ...it, isDeleted: true } : it,
+          );
+          if (rec.items.every((it) => it.isDeleted)) {
             rec.status = "deleted";
-            rec.items = rec.items.map((it) => ({ ...it, isDeleted: true }));
-          } else {
-            rec.items = rec.items.map((it) =>
-              it.slotIndex === articleIndex ? { ...it, isDeleted: true } : it,
-            );
-            if (rec.items.every((it) => it.isDeleted)) {
-              rec.status = "deleted";
+          }
+        }
+        rec.updatedAt = new Date().toISOString();
+        markDirty();
+        return rec;
+      }, bundlesPath);
+      const targetDocIds = new Set();
+      if (updatedBundle?.items) {
+        for (const it of updatedBundle.items) {
+          if (!it?.docId) continue;
+          if (articleIndex === null || it.slotIndex === articleIndex) {
+            targetDocIds.add(it.docId);
+          }
+        }
+      }
+      const linksPath = defaultPostLinksPath(process.env);
+      const termResult = await mutatePostLinks((linksStore, markDirty) => {
+        const synced = syncPostLinksForWechatBundleTermination(
+          linksStore,
+          resolved.siteUrl,
+          {
+            mode,
+            msgId: cleanMsgId,
+            articleId: baseArticleId,
+            bundleId: updatedBundle?.bundleId || bundleId,
+            articleIndex,
+            targetDocIds: targetDocIds.size > 0 ? targetDocIds : null,
+          },
+        );
+        if (synced.changed) markDirty();
+        return synced;
+      }, linksPath);
+      for (const pid of termResult?.removedPostIds ?? []) {
+        if (String(pid).startsWith("pub:")) {
+          recordArchivedPostKey(resolved.siteUrl, pid);
+        }
+      }
+      if (mode === "freepublish" && baseArticleId) {
+        const count = updatedBundle?.items?.length ?? 0;
+        if (articleIndex === null) {
+          recordArchivedPostKey(resolved.siteUrl, `pub:${baseArticleId}`);
+          if (count > 1) {
+            for (let i = 0; i < count; i += 1) {
+              recordArchivedPostKey(
+                resolved.siteUrl,
+                formatWechatPublishedPostId(baseArticleId, i, count),
+              );
             }
           }
-          rec.updatedAt = new Date().toISOString();
-          markDirty();
-          return rec;
-        }, bundlesPath);
+        } else {
+          const idToArchive =
+            count > 1
+              ? formatWechatPublishedPostId(baseArticleId, articleIndex, count)
+              : count === 1
+                ? `pub:${baseArticleId}`
+                : `pub:${baseArticleId}#${articleIndex}`;
+          recordArchivedPostKey(resolved.siteUrl, idToArchive);
+        }
       }
       invalidateWechatListCache(resolved.siteUrl);
       return { ...res, ...(updatedBundle ? { bundle: updatedBundle } : {}) };
@@ -4681,6 +4765,8 @@ function registerIpcHandlers() {
     const consumedRemoteKeys = new Set();
     const consumedSitePostIds = new Set();
     const consumedLocalPaths = new Set();
+    const publishStatusByPassKey = new Map();
+    const pendingBundleStatusUpdates = new Map();
     const merged = [];
 
     // Pass 1: Unified multi-site / target-tracked records in post-links.json
@@ -4769,106 +4855,101 @@ function registerIpcHandlers() {
           ) {
             const parsedPending = parseWechatCompositePostId(cachedBinding.postId);
             const publishId = parsedPending.baseId.trim();
-            const slotIdx =
-              typeof cachedBinding.articleIndex === "number"
-                ? cachedBinding.articleIndex
-                : parsedPending.articleIndex;
-            const slotCount =
-              typeof cachedBinding.articleCount === "number"
-                ? cachedBinding.articleCount
-                : parsedPending.isComposite
-                  ? Math.max(2, slotIdx + 1)
-                  : 1;
-            if (
-              publishId &&
-              Date.now() - (wechatPublishStatusCheckedAt.get(publishId) ?? 0) >=
+            if (publishId) {
+              const passKey = `${siteUrl}\0${publishId}`;
+              let st = null;
+              if (publishStatusByPassKey.has(passKey)) {
+                st = publishStatusByPassKey.get(passKey);
+              } else if (
+                Date.now() - (wechatPublishStatusCheckedAt.get(publishId) ?? 0) >=
                 30_000
-            ) {
-              wechatPublishStatusCheckedAt.set(publishId, Date.now());
-              try {
-                const st = await siteCtx.client.getPublishStatus(publishId);
-                if (st?.publishState === "published" && st.articleId) {
+              ) {
+                wechatPublishStatusCheckedAt.set(publishId, Date.now());
+                try {
+                  st = await siteCtx.client.getPublishStatus(publishId);
+                  publishStatusByPassKey.set(passKey, st);
+                } catch {
+                  // Keep pub-pending binding until WeChat returns a final state
+                  publishStatusByPassKey.set(passKey, null);
+                  st = null;
+                }
+              }
+              if (st) {
+                const fallbackDraft = cachedBinding.sourceDraftId
+                  ? (remoteByIdBySite
+                      .get(siteUrl)
+                      ?.get(String(cachedBinding.sourceDraftId)) ?? null)
+                  : null;
+                const reconciled = reconcilePendingWechatPublishBinding({
+                  cachedBinding,
+                  publishStatus: st,
+                  fallbackDraft,
+                  remoteById: remoteByIdBySite.get(siteUrl) ?? null,
+                });
+                if (reconciled.action === "published") {
                   const previousPostId = cachedBinding.postId;
-                  const nextPostId = formatWechatPublishedPostId(
-                    st.articleId,
-                    slotIdx,
-                    slotCount,
-                  );
-                  const matchedArt = Array.isArray(st.articles)
-                    ? st.articles.find((a) => a.index === slotIdx)
-                    : null;
-                  const resolvedUrl =
-                    matchedArt?.articleUrl || (slotIdx === 0 ? st.articleUrl : "");
-                  cachedBinding = {
-                    ...cachedBinding,
-                    postId: nextPostId,
-                    status: "published",
-                    remoteKind: "published",
-                    ...(resolvedUrl
-                      ? { publicPath: resolvedUrl, remoteUrl: resolvedUrl }
-                      : {}),
-                  };
+                  cachedBinding = reconciled.nextBinding;
                   record.bindings[siteUrl] = cachedBinding;
-                  consumedRemoteKeys.add(`${siteUrl}\0${nextPostId}`);
-                  consumedSitePostIds.add(`${siteUrl}\0${nextPostId}`);
-                  remote = remoteByIdBySite.get(siteUrl)?.get(nextPostId);
+                  consumedRemoteKeys.add(`${siteUrl}\0${reconciled.nextPostId}`);
+                  consumedSitePostIds.add(`${siteUrl}\0${reconciled.nextPostId}`);
+                  remote = reconciled.matchedRemote;
                   updatedBindingsToPersist.push({
                     docId: record.docId,
                     siteUrl,
                     previousPostId,
                     binding: cachedBinding,
                   });
-                  if (cachedBinding.bundleId) {
-                    const bundlesPath = defaultWechatBundlesPath(process.env);
-                    void mutateWechatBundles((bStore, markDirty) => {
-                      const bRec = findWechatBundleById(bStore, cachedBinding.bundleId);
-                      if (!bRec) return;
-                      bRec.status = "published";
-                      bRec.remoteArticleId = String(st.articleId);
-                      if (Array.isArray(st.articles) && st.articles.length > 0) {
-                        bRec.items = bRec.items.map((it) => {
-                          const hit = st.articles.find((a) => a.index === it.slotIndex);
-                          return hit?.articleUrl
-                            ? { ...it, articleUrl: hit.articleUrl }
-                            : it;
-                        });
-                      }
-                      bRec.updatedAt = new Date().toISOString();
-                      markDirty();
-                    }, bundlesPath);
-                  }
-                } else if (
-                  st?.publishState === "failed" &&
-                  cachedBinding.sourceDraftId
-                ) {
-                  const fallbackDraft = remoteByIdBySite
-                    .get(siteUrl)
-                    ?.get(String(cachedBinding.sourceDraftId));
-                  if (fallbackDraft) {
-                    const previousPostId = cachedBinding.postId;
-                    const reverted = {
-                      ...cachedBinding,
-                      postId: String(fallbackDraft.id),
-                      status: "draft",
-                      remoteKind: "draft",
-                      publishedAt: null,
-                      publicPath: "",
-                    };
-                    delete reverted.remoteUrl;
-                    delete reverted.sourceDraftId;
-                    cachedBinding = reverted;
-                    record.bindings[siteUrl] = cachedBinding;
-                    remote = fallbackDraft;
-                    updatedBindingsToPersist.push({
-                      docId: record.docId,
-                      siteUrl,
-                      previousPostId,
-                      binding: cachedBinding,
-                    });
-                  }
+                  const bundleKey = cachedBinding.bundleId
+                    ? `id:${cachedBinding.bundleId}`
+                    : `pub:${passKey}`;
+                  pendingBundleStatusUpdates.set(bundleKey, {
+                    siteUrl,
+                    bundleId: cachedBinding.bundleId || "",
+                    publishId,
+                    publishStatus: st,
+                  });
+                } else if (reconciled.action === "reverted-to-draft") {
+                  const previousPostId = cachedBinding.postId;
+                  cachedBinding = reconciled.nextBinding;
+                  record.bindings[siteUrl] = cachedBinding;
+                  remote = reconciled.matchedRemote;
+                  updatedBindingsToPersist.push({
+                    docId: record.docId,
+                    siteUrl,
+                    previousPostId,
+                    binding: cachedBinding,
+                  });
+                  const bundleKey = cachedBinding.bundleId
+                    ? `id:${cachedBinding.bundleId}`
+                    : `pub:${passKey}`;
+                  pendingBundleStatusUpdates.set(bundleKey, {
+                    siteUrl,
+                    bundleId: cachedBinding.bundleId || "",
+                    publishId,
+                    publishStatus: st,
+                  });
+                } else if (reconciled.action === "remove-binding") {
+                  const bundleKey = cachedBinding.bundleId
+                    ? `id:${cachedBinding.bundleId}`
+                    : `pub:${passKey}`;
+                  pendingBundleStatusUpdates.set(bundleKey, {
+                    siteUrl,
+                    bundleId: cachedBinding.bundleId || "",
+                    publishId,
+                    publishStatus: st,
+                  });
+                  removePostLinkBinding(linksStore, {
+                    docId: record.docId,
+                    siteUrl,
+                    removeFromTargets: reconciled.removeFromTargets,
+                  });
+                  removedBindingsToPersist.push({
+                    docId: record.docId,
+                    siteUrl,
+                    removeFromTargets: reconciled.removeFromTargets,
+                  });
+                  continue;
                 }
-              } catch {
-                // Keep pub-pending binding until WeChat returns a final state
               }
             }
           }
@@ -5383,6 +5464,21 @@ function registerIpcHandlers() {
       );
     }
 
+    if (pendingBundleStatusUpdates.size > 0) {
+      const bundlesPath = defaultWechatBundlesPath(process.env);
+      await mutateWechatBundles((bStore, markDirty) => {
+        for (const upd of pendingBundleStatusUpdates.values()) {
+          const bRec =
+            (upd.bundleId ? findWechatBundleById(bStore, upd.bundleId) : null) ??
+            findWechatBundleByPublishId(bStore, upd.siteUrl, upd.publishId);
+          if (!bRec) continue;
+          if (applyPublishStatusToWechatBundle(bRec, upd.publishStatus)) {
+            markDirty();
+          }
+        }
+      }, bundlesPath);
+    }
+
     if (
       deletedDocIds.size > 0 ||
       removedBindingsToPersist.length > 0 ||
@@ -5398,7 +5494,7 @@ function registerIpcHandlers() {
             removePostLinkBinding(latestStore, {
               docId: rem.docId,
               siteUrl: rem.siteUrl,
-              removeFromTargets: true,
+              removeFromTargets: rem.removeFromTargets ?? true,
             })
           ) {
             markDirty();

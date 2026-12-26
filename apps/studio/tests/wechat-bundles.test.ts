@@ -200,5 +200,40 @@ describe("WeChat multi-article bundle store & bridge", () => {
     });
     expect(sent.slotResults[0].binding.msgDataId).toBe("data_99");
     expect(sent.slotResults[0].binding.articleCount).toBe(2);
+
+    // 6. Re-pushing from a published/mass-sending bundle mints a fresh bundleId and calls createDraftBundle
+    clientCalls.length = 0;
+    const clonedFromSent = await pushBundleToWechatSite({
+      client,
+      conn,
+      bundle: sent.bundleRecord,
+      items: [mkItem("d1", "A", "a"), mkItem("d2", "B", "b")],
+    });
+    expect(clonedFromSent.bundleRecord.bundleId).not.toBe(sent.bundleRecord.bundleId);
+    expect(clientCalls).toContain("create:2");
+    expect(clientCalls).not.toContain("replace:2");
+
+    clientCalls.length = 0;
+    const publishedBundle = { ...created.bundleRecord, status: "published" as const };
+    const clonedFromPublished = await pushBundleToWechatSite({
+      client,
+      conn,
+      bundle: publishedBundle,
+      items: [mkItem("d1", "A", "a"), mkItem("d2", "B", "b")],
+    });
+    expect(clonedFromPublished.bundleRecord.bundleId).not.toBe(publishedBundle.bundleId);
+    expect(clientCalls).toContain("create:2");
+
+    // 7. Re-pushing from a freepublish-failed bundle reuses bundleId and updates/replaces draft cleanly
+    clientCalls.length = 0;
+    const failedBundle = { ...created.bundleRecord, status: "freepublish-failed" as const };
+    const retriedFailed = await pushBundleToWechatSite({
+      client,
+      conn,
+      bundle: failedBundle,
+      items: [mkItem("d1", "A", "body A"), mkItem("d2", "B", "body B retry")],
+    });
+    expect(retriedFailed.bundleRecord.bundleId).toBe(failedBundle.bundleId);
+    expect(clientCalls).toContain("update:1");
   });
 });

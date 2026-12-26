@@ -416,8 +416,14 @@ export async function pushBundleToWechatSite({
 
   const isMulti = items.length > 1;
   const now = new Date().toISOString();
+  const bundleIsMutableDraft =
+    !bundle?.status ||
+    bundle.status === "draft" ||
+    bundle.status === "freepublish-failed";
   const bundleId =
-    typeof bundle?.bundleId === "string" && bundle.bundleId.trim()
+    bundleIsMutableDraft &&
+    typeof bundle?.bundleId === "string" &&
+    bundle.bundleId.trim()
       ? bundle.bundleId.trim()
       : `bundle_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 
@@ -497,8 +503,7 @@ export async function pushBundleToWechatSite({
   const existingMediaId = bundle?.remoteMediaId
     ? parseWechatCompositePostId(bundle.remoteMediaId).baseId
     : "";
-  const existingIsDraft =
-    Boolean(existingMediaId) && (!bundle?.status || bundle.status === "draft");
+  const existingIsDraft = Boolean(existingMediaId) && bundleIsMutableDraft;
   const prevItems = Array.isArray(bundle?.items) ? bundle.items : [];
   const sameCountAndOrder =
     existingIsDraft &&

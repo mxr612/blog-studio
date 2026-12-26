@@ -1,7 +1,9 @@
 import {
+  formatWechatPublishedPostId,
   isPublishedWechatPostId as sharedIsPublishedWechatPostId,
   isWechatSiteUrl,
   normalizeBaseUrl,
+  parseWechatCompositePostId,
 } from "@mxr612/blog-cli/config";
 import {
   truncateWechatText,
@@ -11,6 +13,7 @@ import {
   createSharedDraftSlug,
   createSharedPublishedSlug,
   isDraftSlug,
+  removeRecordBinding,
 } from "./post-links.mjs";
 
 /**
@@ -298,4 +301,249 @@ export function findMatchingPublishedWechatPost(
     (p) => String(p?.title ?? "").trim() === targetTitle,
   );
   return byTitle.length === 1 ? byTitle[0] : null;
+}
+
+/**
+ * Reconcile a single `pub-pending:*` WeChat binding slot against a shared
+ * `getPublishStatus(publishId)` response so all slots in a multi-article publish
+ * resolve identically in the same `posts:list` pass.
+ * @param {{
+ *   cachedBinding: Record<string, any>,
+ *   publishStatus: Record<string, any> | null | undefined,
+ *   fallbackDraft?: Record<string, any> | null,
+ *   remoteById?: Map<string, any> | null,
+ * }} params
+ */
+export function reconcilePendingWechatPublishBinding({
+  cachedBinding,
+  publishStatus,
+  fallbackDraft = null,
+  remoteById = null,
+}) {
+  const parsed = parseWechatCompositePostId(cachedBinding?.postId);
+  const slotIdx =
+    typeof cachedBinding?.articleIndex === "number"
+      ? cachedBinding.articleIndex
+      : parsed.articleIndex;
+  const statusArticles = Array.isArray(publishStatus?.articles)
+    ? publishStatus.articles
+    : [];
+  const slotCount =
+    typeof cachedBinding?.articleCount === "number"
+      ? cachedBinding.articleCount
+      : statusArticles.length > 1
+        ? statusArticles.length
+        : parsed.isComposite
+          ? Math.max(2, slotIdx + 1)
+          : 1;
+
+  if (publishStatus?.publishState === "published" && publishStatus.articleId) {
+    const nextPostId = formatWechatPublishedPostId(
+      String(publishStatus.articleId),
+      slotIdx,
+      slotCount,
+    );
+    const matchedArt = statusArticles.find((a) => a.index === slotIdx);
+    const resolvedUrl =
+      matchedArt?.articleUrl ||
+      (slotIdx === 0 ? String(publishStatus.articleUrl ?? "") : "");
+    const nextBinding = {
+      ...cachedBinding,
+      postId: nextPostId,
+      status: "published",
+      remoteKind: "published",
+      ...(resolvedUrl
+        ? { publicPath: resolvedUrl, remoteUrl: resolvedUrl }
+        : {}),
+    };
+    return {
+      action: /** @type {const} */ ("published"),
+      nextPostId,
+      nextBinding,
+      matchedRemote: remoteById?.get(nextPostId) ?? null,
+    };
+  }
+
+  if (publishStatus?.publishState === "failed") {
+    if (fallbackDraft) {
+      const reverted = {
+        ...cachedBinding,
+        postId: String(fallbackDraft.id),
+        status: "draft",
+        remoteKind: "draft",
+        publishedAt: null,
+        publicPath: "",
+      };
+      delete reverted.remoteUrl;
+      delete reverted.sourceDraftId;
+      return {
+        action: /** @type {const} */ ("reverted-to-draft"),
+        nextBinding: reverted,
+        matchedRemote: fallbackDraft,
+      };
+    }
+    return {
+      action: /** @type {const} */ ("remove-binding"),
+      removeFromTargets: false,
+    };
+  }
+
+  return { action: /** @type {const} */ ("keep-pending") };
+}
+
+/**
+ * Apply a `getPublishStatus(publishId)` result to a persisted WeChat bundle record.
+ * Mutates `bundleRec` in place and returns `true` when modified.
+ * @param {Record<string, any> | null | undefined} bundleRec
+ * @param {Record<string, any> | null | undefined} publishStatus
+ * @returns {boolean}
+ */
+export function applyPublishStatusToWechatBundle(bundleRec, publishStatus) {
+  if (!bundleRec || !publishStatus) return false;
+  const now = new Date().toISOString();
+  if (publishStatus.publishState === "published" && publishStatus.articleId) {
+    const statusArticles = Array.isArray(publishStatus.articles)
+      ? publishStatus.articles
+      : [];
+    let changed =
+      bundleRec.status !== "published" ||
+      bundleRec.remoteArticleId !== String(publishStatus.articleId);
+    bundleRec.status = "published";
+    bundleRec.remoteArticleId = String(publishStatus.articleId);
+    if (Array.isArray(bundleRec.items)) {
+      bundleRec.items = bundleRec.items.map((it) => {
+        const hit = statusArticles.find((a) => a.index === it.slotIndex);
+        const nextUrl = hit?.articleUrl || it.articleUrl;
+        const hadFail = Boolean(it.failReason);
+        if (nextUrl === it.articleUrl && !hadFail) return it;
+        changed = true;
+        const next = { ...it };
+        if (nextUrl) next.articleUrl = nextUrl;
+        delete next.failReason;
+        return next;
+      });
+    }
+    if (changed) bundleRec.updatedAt = now;
+    return changed;
+  }
+
+  if (publishStatus.publishState === "failed") {
+    const reason = String(publishStatus.failureReason || "发表失败");
+    const failIndices = Array.isArray(publishStatus.failIndices)
+      ? publishStatus.failIndices
+      : [];
+    const failSet = new Set(failIndices);
+    let changed = bundleRec.status !== "freepublish-failed";
+    bundleRec.status = "freepublish-failed";
+    if (Array.isArray(bundleRec.items)) {
+      bundleRec.items = bundleRec.items.map((it) => {
+        const shouldMark = failSet.size === 0 || failSet.has(it.slotIndex);
+        if (!shouldMark) return it;
+        if (it.failReason === reason) return it;
+        changed = true;
+        return { ...it, failReason: reason };
+      });
+    }
+    if (changed) bundleRec.updatedAt = now;
+    return changed;
+  }
+
+  return false;
+}
+
+/**
+ * Remove stale published/mass/pending WeChat bindings in `post-links.json` when a
+ * mass send fails/deletes or a free-published/mass-sent article or bundle is deleted.
+ * Never removes newer `draft` bindings and always keeps `siteUrl` in `targetSites`.
+ * @param {{ records: Record<string, any> }} linksStore
+ * @param {string} siteUrl
+ * @param {{
+ *   mode: "mass" | "freepublish",
+ *   msgId?: string,
+ *   articleId?: string,
+ *   bundleId?: string,
+ *   articleIndex?: number | null,
+ *   targetDocIds?: Set<string> | null,
+ * }} options
+ */
+export function syncPostLinksForWechatBundleTermination(
+  linksStore,
+  siteUrl,
+  {
+    mode,
+    msgId = "",
+    articleId = "",
+    bundleId = "",
+    articleIndex = null,
+    targetDocIds = null,
+  },
+) {
+  const cleanMsgId = String(msgId ?? "").trim();
+  const cleanArticleId = articleId
+    ? parseWechatCompositePostId(articleId).baseId || String(articleId).trim()
+    : "";
+  const cleanBundleId = String(bundleId ?? "").trim();
+  const hasSlotFilter = articleIndex !== null && articleIndex !== undefined;
+
+  /** @type {string[]} */
+  const removedDocIds = [];
+  /** @type {string[]} */
+  const removedPostIds = [];
+
+  for (const rec of Object.values(linksStore?.records ?? {})) {
+    const b = rec?.bindings?.[siteUrl];
+    if (!b || !isPublishedWechatBinding(b)) continue;
+    const p = parseWechatCompositePostId(b.postId);
+
+    const matchesBundle =
+      mode === "mass"
+        ? Boolean(
+            (cleanMsgId &&
+              (String(b.msgId ?? "") === cleanMsgId ||
+                (p.kind === "mass" && p.baseId === cleanMsgId))) ||
+              (cleanBundleId &&
+                String(b.bundleId ?? "") === cleanBundleId &&
+                p.kind === "mass"),
+          )
+        : Boolean(
+            (cleanArticleId &&
+              p.kind === "published" &&
+              p.baseId === cleanArticleId) ||
+              (cleanBundleId &&
+                String(b.bundleId ?? "") === cleanBundleId &&
+                (p.kind === "published" || p.kind === "pending")),
+          );
+
+    if (!matchesBundle) continue;
+
+    if (hasSlotFilter) {
+      const hasExplicitSlot =
+        typeof b.articleIndex === "number" || p.isComposite;
+      const bindingSlotIdx =
+        typeof b.articleIndex === "number" ? b.articleIndex : p.articleIndex;
+      const slotMatches = hasExplicitSlot
+        ? bindingSlotIdx === articleIndex
+        : targetDocIds?.size
+          ? targetDocIds.has(rec.docId)
+          : bindingSlotIdx === articleIndex;
+      if (!slotMatches) continue;
+    }
+
+    const removedPostId = String(b.postId ?? "");
+    const changed = removeRecordBinding(linksStore, {
+      docId: rec.docId,
+      siteUrl,
+      removeFromTargets: false,
+    });
+    if (changed) {
+      removedDocIds.push(rec.docId);
+      if (removedPostId) removedPostIds.push(removedPostId);
+    }
+  }
+
+  return {
+    changed: removedDocIds.length > 0,
+    removedDocIds,
+    removedPostIds,
+  };
 }
