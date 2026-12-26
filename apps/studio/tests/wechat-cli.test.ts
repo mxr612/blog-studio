@@ -403,18 +403,19 @@ describe("blog-studio CLI WeChat integration", () => {
       ),
     ).toBe(0);
     const massJson = JSON.parse(massConfirmRec.stdout);
-    expect(massJson.results[0].wechatPublish).toEqual({
+    expect(massJson.results[0].wechatPublish).toMatchObject({
       ok: true,
       mode: "mass",
       msgId: "998877",
       msgDataId: "554433",
     });
     expect(massJson.results[0].post.id).toBe("mass:998877");
-    expect(lastMassPayload).toEqual({
+    expect(lastMassPayload).toMatchObject({
       filter: { is_to_all: true },
       mpnews: { media_id: "wx_draft_3" },
       msgtype: "mpnews",
       send_ignore_reprint: 1,
+      clientmsgid: massJson.results[0].wechatPublish.clientMsgId,
     });
 
     // 10. wechat quota queries aggregated & single endpoint quotas
@@ -453,5 +454,132 @@ describe("blog-studio CLI WeChat integration", () => {
       used: 3,
       remain: 4997,
     });
+
+    // 11. Multi-article bundle CLI workflow + preview, tags, mass-status, mass-delete, publish-delete, materials, stats
+    const prevBundlesEnv = process.env.POST_CLI_WECHAT_BUNDLES;
+    process.env.POST_CLI_WECHAT_BUNDLES = path.join(homeDir, "wechat-bundles.json");
+    try {
+      const aPath = path.join(workDir, "bundle-a.md");
+      const bPath = path.join(workDir, "bundle-b.md");
+      await writeFile(aPath, "---\ntitle: 合集头条\n---\n\n头条正文。\n", "utf8");
+      await writeFile(bPath, "---\ntitle: 合集次条\n---\n\n次条正文。\n", "utf8");
+
+      const bundleFetch: typeof globalThis.fetch = async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/cgi-bin/stable_token") {
+          return new Response(JSON.stringify({ access_token: "tk_b", expires_in: 7200 }));
+        }
+        if (url.pathname === "/cgi-bin/material/add_material") {
+          return new Response(JSON.stringify({ media_id: "tm_b", url: "https://mmbiz.qpic.cn/b.png" }));
+        }
+        if (url.pathname === "/cgi-bin/draft/add") {
+          return new Response(JSON.stringify({ media_id: "bundle_m1" }));
+        }
+        if (url.pathname === "/cgi-bin/draft/get") {
+          return new Response(
+            JSON.stringify({
+              news_item: [
+                { title: "合集头条", content: "<p>A</p>" },
+                { title: "合集次条", content: "<p>B</p>" },
+              ],
+            }),
+          );
+        }
+        if (url.pathname === "/cgi-bin/draft/update") {
+          return new Response(JSON.stringify({ errcode: 0 }));
+        }
+        if (url.pathname === "/cgi-bin/draft/delete") {
+          return new Response(JSON.stringify({ errcode: 0 }));
+        }
+        if (url.pathname === "/cgi-bin/message/mass/preview") {
+          return new Response(JSON.stringify({ errcode: 0, msg_id: 123 }));
+        }
+        if (url.pathname === "/cgi-bin/message/mass/sendall") {
+          const payload = JSON.parse(String(init?.body ?? "{}"));
+          expect(payload.filter).toEqual({ is_to_all: false, tag_id: 77 });
+          return new Response(JSON.stringify({ errcode: 0, msg_id: 456, msg_data_id: 789 }));
+        }
+        if (url.pathname === "/cgi-bin/tags/get") {
+          return new Response(JSON.stringify({ tags: [{ id: 77, name: "内测", count: 9 }] }));
+        }
+        if (url.pathname === "/cgi-bin/message/mass/get") {
+          return new Response(JSON.stringify({ msg_id: 456, msg_status: "SEND_SUCCESS" }));
+        }
+        if (url.pathname === "/cgi-bin/message/mass/delete") {
+          expect(JSON.parse(String(init?.body ?? "{}")).article_idx).toBe(2);
+          return new Response(JSON.stringify({ errcode: 0 }));
+        }
+        if (url.pathname === "/cgi-bin/freepublish/delete") {
+          expect(JSON.parse(String(init?.body ?? "{}")).index).toBe(1);
+          return new Response(JSON.stringify({ errcode: 0 }));
+        }
+        if (url.pathname === "/cgi-bin/material/batchget_material") {
+          return new Response(
+            JSON.stringify({
+              total_count: 1,
+              item_count: 1,
+              item: [{ media_id: "mat_1", name: "c.png", url: "https://mmbiz.qpic.cn/c.png", update_time: 1700000000 }],
+            }),
+          );
+        }
+        if (url.pathname === "/datacube/getarticletotal") {
+          return new Response(JSON.stringify({ list: [{ title: "合集头条" }] }));
+        }
+        throw new Error(`Unexpected bundle CLI call: ${url.pathname}`);
+      };
+
+      const createRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(
+        await runCli(
+          [
+            "wechat", "bundle", "create", aPath, bPath,
+            "--site", "wx-test",
+            "--preview-wx", "reviewer_wx",
+            "--wechat-mass", "--confirm", "--tag-id", "77",
+            "--json",
+          ],
+          createRec.io,
+        ),
+      ).toBe(0);
+      const createdJson = JSON.parse(createRec.stdout);
+      expect(createdJson.mediaId).toBe("bundle_m1");
+      expect(createdJson.preview.target).toBe("reviewer_wx");
+      expect(createdJson.wechatPublish.msgId).toBe("456");
+
+      const getRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "bundle", "get", "bundle_m1", "--site", "wx-test", "--json"], getRec.io)).toBe(0);
+      expect(JSON.parse(getRec.stdout).articleCount).toBe(2);
+
+      const updRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "bundle", "update", "bundle_m1", "--index", "1", bPath, "--site", "wx-test", "--json"], updRec.io)).toBe(0);
+
+      const repRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "bundle", "replace", "bundle_m1", bPath, aPath, "--site", "wx-test", "--json"], repRec.io)).toBe(0);
+
+      const tagsRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "tags", "--site", "wx-test", "--json"], tagsRec.io)).toBe(0);
+      expect(JSON.parse(tagsRec.stdout).tags[0].name).toBe("内测");
+
+      const stRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "mass-status", "456", "--site", "wx-test", "--json"], stRec.io)).toBe(0);
+      expect(JSON.parse(stRec.stdout).msgStatus).toBe("SEND_SUCCESS");
+
+      const delMassRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "mass-delete", "456", "--index", "1", "--confirm", "--site", "wx-test", "--json"], delMassRec.io)).toBe(0);
+
+      const delPubRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "publish-delete", "art_1", "--index", "0", "--confirm", "--site", "wx-test", "--json"], delPubRec.io)).toBe(0);
+
+      const matRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "materials", "--site", "wx-test", "--json"], matRec.io)).toBe(0);
+      expect(JSON.parse(matRec.stdout).items[0].mediaId).toBe("mat_1");
+
+      const statRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "stats", "--begin-date", "2026-12-01", "--site", "wx-test", "--json"], statRec.io)).toBe(0);
+      expect(JSON.parse(statRec.stdout).list).toHaveLength(1);
+    } finally {
+      if (prevBundlesEnv === undefined) delete process.env.POST_CLI_WECHAT_BUNDLES;
+      else process.env.POST_CLI_WECHAT_BUNDLES = prevBundlesEnv;
+    }
   });
 });

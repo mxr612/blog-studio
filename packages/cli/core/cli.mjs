@@ -58,7 +58,19 @@ import {
 } from "./config.mjs";
 import { createWechatOpenApiClient } from "./wechat-openapi.mjs";
 import { createWechatWebClient } from "./wechat-web.mjs";
-import { prepareWechatArticleForUpload } from "./wechat-shared.mjs";
+import {
+  defaultWechatBundlesPath,
+  listWechatBundles,
+  readWechatBundles,
+  upsertWechatBundle,
+  writeWechatBundles,
+} from "./wechat-bundles.mjs";
+import {
+  normalizeWechatCropSpec,
+  parseWechatCompositePostId,
+  prepareWechatArticleForUpload,
+  WECHAT_LIMITS,
+} from "./wechat-shared.mjs";
 import { renderWechatArticleHtml } from "./wechat-render.mjs";
 import {
   defaultAssetsRoot,
@@ -373,8 +385,12 @@ export const CLI_SCHEMA = {
         "--author",
         "--theme",
         "--cover",
+        "--crop-235",
+        "--crop-1",
         "--source-url",
         "--wechat-mass",
+        "--tag-id",
+        "--client-msg-id",
         "--send-ignore-reprint",
         "--confirm",
         "--dry-run",
@@ -487,9 +503,13 @@ export const CLI_SCHEMA = {
         "--author",
         "--theme",
         "--cover",
+        "--crop-235",
+        "--crop-1",
         "--source-url",
         "--wechat-publish",
         "--wechat-mass",
+        "--tag-id",
+        "--client-msg-id",
         "--send-ignore-reprint",
         "--confirm",
         "--dry-run",
@@ -655,16 +675,42 @@ export const CLI_SCHEMA = {
     },
     wechat: {
       summary:
-        "Render Markdown to WeChat inline-styled HTML offline, or query Official Account publish status / daily OpenAPI quota",
-      args: ["<render|publish-status|quota>", "[file|publish_id]"],
+        "Manage WeChat Official Account multi-article bundles, offline rendering, mobile preview, tags, mass status/delete, materials, stats, publish status, and quota",
+      args: [
+        "<render|publish-status|quota|bundle|preview|tags|mass-status|mass-delete|publish-delete|materials|stats>",
+        "[subcmd|file|id...]",
+      ],
       options: [
         "--theme",
         "--title",
+        "--author",
+        "--cover",
+        "--crop-235",
+        "--crop-1",
+        "--source-url",
         "--no-footnote-links",
         "--out",
         "--path",
+        "--index",
+        "--wx",
+        "--openid",
+        "--preview-wx",
+        "--tag-id",
+        "--client-msg-id",
+        "--label",
+        "--offset",
+        "--limit",
+        "--begin-date",
+        "--end-date",
+        "--stats-kind",
+        "--wechat-publish",
+        "--wechat-mass",
+        "--send-ignore-reprint",
+        "--confirm",
+        "--dry-run",
         "--json",
       ],
+      supportsDryRun: true,
     },
   },
   httpApi: {
@@ -741,7 +787,7 @@ Commands:
   skill <path|print|install>    Inspect or install bundled SKILL.md for AI harnesses
   cli <subcmd>                  Check status/updates, symlink CLI, or upgrade (status|check|install|upgrade)
   upgrade                       Download, verify, and upgrade CLI & Skill from target site
-  wechat <render|publish-status|quota> Render WeChat HTML offline, query publish status, or query daily API quota
+  wechat <subcmd>               WeChat Official Account tools (render|publish-status|quota|bundle|preview|tags|mass-status|mass-delete|publish-delete|materials|stats)
   version                       Show CLI version, protocol version, and install mode
   schema                        Output machine-readable CLI & HTTP API JSON schema
   help                          Show this help
@@ -873,6 +919,18 @@ const VALUE_FLAGS = new Set([
   "install-dir",
   "out",
   "path",
+  "index",
+  "wx",
+  "openid",
+  "preview-wx",
+  "tag-id",
+  "client-msg-id",
+  "label",
+  "crop-235",
+  "crop-1",
+  "begin-date",
+  "end-date",
+  "stats-kind",
 ]);
 
 const REPEATABLE_FLAGS = new Set(["tag", "add-tag", "remove-tag"]);
@@ -4334,6 +4392,529 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
+      const requireWechatSite = async (
+        /** @type {string} */ cmdLabel,
+        /** @type {boolean} */ requireOpenApi = false,
+      ) => {
+        const conn = await loadConnection();
+        assertFeatureEnabled(conn, "posts");
+        if (conn.provider !== "wechat") {
+          throw new ApiError(
+            "USAGE_ERROR",
+            `wechat ${cmdLabel} only applies to WeChat Official Account sites`,
+            400,
+          );
+        }
+        if (requireOpenApi && conn.wechat?.authMode !== "openapi") {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            "此命令仅支持微信公众号「官方 API」接入模式，扫码登录模式不支持",
+            400,
+          );
+        }
+        return { conn, client: /** @type {any} */ (makeClient(conn)) };
+      };
+
+      const loadMarkdownForWechatBundle = async (
+        /** @type {string} */ filePath,
+        /** @type {boolean} */ isMulti,
+        /** @type {any} */ conn,
+        /** @type {any} */ client,
+      ) => {
+        const absPath = path.resolve(cwd, filePath);
+        const raw = await readFile(absPath, "utf8").catch((err) => {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            `Cannot read file "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+            400,
+          );
+        });
+        const extracted = extractPostFromMarkdown(raw);
+        const wechatMeta = {
+          ...(typeof flags.author === "string"
+            ? { author: flags.author.trim() }
+            : {}),
+          ...(typeof flags.theme === "string"
+            ? { theme: normalizeWechatThemeId(flags.theme) }
+            : {}),
+          ...(typeof flags.cover === "string"
+            ? { coverImage: flags.cover.trim() }
+            : {}),
+          ...(typeof flags["crop-235"] === "string"
+            ? { coverCrop235_1: normalizeWechatCropSpec(flags["crop-235"]) }
+            : {}),
+          ...(typeof flags["crop-1"] === "string"
+            ? { coverCrop1_1: normalizeWechatCropSpec(flags["crop-1"]) }
+            : {}),
+          ...(typeof flags["source-url"] === "string"
+            ? { contentSourceUrl: flags["source-url"].trim() }
+            : {}),
+        };
+        if (dryRun) {
+          return {
+            title: extracted.title || path.basename(absPath, path.extname(absPath)),
+            summary: extracted.summary || "",
+            body: extracted.body,
+            file: absPath,
+            wechatMeta,
+          };
+        }
+        const prepared = await prepareWechatArticleForUpload({
+          markdown: extracted.body,
+          title: extracted.title || path.basename(absPath, path.extname(absPath)),
+          summary: extracted.summary || "",
+          wechatMeta,
+          siteDefaults: conn.wechat ?? null,
+          baseDir: path.dirname(absPath),
+          client,
+          fetchImpl,
+          footnoteLinks: !flags["no-footnote-links"],
+          isMultiArticle: isMulti,
+        });
+        return {
+          title: prepared.article.title,
+          summary: prepared.article.digest,
+          body: extracted.body,
+          file: absPath,
+          wechatArticle: prepared.article,
+          coverHash: prepared.coverHash,
+        };
+      };
+
+      if (sub === "bundle") {
+        const action = positionals[1];
+        const bundlesPath = defaultWechatBundlesPath(process.env);
+        if (action === "list") {
+          const { conn } = await requireWechatSite("bundle list", false);
+          const store = await readWechatBundles(bundlesPath);
+          const bundles = listWechatBundles(store, conn.baseUrl);
+          if (jsonMode) {
+            emitJson({ ok: true, siteUrl: conn.baseUrl, bundles });
+          } else if (bundles.length === 0) {
+            stdout("No saved WeChat bundles.\n");
+          } else {
+            for (const b of bundles) {
+              stdout(
+                `${b.bundleId} [${b.status}] mediaId=${b.remoteMediaId || "-"} msgId=${b.msgId || "-"} (${b.items.length} articles)\n`,
+              );
+            }
+          }
+          return 0;
+        }
+        if (action === "get") {
+          const mediaId = positionals[2]?.trim();
+          if (!mediaId) {
+            throw new ApiError(
+              "USAGE_ERROR",
+              `Usage: ${CLI_NAME} wechat bundle get <media_id>`,
+              400,
+            );
+          }
+          const { client } = await requireWechatSite("bundle get", false);
+          const bundle = await client.getDraftBundle(mediaId);
+          if (jsonMode) {
+            emitJson(bundle);
+          } else {
+            stdout(`mediaId=${bundle.mediaId} count=${bundle.articleCount}\n`);
+            for (const art of bundle.articles) {
+              stdout(
+                `  [${art.wechatMeta?.articleIndex ?? 0}] ${art.id} — ${art.title}\n`,
+              );
+            }
+          }
+          return 0;
+        }
+        if (action === "create" || action === "replace") {
+          const isReplace = action === "replace";
+          const oldMediaId = isReplace ? positionals[2]?.trim() : "";
+          const files = isReplace ? positionals.slice(3) : positionals.slice(2);
+          if ((isReplace && !oldMediaId) || files.length === 0) {
+            throw new ApiError(
+              "USAGE_ERROR",
+              isReplace
+                ? `Usage: ${CLI_NAME} wechat bundle replace <media_id> <file1.md> [file2.md ...]`
+                : `Usage: ${CLI_NAME} wechat bundle create <file1.md> [file2.md ...]`,
+              400,
+            );
+          }
+          if (files.length > WECHAT_LIMITS.maxArticlesPerBundle) {
+            throw new ApiError(
+              "VALIDATION_ERROR",
+              `WeChat multi-article bundle supports at most ${WECHAT_LIMITS.maxArticlesPerBundle} articles`,
+              400,
+            );
+          }
+          const { conn, client } = await requireWechatSite(
+            `bundle ${action}`,
+            false,
+          );
+          if (flags["wechat-mass"] && !flags.confirm) {
+            throw new ApiError(
+              "USAGE_ERROR",
+              "微信公众号群发会向粉丝发送通知并消耗额度，请同时传入 --confirm 确认执行",
+              400,
+            );
+          }
+          const isMulti = files.length > 1;
+          const payloads = [];
+          for (const f of files) {
+            payloads.push(
+              await loadMarkdownForWechatBundle(f, isMulti, conn, client),
+            );
+          }
+          if (dryRun) {
+            const preview = {
+              ok: true,
+              dryRun: true,
+              action: `bundle-${action}`,
+              ...(oldMediaId ? { oldMediaId } : {}),
+              articleCount: payloads.length,
+              articles: payloads.map((p, idx) => ({
+                index: idx,
+                title: p.title,
+                file: p.file,
+              })),
+            };
+            if (jsonMode) emitJson(preview);
+            else {
+              stdout(
+                `[dry-run] Would ${action} ${payloads.length}-article WeChat draft bundle.\n`,
+              );
+            }
+            return 0;
+          }
+          const saved = isReplace
+            ? await client.replaceDraftBundle(oldMediaId, payloads)
+            : await client.createDraftBundle(payloads);
+          const now = new Date().toISOString();
+          let previewResult = null;
+          let wechatPublish = null;
+          const previewWx =
+            typeof flags["preview-wx"] === "string"
+              ? flags["preview-wx"].trim()
+              : "";
+          if (previewWx && typeof client.previewDraft === "function") {
+            previewResult = await client.previewDraft(saved.mediaId, {
+              wxname: previewWx,
+            });
+          }
+          let bundleStatus = /** @type {any} */ ("draft");
+          let msgId = "";
+          let msgDataId = "";
+          let publishId = "";
+          let remoteArticleId = "";
+          let usedClientMsgId = "";
+          if (flags["wechat-mass"]) {
+            const rawTagId =
+              typeof flags["tag-id"] === "string" ? flags["tag-id"].trim() : "";
+            const mass = await client.massSendDraft(saved.mediaId, {
+              isToAll: !rawTagId,
+              ...(rawTagId ? { tagId: Number(rawTagId) } : {}),
+              sendIgnoreReprint: Boolean(flags["send-ignore-reprint"]),
+              ...(typeof flags["client-msg-id"] === "string" &&
+              flags["client-msg-id"].trim()
+                ? { clientMsgId: flags["client-msg-id"].trim() }
+                : {}),
+            });
+            wechatPublish = mass;
+            bundleStatus = "mass-sending";
+            msgId = String(mass.msgId ?? "");
+            msgDataId = String(mass.msgDataId ?? "");
+            usedClientMsgId = String(mass.clientMsgId ?? "");
+          } else if (flags["wechat-publish"]) {
+            const pub = await client.publishDraft(saved.mediaId);
+            wechatPublish = pub;
+            publishId = String(pub.publishId ?? "");
+            remoteArticleId = String(pub.articleId ?? "");
+            msgDataId = String(pub.msgDataId ?? "");
+            bundleStatus =
+              pub.publishState === "published" && remoteArticleId
+                ? "published"
+                : "freepublish-pending";
+          }
+          const store = await readWechatBundles(bundlesPath);
+          const bundleRecord = upsertWechatBundle(store, {
+            siteUrl: conn.baseUrl,
+            ...(typeof flags.label === "string" && flags.label.trim()
+              ? { label: flags.label.trim() }
+              : {}),
+            status: bundleStatus,
+            remoteMediaId: saved.mediaId,
+            ...(remoteArticleId ? { remoteArticleId } : {}),
+            ...(publishId ? { publishId } : {}),
+            ...(msgId ? { msgId } : {}),
+            ...(msgDataId ? { msgDataId } : {}),
+            ...(usedClientMsgId ? { clientMsgId: usedClientMsgId } : {}),
+            items: payloads.map((p, idx) => ({
+              slotIndex: idx,
+              docId: null,
+              localFilePath: p.file,
+              remoteTitle: p.title,
+              thumbMediaId: p.wechatArticle?.thumbMediaId ?? "",
+              thumbUrl: p.wechatArticle?.thumbUrl ?? "",
+              coverHash: p.coverHash ?? "",
+              ...(p.wechatArticle?.picCrop235_1
+                ? { coverCrop235_1: p.wechatArticle.picCrop235_1 }
+                : {}),
+              ...(p.wechatArticle?.picCrop1_1
+                ? { coverCrop1_1: p.wechatArticle.picCrop1_1 }
+                : {}),
+              ...(wechatPublish?.articles?.find((a) => a.index === idx)
+                ?.articleUrl
+                ? {
+                    articleUrl: wechatPublish.articles.find(
+                      (a) => a.index === idx,
+                    ).articleUrl,
+                  }
+                : {}),
+            })),
+            createdAt: now,
+            updatedAt: now,
+          });
+          await writeWechatBundles(bundlesPath, store);
+          if (jsonMode) {
+            emitJson({
+              ok: true,
+              ...saved,
+              bundle: bundleRecord,
+              ...(previewResult ? { preview: previewResult } : {}),
+              ...(wechatPublish ? { wechatPublish } : {}),
+            });
+          } else {
+            stdout(
+              `Saved ${saved.articleCount}-article WeChat draft bundle: mediaId=${saved.mediaId}${previewResult ? ` [preview -> ${previewResult.target}]` : ""}${wechatPublish?.mode === "mass" ? ` [mass msgId=${msgId}]` : ""}${wechatPublish?.mode === "freepublish" ? ` [freepublish ${wechatPublish.publishState} publishId=${publishId}]` : ""}\n`,
+            );
+          }
+          return 0;
+        }
+        if (action === "update") {
+          const mediaId = positionals[2]?.trim();
+          const fileArg = positionals[3]?.trim();
+          const rawIdx = typeof flags.index === "string" ? flags.index.trim() : "";
+          const idx = /^\d+$/.test(rawIdx) ? Number.parseInt(rawIdx, 10) : NaN;
+          if (!mediaId || !fileArg || !Number.isInteger(idx)) {
+            throw new ApiError(
+              "USAGE_ERROR",
+              `Usage: ${CLI_NAME} wechat bundle update <media_id> --index <0..7> <file.md>`,
+              400,
+            );
+          }
+          const { conn, client } = await requireWechatSite(
+            "bundle update",
+            false,
+          );
+          if (conn.wechat?.authMode === "web") {
+            const compositeId = `draft:${parseWechatCompositePostId(mediaId).baseId}#${idx}`;
+            const payload = await loadMarkdownForWechatBundle(
+              fileArg,
+              true,
+              conn,
+              client,
+            );
+            if (dryRun) {
+              if (jsonMode) {
+                emitJson({ ok: true, dryRun: true, mediaId, index: idx, title: payload.title });
+              } else {
+                stdout(`[dry-run] Would update slot ${idx} of ${mediaId}.\n`);
+              }
+              return 0;
+            }
+            const updated = await client.updatePost(compositeId, payload);
+            if (jsonMode) emitJson({ ok: true, mediaId, index: idx, article: updated });
+            else stdout(`Updated slot ${idx} of ${mediaId} (${updated.title})\n`);
+            return 0;
+          }
+          const payload = await loadMarkdownForWechatBundle(
+            fileArg,
+            true,
+            conn,
+            client,
+          );
+          if (dryRun) {
+            if (jsonMode) {
+              emitJson({ ok: true, dryRun: true, mediaId, index: idx, title: payload.title });
+            } else {
+              stdout(`[dry-run] Would update slot ${idx} of ${mediaId}.\n`);
+            }
+            return 0;
+          }
+          const res = await client.updateDraftArticle(mediaId, idx, payload);
+          if (jsonMode) emitJson(res);
+          else stdout(`Updated slot ${idx} of ${res.mediaId} (${res.article.title})\n`);
+          return 0;
+        }
+        throw new ApiError(
+          "USAGE_ERROR",
+          `Usage: ${CLI_NAME} wechat bundle <create|get|update|replace|list> ...`,
+          400,
+        );
+      }
+
+      if (sub === "preview") {
+        const mediaId = positionals[1]?.trim();
+        const wxname = typeof flags.wx === "string" ? flags.wx.trim() : "";
+        const openid = typeof flags.openid === "string" ? flags.openid.trim() : "";
+        if (!mediaId || (!wxname && !openid)) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            `Usage: ${CLI_NAME} wechat preview <media_id> (--wx <wxname> | --openid <openid>)`,
+            400,
+          );
+        }
+        const { client } = await requireWechatSite("preview", true);
+        const res = await client.previewDraft(mediaId, { wxname, openid });
+        if (jsonMode) emitJson(res);
+        else stdout(`Sent preview to ${res.target} (msgId=${res.msgId || "-"})\n`);
+        return 0;
+      }
+
+      if (sub === "tags") {
+        const { client } = await requireWechatSite("tags", true);
+        const res = await client.listUserTags();
+        if (jsonMode) emitJson(res);
+        else {
+          for (const tg of res.tags) {
+            stdout(`${tg.id}\t${tg.name}\t(${tg.count})\n`);
+          }
+        }
+        return 0;
+      }
+
+      if (sub === "mass-status") {
+        const msgId = positionals[1]?.trim();
+        if (!msgId) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            `Usage: ${CLI_NAME} wechat mass-status <msg_id>`,
+            400,
+          );
+        }
+        const { client } = await requireWechatSite("mass-status", true);
+        const res = await client.getMassSendStatus(msgId);
+        if (jsonMode) emitJson(res);
+        else stdout(`msgId=${res.msgId} status=${res.msgStatus}\n`);
+        return 0;
+      }
+
+      if (sub === "mass-delete") {
+        const msgId = positionals[1]?.trim();
+        if (!msgId) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            `Usage: ${CLI_NAME} wechat mass-delete <msg_id> [--index <0..7>] --confirm`,
+            400,
+          );
+        }
+        if (!flags.confirm) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            "删除群发消息不可逆，请传入 --confirm 确认",
+            400,
+          );
+        }
+        const rawIdx = typeof flags.index === "string" ? flags.index.trim() : "";
+        const articleIndex =
+          rawIdx !== "" && /^\d+$/.test(rawIdx)
+            ? Number.parseInt(rawIdx, 10)
+            : null;
+        if (dryRun) {
+          const preview = { ok: true, dryRun: true, msgId, articleIndex };
+          if (jsonMode) emitJson(preview);
+          else stdout(`[dry-run] Would delete mass msg ${msgId} (index=${articleIndex ?? "all"}).\n`);
+          return 0;
+        }
+        const { client } = await requireWechatSite("mass-delete", true);
+        const res = await client.deleteMassSend(msgId, { articleIndex });
+        if (jsonMode) emitJson(res);
+        else stdout(`Deleted mass msg ${res.msgId} (article_idx=${res.articleIdx})\n`);
+        return 0;
+      }
+
+      if (sub === "publish-delete") {
+        const articleId = positionals[1]?.trim();
+        if (!articleId) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            `Usage: ${CLI_NAME} wechat publish-delete <article_id> [--index <0..7>] --confirm`,
+            400,
+          );
+        }
+        if (!flags.confirm) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            "删除已发表文章不可逆，请传入 --confirm 确认",
+            400,
+          );
+        }
+        const rawIdx = typeof flags.index === "string" ? flags.index.trim() : "";
+        const articleIndex =
+          rawIdx !== "" && /^\d+$/.test(rawIdx)
+            ? Number.parseInt(rawIdx, 10)
+            : null;
+        if (dryRun) {
+          const preview = { ok: true, dryRun: true, articleId, articleIndex };
+          if (jsonMode) emitJson(preview);
+          else stdout(`[dry-run] Would delete published ${articleId} (index=${articleIndex ?? "all"}).\n`);
+          return 0;
+        }
+        const { client } = await requireWechatSite("publish-delete", true);
+        const res = await client.deletePublishedArticle(articleId, { articleIndex });
+        if (jsonMode) emitJson(res);
+        else stdout(`Deleted published ${res.articleId} (index=${res.index})\n`);
+        return 0;
+      }
+
+      if (sub === "materials") {
+        const { client } = await requireWechatSite("materials", true);
+        const offset =
+          typeof flags.offset === "string" ? Number.parseInt(flags.offset, 10) || 0 : 0;
+        const count =
+          typeof flags.limit === "string" ? Number.parseInt(flags.limit, 10) || 20 : 20;
+        const res = await client.listImageMaterials({ offset, count });
+        if (jsonMode) emitJson(res);
+        else {
+          for (const item of res.items) {
+            stdout(`${item.mediaId}\t${item.name}\t${item.url}\n`);
+          }
+        }
+        return 0;
+      }
+
+      if (sub === "stats") {
+        const beginDate =
+          typeof flags["begin-date"] === "string"
+            ? flags["begin-date"].trim()
+            : "";
+        const endDate =
+          typeof flags["end-date"] === "string"
+            ? flags["end-date"].trim()
+            : beginDate;
+        const kind =
+          typeof flags["stats-kind"] === "string"
+            ? flags["stats-kind"].trim()
+            : "total";
+        if (!beginDate) {
+          throw new ApiError(
+            "USAGE_ERROR",
+            `Usage: ${CLI_NAME} wechat stats --begin-date YYYY-MM-DD [--end-date YYYY-MM-DD] [--stats-kind total|summary|read|share]`,
+            400,
+          );
+        }
+        const { client } = await requireWechatSite("stats", true);
+        const res = await client.getArticleStats({
+          beginDate,
+          endDate,
+          kind: /** @type {any} */ (kind),
+        });
+        if (jsonMode) emitJson(res);
+        else {
+          for (const row of res.list) {
+            stdout(`${JSON.stringify(row)}\n`);
+          }
+        }
+        return 0;
+      }
+
       const fileArg = positionals[1];
       if (sub !== "render" || !fileArg) {
         throw new ApiError(
@@ -4938,6 +5519,12 @@ export async function runCli(argv, io = {}) {
       ...(typeof flags.cover === "string"
         ? { coverImage: flags.cover.trim() }
         : {}),
+      ...(typeof flags["crop-235"] === "string"
+        ? { coverCrop235_1: normalizeWechatCropSpec(flags["crop-235"]) }
+        : {}),
+      ...(typeof flags["crop-1"] === "string"
+        ? { coverCrop1_1: normalizeWechatCropSpec(flags["crop-1"]) }
+        : {}),
       ...(typeof flags["source-url"] === "string"
         ? { contentSourceUrl: flags["source-url"].trim() }
         : {}),
@@ -4992,9 +5579,16 @@ export async function runCli(argv, io = {}) {
             400,
           );
         }
+        const rawTagId =
+          typeof flags["tag-id"] === "string" ? flags["tag-id"].trim() : "";
         return await /** @type {any} */ (client).massSendDraft(mediaId, {
-          isToAll: true,
+          isToAll: !rawTagId,
+          ...(rawTagId ? { tagId: Number(rawTagId) } : {}),
           sendIgnoreReprint: Boolean(flags["send-ignore-reprint"]),
+          ...(typeof flags["client-msg-id"] === "string" &&
+          flags["client-msg-id"].trim()
+            ? { clientMsgId: flags["client-msg-id"].trim() }
+            : {}),
         });
       }
       if (typeof (/** @type {any} */ (client).publishDraft) !== "function") {
