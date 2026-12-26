@@ -198,31 +198,6 @@
             class="publish-blog-form"
             @submit.prevent="onSubmit"
           >
-            <div v-if="hasSplitLayout && selectedSiteEntry" class="publish-detail-header">
-              <div class="publish-detail-site-title">
-                <strong>{{ siteDisplayName(selectedSiteEntry.url, selectedSiteEntry.alias) }}</strong>
-                <span v-if="selectedSiteEntry.alias" class="muted" style="font-size: 12px">
-                  {{ siteHostLabel(selectedSiteEntry.url) }}
-                </span>
-              </div>
-              <div class="publish-detail-badges">
-                <span
-                  v-if="isSiteOffline(selectedSiteEntry.url)"
-                  class="badge badge-modified"
-                  :title="siteStatusMap.get(selectedSiteEntry.url)?.remoteError || t('common.unreachable')"
-                >
-                  {{ t("common.offline") }}
-                </span>
-                <span
-                  v-if="hasPost"
-                  class="badge"
-                  :class="siteActionBadgeClass(selectedSiteEntry.url)"
-                >
-                  {{ siteActionLabel(selectedSiteEntry.url) }}
-                </span>
-              </div>
-            </div>
-
             <div class="modal-body publish-modal-body">
               <div class="publish-blog-fields">
         <div class="field-group">
@@ -400,8 +375,8 @@
             key="publish-wechat"
             class="publish-step-host"
           >
-            <div v-if="hasPost || selectedSiteEntry" class="publish-detail-header">
-              <div v-if="hasPost" class="segmented" role="tablist">
+            <div v-if="hasPost" class="publish-detail-header">
+              <div class="segmented" role="tablist">
                 <button
                   :class="{ active: wechatTab === 'single' }"
                   role="tab"
@@ -422,16 +397,6 @@
                 >
                   {{ t("publish.wechatTabBundle") }}
                 </button>
-              </div>
-              <div v-if="selectedSiteEntry" class="publish-detail-site-title">
-                <strong>{{ siteDisplayName(selectedSiteEntry.url, selectedSiteEntry.alias) }}</strong>
-                <span class="badge badge-wechat-site">
-                  {{
-                    selectedSiteEntry.wechat?.authMode === "web"
-                      ? t("common.wechatQrBadge")
-                      : t("common.wechatApiBadge")
-                  }}
-                </span>
               </div>
             </div>
         <form
