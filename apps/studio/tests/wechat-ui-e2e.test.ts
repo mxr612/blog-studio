@@ -211,13 +211,16 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       status: "published",
     });
 
-    // 2. Selecting WeChat expands wide panel with 3 tabs + inline preview/settings
+    // 2. Selecting WeChat expands wide panel with 2 tabs + inline preview/settings (no History/DataCube tab)
     await radios[1]!.setValue(true);
     await flushPromises();
     expect(wrapper.find(".publish-modal-card").classes()).toContain("is-wechat-wide");
-    expect(wrapper.text()).toContain("单篇发布");
-    expect(wrapper.text()).toContain("多图文编排");
-    expect(wrapper.text()).toContain("发刊记录与数据");
+    expect(wrapper.findAll('[role="tab"]').map((b) => b.text().trim())).toEqual([
+      "单篇发布",
+      "多图文编排",
+    ]);
+    expect(wrapper.text()).not.toContain("发刊记录与数据");
+    expect(wrapper.text()).not.toContain("DataCube");
     expect(wrapper.find(".wechat-phone-frame").exists()).toBe(true);
     expect(wrapper.text()).toContain("直接发表");
     expect(wrapper.text()).toContain("群发推送");
@@ -251,7 +254,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       wechatPublishMode: "mass",
     });
 
-    // 3. Clicking 多图文编排 & 发刊记录与数据 renders embedded WechatBundleModal tabs
+    // 3. Clicking 多图文编排 renders embedded WechatBundleModal without history/stats UI
     const bundleTab = wrapper
       .findAll('[role="tab"]')
       .find((b) => b.text().trim() === "多图文编排");
@@ -259,13 +262,8 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     await flushPromises();
     expect(wrapper.find(".wechat-bundle-embedded").exists()).toBe(true);
     expect(wrapper.find(".wechat-bundle-account-select").exists()).toBe(false);
-
-    const historyTab = wrapper
-      .findAll('[role="tab"]')
-      .find((b) => b.text().trim() === "发刊记录与数据");
-    await historyTab!.trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".wechat-bundle-history").exists()).toBe(true);
+    expect(wrapper.find(".wechat-bundle-history").exists()).toBe(false);
+    expect(wrapper.find(".wechat-stats-table").exists()).toBe(false);
 
     wrapper.unmount();
   });
@@ -445,7 +443,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     expect(rendered.html).toContain("Braun");
   });
 
-  it("supports multi-article bundle composition, reordering, preview, tag mass send, history delete, and cover cropping", async () => {
+  it("supports multi-article bundle composition, reordering, preview, and cover cropping", async () => {
     const pushWechatBundle = vi.fn().mockResolvedValue({
       ok: true,
       bundle: {
@@ -469,30 +467,14 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     });
     const listWechatBundles = vi.fn().mockResolvedValue({
       ok: true,
-      bundles: [
-        {
-          bundleId: "bundle_hist_1",
-          siteUrl: WECHAT_OPENAPI_SITE.url,
-          status: "mass-sent",
-          msgId: "msg_h1",
-          items: [
-            { slotIndex: 0, docId: "doc_a", remoteTitle: "已发头条" },
-            { slotIndex: 1, docId: "doc_b", remoteTitle: "已发次条" },
-          ],
-          createdAt: "2026-12-25T00:00:00.000Z",
-          updatedAt: "2026-12-25T00:00:00.000Z",
-        },
-      ],
+      bundles: [],
     });
-    const deleteWechatRemotePublished = vi.fn().mockResolvedValue({ ok: true });
-    vi.stubGlobal("confirm", () => true);
 
     (window as unknown as { studio: Record<string, unknown> }).studio = {
       pushWechatBundle,
       previewWechatDraft,
       listWechatTags,
       listWechatBundles,
-      deleteWechatRemotePublished,
       listWechatImageMaterials: vi.fn().mockResolvedValue({ ok: true, totalCount: 0, itemCount: 0, items: [] }),
     };
 
@@ -595,25 +577,9 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       wxname: "wx_dev",
       saveDefaultWxname: true,
     });
-
-    // Switch to History tab & delete slot 1 (0-based)
-    const historyTab = Array.from(modalEl.querySelectorAll('[role="tab"]')).find((b) =>
-      b.textContent?.includes("发刊记录与数据"),
-    ) as HTMLButtonElement;
-    historyTab.click();
-    await flushPromises();
-    const slotDelBtns = Array.from(modalEl.querySelectorAll("button")).filter((b) =>
-      b.textContent?.includes("撤回此篇"),
-    ) as HTMLButtonElement[];
-    slotDelBtns[1].click();
-    await flushPromises();
-    expect(deleteWechatRemotePublished).toHaveBeenCalledWith(
-      expect.objectContaining({
-        mode: "mass",
-        msgId: "msg_h1",
-        articleIndex: 1,
-      }),
-    );
+    expect(modalEl.querySelector(".wechat-bundle-history")).toBeNull();
+    expect(modalEl.querySelector(".wechat-stats-table")).toBeNull();
+    expect(modalEl.textContent).not.toContain("发刊记录与数据");
     wrapper.unmount();
 
     // Cropper reset emits centered normalized coordinates
@@ -628,7 +594,6 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     await resetBtn!.trigger("click");
     expect(cropper.emitted("update:crop235_1")?.[0]?.[0]).toMatch(/^\d/);
     cropper.unmount();
-    vi.unstubAllGlobals();
   });
 
   it("lists only unsent posts targeting the selected WeChat account and hydrates metadataOnly remote drafts", async () => {
@@ -871,20 +836,6 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       },
       wechatPublish: { mode: "freepublish", publishId: "p1", publishState: "published" },
     }));
-    const getWechatMassStatus = vi.fn(async () => ({
-      ok: true,
-      msgId: "msg_refresh_1",
-      msgStatus: "SEND_FAIL",
-      bundle: {
-        bundleId: "b_mass_1",
-        siteUrl: WECHAT_OPENAPI_SITE.url,
-        status: "mass-failed",
-        msgId: "msg_refresh_1",
-        items: [{ slotIndex: 0, docId: "d1", remoteTitle: "群发头条" }],
-        createdAt: "2026-12-26T00:00:00.000Z",
-        updatedAt: "2026-12-26T00:00:00.000Z",
-      },
-    }));
     const listWechatImageMaterials = vi.fn(async () => ({
       ok: true,
       totalCount: 1,
@@ -905,7 +856,6 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       listWechatTags,
       getPost,
       pushWechatBundle,
-      getWechatMassStatus,
       listWechatImageMaterials,
       saveWechatPostMeta,
     };
@@ -1006,7 +956,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     removeBtns[1].click();
     await flushPromises();
 
-    // 3. submitPublish resets composer slots, switches to History tab, and emits updated
+    // 3. submitPublish resets composer slots and emits updated without switching to a history tab
     const pubBtn = Array.from(modalEl.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("直接发表全部 1 篇"),
     ) as HTMLButtonElement;
@@ -1014,32 +964,20 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     await flushPromises();
     expect(pushWechatBundle).toHaveBeenCalledTimes(1);
     expect(wrapper.emitted("updated")).toBeTruthy();
-    const historyTab = Array.from(modalEl.querySelectorAll('[role="tab"]')).find((b) =>
-      b.textContent?.includes("发刊记录与数据"),
-    ) as HTMLButtonElement;
-    expect(historyTab.getAttribute("aria-selected")).toBe("true");
+    expect(modalEl.textContent).toContain("请从右侧添加 1–8 篇文章进行编排");
+    expect(modalEl.querySelector(".wechat-bundle-history")).toBeNull();
 
-    // 4. History shows failReason + Load button for freepublish-failed; refreshMassStatus emits updated & toast
-    expect(modalEl.textContent).toContain("原创校验失败");
-    const refreshBtn = Array.from(modalEl.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("刷新状态"),
-    ) as HTMLButtonElement;
-    refreshBtn.click();
-    await flushPromises();
-    expect(getWechatMassStatus).toHaveBeenCalledWith({
-      siteUrl: WECHAT_OPENAPI_SITE.url,
-      msgId: "msg_refresh_1",
-      bundleId: "b_mass_1",
-    });
-    expect(wrapper.emitted("toast")?.some((e) => String(e[0]).includes("群发状态已刷新：群发失败"))).toBe(true);
-    expect(wrapper.emitted("updated")!.length).toBeGreaterThanOrEqual(2);
+    // 4. Draft loader select lists only editable drafts (remote:m_disc & b_failed_1, not b_mass_1)
+    const draftSelect = modalEl.querySelector(
+      ".wechat-bundle-draft-select",
+    ) as HTMLSelectElement;
+    expect(draftSelect).toBeTruthy();
+    const draftOptions = Array.from(draftSelect.options).map((o) => o.value);
+    expect(draftOptions).toEqual(["", "remote:m_disc", "b_failed_1"]);
 
-    // 5. Load remoteDiscovered 2-article draft -> hydrates both slots via getPost
-    const loadBtns = Array.from(modalEl.querySelectorAll("button")).filter((b) =>
-      b.textContent?.includes("载入编辑"),
-    ) as HTMLButtonElement[];
-    expect(loadBtns.length).toBe(2); // remoteDiscovered draft + freepublish-failed bundle
-    loadBtns[0].click();
+    // 5. Selecting remoteDiscovered 2-article draft hydrates both slots via getPost
+    draftSelect.value = "remote:m_disc";
+    draftSelect.dispatchEvent(new Event("change"));
     await flushPromises();
     expect(getPost).toHaveBeenCalledWith({ siteUrl: WECHAT_OPENAPI_SITE.url, id: "draft:m_disc#0" });
     expect(getPost).toHaveBeenCalledWith({ siteUrl: WECHAT_OPENAPI_SITE.url, id: "draft:m_disc#1" });
@@ -1130,7 +1068,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     expect(multiModal.text()).toContain("重新群发（新建）");
     multiModal.unmount();
 
-    // 2. WeChat-only already-published post selects the only authed site and shows republish warning + bundle/history tabs
+    // 2. WeChat-only already-published post selects the only authed site and shows republish warning + bundle tab (no history tab)
     const wxOnlyModal = mount(PublishModal, {
       attachTo: document.body,
       props: {
@@ -1153,7 +1091,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     expect((onlyRadio.element as HTMLInputElement).checked).toBe(true);
     expect(wxOnlyModal.text()).toContain("微信不支持修改已发正文");
     expect(wxOnlyModal.text()).toContain("多图文编排");
-    expect(wxOnlyModal.text()).toContain("发刊记录与数据");
+    expect(wxOnlyModal.text()).not.toContain("发刊记录与数据");
     wxOnlyModal.unmount();
 
     // 3. Standalone WechatPreviewModal still works when mounted directly

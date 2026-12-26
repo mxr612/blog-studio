@@ -16,26 +16,6 @@
             <h3 id="wechat-bundle-title" class="modal-title">
               {{ t("wechatBundle.title") }}
             </h3>
-            <div class="segmented" style="margin-top: 8px" role="tablist">
-              <button
-                :class="{ active: activeTab === 'composer' }"
-                role="tab"
-                :aria-selected="activeTab === 'composer'"
-                type="button"
-                @click="setActiveTab('composer')"
-              >
-                {{ t("wechatBundle.tabComposer") }}
-              </button>
-              <button
-                :class="{ active: activeTab === 'history' }"
-                role="tab"
-                :aria-selected="activeTab === 'history'"
-                type="button"
-                @click="setActiveTab('history')"
-              >
-                {{ t("wechatBundle.tabHistory") }}
-              </button>
-            </div>
           </div>
           <button
             class="btn btn-quiet btn-sm modal-close"
@@ -50,7 +30,7 @@
 
         <div class="wechat-bundle-body">
           <!-- Account bar -->
-          <div v-if="!embedded || activeTab === 'composer'" class="wechat-bundle-toolbar">
+          <div class="wechat-bundle-toolbar">
             <label v-if="!embedded" class="wechat-bundle-account-select">
               <span class="field-label" style="margin: 0">{{ t("wechatBundle.account") }}</span>
               <select
@@ -72,17 +52,34 @@
               </select>
             </label>
             <input
-              v-if="activeTab === 'composer'"
               v-model="bundleLabel"
               class="field-input field-input-sm"
               style="flex: 1; min-width: 180px"
               :placeholder="t('wechatBundle.labelPlaceholder')"
               :disabled="busy"
             />
+            <select
+              v-if="editableBundles.length > 0"
+              class="field-input field-input-sm wechat-bundle-draft-select"
+              :value="loadedDraftSelectValue"
+              :aria-label="t('wechatBundle.loadDraftSelect')"
+              :disabled="busy"
+              @change="onSelectEditableBundle"
+            >
+              <option value="">
+                {{ t("wechatBundle.loadDraftPlaceholder", { count: editableBundles.length }) }}
+              </option>
+              <option
+                v-for="b in editableBundles"
+                :key="b.bundleId"
+                :value="b.bundleId"
+              >
+                {{ formatEditableBundleOption(b) }}
+              </option>
+            </select>
           </div>
 
-          <!-- TAB 1: COMPOSER -->
-          <div v-if="activeTab === 'composer'" class="wechat-bundle-grid">
+          <div class="wechat-bundle-grid">
             <!-- Left: Authentic WeChat multi-article card preview -->
             <div class="wechat-bundle-stage">
               <div class="field-label" style="margin-bottom: 8px">
@@ -450,149 +447,20 @@
               <div class="muted" style="font-size: 11px; line-height: 1.5">
                 {{ t("wechatBundle.platformLimitNote") }}
               </div>
-            </div>
-          </div>
 
-          <div v-else class="wechat-bundle-history">
-            <div v-if="bundles.length === 0" class="muted" style="padding: 16px 0">
-              {{ t("wechatBundle.historyEmpty") }}
-            </div>
-            <div v-else class="wechat-bundle-history-list">
-              <div
-                v-for="b in bundles"
-                :key="b.bundleId"
-                class="wechat-bundle-history-card"
-              >
-                <div class="publish-section-head">
-                  <div class="field-row" style="gap: 8px; flex-wrap: wrap">
-                    <strong>{{ b.label || b.items[0]?.remoteTitle || b.bundleId }}</strong>
-                    <span class="badge">{{ bundleStatusLabel(b.status) }}</span>
-                    <span v-if="b.remoteDiscovered" class="badge badge-wechat-site">
-                      {{ t("wechatBundle.remoteDiscovered") }}
-                    </span>
-                  </div>
-                  <div class="field-row" style="gap: 6px; flex-wrap: wrap">
-                    <button
-                      v-if="b.status === 'draft' || b.status === 'freepublish-failed'"
-                      class="btn btn-xs"
-                      type="button"
-                      @click="loadBundleIntoComposer(b)"
-                    >
-                      {{ t("wechatBundle.loadDraft") }}
-                    </button>
-                    <button
-                      v-if="isOpenApi && b.msgId && (b.status === 'mass-sending' || b.status === 'mass-sent')"
-                      class="btn btn-xs"
-                      type="button"
-                      @click="refreshMassStatus(b)"
-                    >
-                      {{ t("wechatBundle.refreshStatus") }}
-                    </button>
-                    <button
-                      v-if="isOpenApi && (b.msgId || b.remoteArticleId) && b.status !== 'deleted'"
-                      class="btn btn-xs"
-                      type="button"
-                      @click="deleteRemote(b, null)"
-                    >
-                      {{ t("wechatBundle.deleteBundle") }}
-                    </button>
-                  </div>
-                </div>
-                <div class="wechat-bundle-history-items">
-                  <div
-                    v-for="it in b.items"
-                    :key="`${b.bundleId}-${it.slotIndex}`"
-                    class="wechat-bundle-history-item"
-                  >
-                    <span class="muted" style="font-size: 11px; min-width: 44px">
-                      {{
-                        it.slotIndex === 0
-                          ? t("wechatBundle.headBadge")
-                          : t("wechatBundle.subBadge", { n: it.slotIndex + 1 })
-                      }}
-                    </span>
-                    <span
-                      class="truncate"
-                      style="flex: 1"
-                      :style="it.isDeleted ? { textDecoration: 'line-through', opacity: 0.6 } : undefined"
-                    >
-                      {{ it.remoteTitle }}
-                    </span>
-                    <span
-                      v-if="it.failReason"
-                      class="muted"
-                      style="font-size: 11px; color: var(--danger)"
-                    >
-                      {{ it.failReason }}
-                    </span>
-                    <span v-if="it.isDeleted" class="badge">{{ t("wechatBundle.deletedBadge") }}</span>
-                    <button
-                      v-if="isOpenApi && !it.isDeleted && (b.msgId || b.remoteArticleId) && b.status !== 'deleted'"
-                      class="btn btn-quiet btn-xs"
-                      type="button"
-                      @click="deleteRemote(b, it.slotIndex)"
-                    >
-                      {{ t("wechatBundle.deleteSlot") }}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- OpenAPI DataCube Stats -->
-            <div v-if="isOpenApi" class="wechat-bundle-stats-section">
-              <div class="publish-section-head">
-                <span class="field-label" style="margin: 0">
-                  {{ t("wechatBundle.statsTitle") }}
-                </span>
-              </div>
-              <div class="field-row" style="gap: 8px; flex-wrap: wrap; margin: 8px 0">
-                <input
-                  v-model="statsDate"
-                  type="date"
-                  class="field-input field-input-sm"
-                  style="width: 150px"
-                />
-                <select
-                  v-model="statsKind"
-                  class="field-input field-input-sm"
-                  style="width: 140px"
-                >
-                  <option value="total">{{ t("wechatBundle.statsKindTotal") }}</option>
-                  <option value="summary">{{ t("wechatBundle.statsKindSummary") }}</option>
-                  <option value="read">{{ t("wechatBundle.statsKindRead") }}</option>
-                  <option value="share">{{ t("wechatBundle.statsKindShare") }}</option>
-                </select>
+              <div class="muted" style="font-size: 11px; line-height: 1.5">
+                {{ t("wechat.footerOpenPrefix") }}
                 <button
-                  class="btn btn-sm"
+                  class="field-link-btn field-link-inline"
                   type="button"
-                  :disabled="loadingStats"
-                  @click="queryStats"
+                  :title="t('publish.openMpBackendTitle')"
+                  @click="openExternalHttpUrl(WECHAT_MP_CONSOLE_URL)"
                 >
-                  {{ t("wechatBundle.statsQuery") }}
+                  <span>{{ t("common.wechatConsole") }}</span>
+                  <ArrowUpRight :size="11" aria-hidden="true" />
                 </button>
+                {{ t("wechat.footerOpenSuffix") }}
               </div>
-              <div v-if="statsRows.length === 0" class="muted" style="font-size: 11.5px">
-                {{ t("wechatBundle.statsEmpty") }}
-              </div>
-              <table v-else class="wechat-stats-table">
-                <thead>
-                  <tr>
-                    <th>{{ t("wechatBundle.statsColTitle") }}</th>
-                    <th>{{ t("wechatBundle.statsColRead") }}</th>
-                    <th>{{ t("wechatBundle.statsColShare") }}</th>
-                    <th>{{ t("wechatBundle.statsColFav") }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(row, rIdx) in statsRows" :key="rIdx">
-                    <td>{{ row.title || row.ref_date || "-" }}</td>
-                    <td>{{ statReadText(row) }}</td>
-                    <td>{{ row.share_user ?? 0 }} / {{ row.share_count ?? 0 }}</td>
-                    <td>{{ row.add_to_fav_count ?? row.add_to_fav_user ?? 0 }}</td>
-                  </tr>
-                </tbody>
-              </table>
             </div>
           </div>
         </div>
@@ -602,7 +470,7 @@
 </template>
 
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, Trash2, X } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, ArrowUpRight, Trash2, X } from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import {
   formatWechatDraftPostId,
@@ -621,6 +489,10 @@ import type {
   WechatImageMaterial,
   WechatUserTag,
 } from "../types/studio";
+import {
+  openExternalHttpUrl,
+  WECHAT_MP_CONSOLE_URL,
+} from "../utils/external-links";
 import { renderStudioPostForWechat } from "../utils/wechat-preview";
 import WechatCoverCropper from "./WechatCoverCropper.vue";
 
@@ -648,30 +520,21 @@ const props = withDefaults(
     initialDocId?: string | null;
     embedded?: boolean;
     fixedSiteUrl?: string | null;
-    tab?: "composer" | "history" | null;
   }>(),
   {
     initialSiteUrl: null,
     initialDocId: null,
     embedded: false,
     fixedSiteUrl: null,
-    tab: null,
   },
 );
 
 const emit = defineEmits<{
   close: [];
   updated: [];
-  "update:tab": [tab: "composer" | "history"];
   toast: [message: string, kind?: "info" | "error"];
 }>();
 
-const activeTab = ref<"composer" | "history">(props.tab ?? "composer");
-
-function setActiveTab(next: "composer" | "history") {
-  activeTab.value = next;
-  emit("update:tab", next);
-}
 const selectedSiteUrl = ref("");
 const bundleId = ref<string | null>(null);
 const currentMediaId = ref("");
@@ -701,15 +564,44 @@ const materialUrlById = ref<Record<string, string>>({});
 
 const bundles = ref<WechatBundleRecord[]>([]);
 let auxLoadSeq = 0;
-const statsDate = ref(yesterdayIsoDate());
-const statsKind = ref<"total" | "summary" | "read" | "share">("total");
-const loadingStats = ref(false);
-const statsRows = ref<Array<Record<string, unknown>>>([]);
 
-function yesterdayIsoDate(): string {
-  const d = new Date(Date.now() - 86_400_000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const editableBundles = computed(() =>
+  bundles.value.filter(
+    (b) => b.status === "draft" || b.status === "freepublish-failed",
+  ),
+);
+
+const loadedDraftSelectValue = computed(() => {
+  const hit = editableBundles.value.find(
+    (b) =>
+      (bundleId.value && b.bundleId === bundleId.value) ||
+      (currentMediaId.value && b.remoteMediaId === currentMediaId.value),
+  );
+  return hit?.bundleId ?? "";
+});
+
+function formatEditableBundleOption(bundle: WechatBundleRecord): string {
+  const title = bundle.label || bundle.items[0]?.remoteTitle || bundle.bundleId;
+  const status =
+    bundle.status === "freepublish-failed"
+      ? t("wechatBundle.statusPublishFailed")
+      : bundle.remoteDiscovered
+        ? t("wechatBundle.remoteDiscovered")
+        : t("wechatBundle.statusDraft");
+  return t("wechatBundle.draftOptionLabel", {
+    title,
+    count: bundle.items.length,
+    status,
+  });
+}
+
+function onSelectEditableBundle(event: Event) {
+  const selectedId = (event.target as HTMLSelectElement).value;
+  if (!selectedId) return;
+  const hit = editableBundles.value.find((b) => b.bundleId === selectedId);
+  if (hit) {
+    void loadBundleIntoComposer(hit);
+  }
 }
 
 const activeSite = computed(
@@ -1189,87 +1081,11 @@ async function submitPublish() {
       );
     }
     resetComposerState();
-    setActiveTab("history");
     await loadSiteAuxiliaryData();
     emit("updated");
   } finally {
     publishing.value = false;
   }
-}
-
-function bundleStatusLabel(status: WechatBundleRecord["status"]): string {
-  switch (status) {
-    case "draft":
-      return t("wechatBundle.statusDraft");
-    case "freepublish-pending":
-      return t("wechatBundle.statusPending");
-    case "freepublish-failed":
-      return t("wechatBundle.statusPublishFailed");
-    case "published":
-      return t("wechatBundle.statusPublished");
-    case "mass-sending":
-      return t("wechatBundle.statusMassSending");
-    case "mass-sent":
-      return t("wechatBundle.statusMassSent");
-    case "mass-failed":
-      return t("wechatBundle.statusMassFailed");
-    case "deleted":
-      return t("wechatBundle.statusDeleted");
-    default:
-      return status;
-  }
-}
-
-async function refreshMassStatus(bundle: WechatBundleRecord) {
-  if (!bundle.msgId || typeof window.studio?.getWechatMassStatus !== "function") return;
-  const res = await window.studio.getWechatMassStatus({
-    siteUrl: bundle.siteUrl,
-    msgId: bundle.msgId,
-    bundleId: bundle.bundleId,
-  });
-  if (!res.ok) {
-    emit("toast", res.error || "Failed to refresh mass status", "error");
-    return;
-  }
-  await loadSiteAuxiliaryData();
-  emit("updated");
-  emit(
-    "toast",
-    t("wechatBundle.massStatusRefreshed", {
-      status: res.bundle
-        ? bundleStatusLabel(res.bundle.status)
-        : (res.msgStatus || "-"),
-    }),
-  );
-}
-
-async function deleteRemote(
-  bundle: WechatBundleRecord,
-  articleIndex: number | null,
-) {
-  if (typeof window.studio?.deleteWechatRemotePublished !== "function") return;
-  const confirmText =
-    articleIndex === null
-      ? t("wechatBundle.deleteConfirmWhole")
-      : t("wechatBundle.deleteConfirmSlot", { n: articleIndex + 1 });
-  if (typeof window.confirm === "function" && !window.confirm(confirmText)) {
-    return;
-  }
-  const mode = bundle.msgId ? "mass" : "freepublish";
-  const res = await window.studio.deleteWechatRemotePublished({
-    siteUrl: bundle.siteUrl,
-    mode,
-    msgId: bundle.msgId,
-    articleId: bundle.remoteArticleId,
-    articleIndex,
-    bundleId: bundle.bundleId,
-  });
-  if (!res.ok) {
-    emit("toast", res.error || "Delete failed", "error");
-    return;
-  }
-  await loadSiteAuxiliaryData();
-  emit("updated");
 }
 
 async function loadBundleIntoComposer(bundle: WechatBundleRecord) {
@@ -1346,40 +1162,7 @@ async function loadBundleIntoComposer(bundle: WechatBundleRecord) {
 
   slots.value = hydratedSlots;
   selectedSlotIndex.value = 0;
-  setActiveTab("composer");
   await Promise.all(slots.value.map((s) => renderSlot(s)));
-}
-
-function statReadText(row: Record<string, unknown>): string {
-  const details = Array.isArray(row.details) ? row.details : [];
-  if (details.length > 0) {
-    const latest = details[details.length - 1] as Record<string, unknown>;
-    return `${latest.int_page_read_user ?? 0} / ${latest.int_page_read_count ?? 0}`;
-  }
-  return `${row.int_page_read_user ?? 0} / ${row.int_page_read_count ?? 0}`;
-}
-
-async function queryStats() {
-  if (!selectedSiteUrl.value || typeof window.studio?.getWechatStats !== "function") {
-    return;
-  }
-  loadingStats.value = true;
-  try {
-    const res = await window.studio.getWechatStats({
-      siteUrl: selectedSiteUrl.value,
-      beginDate: statsDate.value,
-      endDate: statsDate.value,
-      kind: statsKind.value,
-    });
-    if (!res.ok) {
-      emit("toast", res.error || "Failed to fetch stats", "error");
-      statsRows.value = [];
-      return;
-    }
-    statsRows.value = res.list;
-  } finally {
-    loadingStats.value = false;
-  }
 }
 
 function onBackdropClick() {
@@ -1391,16 +1174,6 @@ function onClose() {
   if (busy.value) return;
   emit("close");
 }
-
-watch(
-  () => props.tab,
-  (nextTab) => {
-    if (nextTab === "composer" || nextTab === "history") {
-      activeTab.value = nextTab;
-    }
-  },
-  { immediate: true },
-);
 
 watch(
   () => props.fixedSiteUrl,
@@ -1417,7 +1190,6 @@ watch(selectedSiteUrl, (next, prev) => {
   selectedTagValue.value = "all";
   materials.value = [];
   materialUrlById.value = {};
-  statsRows.value = [];
   void loadSiteAuxiliaryData();
 });
 
@@ -1439,7 +1211,6 @@ watch(
       "";
     resetComposerState();
     selectedTagValue.value = "all";
-    activeTab.value = props.tab ?? "composer";
     if (props.initialDocId) {
       const seed = props.posts.find(
         (p) => p.docId === props.initialDocId || p.key === props.initialDocId,

@@ -155,10 +155,9 @@
           </div>
         </div>
 
-        <div v-if="isWechatSelected" class="publish-wechat-tabs-row">
+        <div v-if="isWechatSelected && hasPost" class="publish-wechat-tabs-row">
           <div class="segmented" role="tablist">
             <button
-              v-if="hasPost"
               :class="{ active: wechatTab === 'single' }"
               role="tab"
               :aria-selected="wechatTab === 'single'"
@@ -177,16 +176,6 @@
               @click="wechatTab = 'bundle'"
             >
               {{ t("publish.wechatTabBundle") }}
-            </button>
-            <button
-              :class="{ active: wechatTab === 'history' }"
-              role="tab"
-              :aria-selected="wechatTab === 'history'"
-              type="button"
-              :disabled="submitting"
-              @click="wechatTab = 'history'"
-            >
-              {{ t("publish.wechatTabHistory") }}
             </button>
           </div>
         </div>
@@ -548,11 +537,9 @@
           embedded
           :open="open"
           :fixed-site-url="selectedSiteUrl"
-          :tab="wechatTab === 'history' ? 'history' : 'composer'"
           :wechat-sites="authedWechatSites"
           :posts="posts"
           :initial-doc-id="hasPost ? postDocId : null"
-          @update:tab="(next) => { wechatTab = next === 'history' ? 'history' : 'bundle'; }"
           @updated="emit('bundle-updated')"
           @toast="(m, k) => emit('toast', m, k)"
         />
@@ -612,7 +599,7 @@ const props = withDefaults(
     posts?: StudioPostItem[];
     hasPost?: boolean;
     syncingWechatDraft?: boolean;
-    initialWechatTab?: "single" | "bundle" | "history";
+    initialWechatTab?: "single" | "bundle";
     focusSiteUrl?: string | null;
     currentStatus: PostStatus;
     currentExcludeFromRss?: boolean;
@@ -675,7 +662,7 @@ const customTimeInput = ref("");
 const timeError = ref("");
 const timeInputRef = ref<HTMLInputElement | null>(null);
 
-const wechatTab = ref<"single" | "bundle" | "history">("single");
+const wechatTab = ref<"single" | "bundle">("single");
 const wechatPublishMode = ref<"freepublish" | "mass">("freepublish");
 const wechatMassConfirmed = ref(false);
 const wechatSendIgnoreReprint = ref(false);
@@ -971,7 +958,7 @@ function selectSite(url: string) {
     wechatTags.value = [];
     if (!props.hasPost) {
       wechatTab.value = "bundle";
-    } else if (wechatTab.value !== "bundle" && wechatTab.value !== "history") {
+    } else if (wechatTab.value !== "bundle") {
       wechatTab.value = "single";
     }
   } else {

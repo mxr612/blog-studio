@@ -5800,12 +5800,14 @@ textarea {
 }
 
 .wechat-bundle-slot-inspector,
-.wechat-bundle-panel,
-.wechat-bundle-history-card,
-.wechat-bundle-stats-section {
+.wechat-bundle-panel {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
+}
+
+.wechat-bundle-draft-select {
+  max-width: 260px;
 }
 
 .wechat-bundle-picker-list {
@@ -5830,40 +5832,6 @@ textarea {
 
 .wechat-bundle-picker-row:hover {
   background: var(--bg-muted, rgba(0, 0, 0, 0.04));
-}
-
-.wechat-bundle-history-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.wechat-bundle-history-items {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.wechat-bundle-history-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-}
-
-.wechat-stats-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-  margin-top: 6px;
-}
-
-.wechat-stats-table th,
-.wechat-stats-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
 }
 
 /* ExportModal */
