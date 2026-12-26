@@ -252,6 +252,18 @@
                     :disabled="savingWechatSettings"
                   />
                 </div>
+                <div
+                  v-if="site.wechat?.authMode === 'openapi'"
+                  class="field-group"
+                >
+                  <label class="field-label">{{ t("rail.defaultPreviewWxname") }}</label>
+                  <input
+                    v-model="wechatSettingsForm.defaultPreviewWxname"
+                    class="field-input field-input-sm"
+                    :placeholder="t('rail.defaultPreviewWxnamePlaceholder')"
+                    :disabled="savingWechatSettings"
+                  />
+                </div>
                 <div class="rail-wechat-checks">
                   <label class="rail-wechat-check-item">
                     <input
@@ -554,6 +566,7 @@ const wechatSettingsForm = reactive({
   defaultAuthor: "",
   defaultTheme: "classic" as WechatThemeId,
   proxyUrl: "",
+  defaultPreviewWxname: "",
   needOpenComment: false,
   onlyFansCanComment: false,
   autoSyncDraft: true,
@@ -742,6 +755,8 @@ function toggleWechatSettings(site: StudioSiteEntry) {
   wechatSettingsForm.defaultAuthor = site.wechat?.defaultAuthor ?? "";
   wechatSettingsForm.defaultTheme = site.wechat?.defaultTheme ?? "classic";
   wechatSettingsForm.proxyUrl = site.wechat?.proxyUrl ?? "";
+  wechatSettingsForm.defaultPreviewWxname =
+    site.wechat?.defaultPreviewWxname ?? "";
   wechatSettingsForm.needOpenComment = Boolean(site.wechat?.needOpenComment);
   wechatSettingsForm.onlyFansCanComment = Boolean(
     site.wechat?.onlyFansCanComment,
@@ -758,7 +773,10 @@ async function saveWechatSettings(site: StudioSiteEntry) {
       defaultAuthor: wechatSettingsForm.defaultAuthor.trim(),
       defaultTheme: wechatSettingsForm.defaultTheme,
       ...(site.wechat?.authMode === "openapi"
-        ? { proxyUrl: wechatSettingsForm.proxyUrl.trim() }
+        ? {
+            proxyUrl: wechatSettingsForm.proxyUrl.trim(),
+            defaultPreviewWxname: wechatSettingsForm.defaultPreviewWxname.trim(),
+          }
         : {}),
       needOpenComment: wechatSettingsForm.needOpenComment,
       onlyFansCanComment:

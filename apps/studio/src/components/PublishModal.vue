@@ -351,6 +351,23 @@
               <div style="font-weight: 500; color: var(--danger)">
                 {{ t("publish.wechatMassDesc") }}
               </div>
+              <div class="field-group" style="margin-top: 4px">
+                <label class="field-label">{{ t("publish.massAudience") }}</label>
+                <select
+                  v-model="wechatSelectedTagValue"
+                  class="field-input field-input-sm"
+                  :disabled="submitting"
+                >
+                  <option value="all">{{ t("publish.massAllFollowers") }}</option>
+                  <option
+                    v-for="tag in wechatTags"
+                    :key="tag.id"
+                    :value="String(tag.id)"
+                  >
+                    {{ t("publish.massTagOption", { name: tag.name, count: tag.count }) }}
+                  </option>
+                </select>
+              </div>
               <label class="publish-wechat-check">
                 <input
                   v-model="wechatSendIgnoreReprint"
@@ -365,8 +382,23 @@
                   type="checkbox"
                   :disabled="submitting"
                 />
-                <span>{{ t("publish.confirmMass") }}</span>
+                <span>
+                  {{
+                    wechatSelectedTagValue === "all"
+                      ? t("publish.confirmMass")
+                      : t("publish.confirmMassTarget", { target: selectedWechatTagLabel })
+                  }}
+                </span>
               </label>
+              <button
+                class="field-link-btn"
+                type="button"
+                style="align-self: flex-start"
+                :disabled="submitting"
+                @click="emit('open-wechat-bundle')"
+              >
+                {{ t("publish.openWechatBundleTip") }}
+              </button>
             </div>
             <div
               v-if="checkedWebWechatUrls.length > 0"
@@ -499,7 +531,9 @@ import type {
   PublishTimeMode,
   StudioSiteEntry,
   StudioSiteStatus,
+  WechatMassTarget,
   WechatPublishMode,
+  WechatUserTag,
 } from "../types/studio";
 import {
   openExternalHttpUrl,
@@ -536,12 +570,14 @@ const emit = defineEmits<{
       publishedAt: string | null;
       wechatPublishMode?: WechatPublishMode;
       wechatSendIgnoreReprint?: boolean;
+      wechatMassTarget?: WechatMassTarget | null;
     },
   ];
   "discard-draft": [siteUrls: string[]];
   "revert-to-draft": [siteUrls: string[]];
   "add-site": [initial?: { url?: string; username?: string }];
   "open-wechat-preview": [];
+  "open-wechat-bundle": [];
 }>();
 
 const checkedUrls = ref<string[]>([]);
@@ -555,6 +591,16 @@ const timeInputRef = ref<HTMLInputElement | null>(null);
 const wechatPublishMode = ref<"freepublish" | "mass">("freepublish");
 const wechatMassConfirmed = ref(false);
 const wechatSendIgnoreReprint = ref(false);
+const wechatSelectedTagValue = ref("all");
+const wechatTags = ref<WechatUserTag[]>([]);
+
+const selectedWechatTagLabel = computed(() => {
+  if (wechatSelectedTagValue.value === "all") return t("publish.massAllFollowers");
+  const hit = wechatTags.value.find(
+    (tg) => String(tg.id) === wechatSelectedTagValue.value,
+  );
+  return hit ? hit.name : wechatSelectedTagValue.value;
+});
 
 const postCapableSites = computed(() =>
   props.sites.filter((site) => site.features?.posts !== false),
@@ -727,7 +773,25 @@ function initWechatFields() {
   wechatPublishMode.value = "freepublish";
   wechatMassConfirmed.value = false;
   wechatSendIgnoreReprint.value = false;
+  wechatSelectedTagValue.value = "all";
+  wechatTags.value = [];
 }
+
+watch(
+  [wechatPublishMode, checkedOpenApiWechatUrls],
+  async ([mode, urls]) => {
+    if (mode !== "mass" || urls.length === 0) return;
+    if (typeof window.studio?.listWechatTags !== "function") return;
+    const targetUrl = urls[0];
+    if (!targetUrl) return;
+    try {
+      const res = await window.studio.listWechatTags(targetUrl);
+      if (res.ok) wechatTags.value = res.tags;
+    } catch {
+      wechatTags.value = [];
+    }
+  },
+);
 
 function initFromProps() {
   timeError.value = "";
@@ -1074,6 +1138,23 @@ function onSubmit() {
             wechatPublishMode.value === "mass"
               ? wechatSendIgnoreReprint.value
               : false,
+          ...(wechatPublishMode.value === "mass"
+            ? {
+                wechatMassTarget:
+                  wechatSelectedTagValue.value === "all"
+                    ? { isToAll: true }
+                    : (() => {
+                        const hit = wechatTags.value.find(
+                          (tg) => String(tg.id) === wechatSelectedTagValue.value,
+                        );
+                        return {
+                          isToAll: false,
+                          tagId: Number(wechatSelectedTagValue.value),
+                          ...(hit ? { tagName: hit.name } : {}),
+                        };
+                      })(),
+              }
+            : {}),
         }
       : {}),
   });

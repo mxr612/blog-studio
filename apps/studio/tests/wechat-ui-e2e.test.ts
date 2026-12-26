@@ -34,6 +34,8 @@ vi.mock("../src/utils/clipboard-visuals", async (importOriginal) => {
 import PublishModal from "../src/components/PublishModal.vue";
 import RailAccountMenu from "../src/components/RailAccountMenu.vue";
 import WechatPreviewModal from "../src/components/WechatPreviewModal.vue";
+import WechatBundleModal from "../src/components/WechatBundleModal.vue";
+import WechatCoverCropper from "../src/components/WechatCoverCropper.vue";
 import type { StudioConfigView, StudioSiteEntry } from "../src/types/studio";
 import { measureVisibleInkBounds } from "../src/utils/clipboard-visuals";
 import { renderStudioPostForWechat } from "../src/utils/wechat-preview";
@@ -392,5 +394,342 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     expect(rendered.html).not.toContain("[-@braun_thematic_2021]");
     expect(rendered.html).toContain("参考文献");
     expect(rendered.html).toContain("Braun");
+  });
+
+  it("supports multi-article bundle composition, reordering, preview, tag mass send, history delete, and cover cropping", async () => {
+    const pushWechatBundle = vi.fn().mockResolvedValue({
+      ok: true,
+      bundle: {
+        bundleId: "bundle_ui_1",
+        siteUrl: WECHAT_OPENAPI_SITE.url,
+        status: "draft",
+        remoteMediaId: "media_ui_1",
+        items: [
+          { slotIndex: 0, docId: "doc_b", remoteTitle: "第二篇" },
+          { slotIndex: 1, docId: "doc_a", remoteTitle: "第一篇" },
+        ],
+        createdAt: "2026-12-26T00:00:00.000Z",
+        updatedAt: "2026-12-26T00:00:00.000Z",
+      },
+      wechatPublish: { mode: "draft", mediaId: "media_ui_1", articleCount: 2 },
+    });
+    const previewWechatDraft = vi.fn().mockResolvedValue({ ok: true, msgId: "1", target: "wx_dev" });
+    const listWechatTags = vi.fn().mockResolvedValue({
+      ok: true,
+      tags: [{ id: 10, name: "读者群", count: 25 }],
+    });
+    const listWechatBundles = vi.fn().mockResolvedValue({
+      ok: true,
+      bundles: [
+        {
+          bundleId: "bundle_hist_1",
+          siteUrl: WECHAT_OPENAPI_SITE.url,
+          status: "mass-sent",
+          msgId: "msg_h1",
+          items: [
+            { slotIndex: 0, docId: "doc_a", remoteTitle: "已发头条" },
+            { slotIndex: 1, docId: "doc_b", remoteTitle: "已发次条" },
+          ],
+          createdAt: "2026-12-25T00:00:00.000Z",
+          updatedAt: "2026-12-25T00:00:00.000Z",
+        },
+      ],
+    });
+    const deleteWechatRemotePublished = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("confirm", () => true);
+
+    (window as unknown as { studio: Record<string, unknown> }).studio = {
+      pushWechatBundle,
+      previewWechatDraft,
+      listWechatTags,
+      listWechatBundles,
+      deleteWechatRemotePublished,
+      listWechatImageMaterials: vi.fn().mockResolvedValue({ ok: true, totalCount: 0, itemCount: 0, items: [] }),
+    };
+
+    const samplePosts: any[] = [
+      {
+        key: "doc_a",
+        docId: "doc_a",
+        siteUrl: null,
+        targetSites: [],
+        siteBindings: [],
+        slug: "post-a",
+        title: "第一篇",
+        summary: "",
+        body: "正文 A",
+        status: "draft",
+        tags: [],
+        publishedAt: null,
+        updatedAt: "2026-12-26T00:00:00.000Z",
+        translationStatus: "missing",
+        publicPath: "",
+        localFilePath: "/tmp/a.md",
+        localFilename: "a.md",
+        syncState: "local-only",
+      },
+      {
+        key: "doc_b",
+        docId: "doc_b",
+        siteUrl: null,
+        targetSites: [],
+        siteBindings: [],
+        slug: "post-b",
+        title: "第二篇",
+        summary: "",
+        body: "正文 B",
+        status: "draft",
+        tags: [],
+        publishedAt: null,
+        updatedAt: "2026-12-26T00:00:00.000Z",
+        translationStatus: "missing",
+        publicPath: "",
+        localFilePath: "/tmp/b.md",
+        localFilename: "b.md",
+        syncState: "local-only",
+      },
+    ];
+
+    const wrapper = mount(WechatBundleModal, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        wechatSites: [WECHAT_OPENAPI_SITE],
+        posts: samplePosts,
+        initialDocId: "doc_a",
+      },
+    });
+    await flushPromises();
+
+    // Add second post
+    const modalEl = document.body.querySelector(".wechat-bundle-modal-card")!;
+    const addButtons = Array.from(
+      modalEl.querySelectorAll(".wechat-bundle-picker-row button"),
+    ) as HTMLButtonElement[];
+    addButtons[1].click();
+    await flushPromises();
+
+    // Reorder second post up to slot 0
+    const moveUpBtns = Array.from(
+      modalEl.querySelectorAll('button[aria-label="上移"]'),
+    ) as HTMLButtonElement[];
+    moveUpBtns[1].click();
+    await flushPromises();
+
+    // Sync draft
+    const syncBtn = Array.from(modalEl.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("同步多图文草稿箱"),
+    ) as HTMLButtonElement;
+    syncBtn.click();
+    await flushPromises();
+    expect(pushWechatBundle).toHaveBeenCalledTimes(1);
+    expect(pushWechatBundle.mock.calls[0][0].items.map((i: any) => i.docId)).toEqual([
+      "doc_b",
+      "doc_a",
+    ]);
+
+    // Mobile preview
+    const previewInput = modalEl.querySelector(
+      'input[placeholder="接收微信号"]',
+    ) as HTMLInputElement;
+    previewInput.value = "wx_dev";
+    previewInput.dispatchEvent(new Event("input"));
+    await flushPromises();
+    const previewBtn = Array.from(modalEl.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("发送预览"),
+    ) as HTMLButtonElement;
+    previewBtn.click();
+    await flushPromises();
+    expect(previewWechatDraft).toHaveBeenCalledWith({
+      siteUrl: WECHAT_OPENAPI_SITE.url,
+      mediaId: "media_ui_1",
+      wxname: "wx_dev",
+      saveDefaultWxname: true,
+    });
+
+    // Switch to History tab & delete slot 1 (0-based)
+    const historyTab = Array.from(modalEl.querySelectorAll('[role="tab"]')).find((b) =>
+      b.textContent?.includes("发刊记录与数据"),
+    ) as HTMLButtonElement;
+    historyTab.click();
+    await flushPromises();
+    const slotDelBtns = Array.from(modalEl.querySelectorAll("button")).filter((b) =>
+      b.textContent?.includes("撤回此篇"),
+    ) as HTMLButtonElement[];
+    slotDelBtns[1].click();
+    await flushPromises();
+    expect(deleteWechatRemotePublished).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "mass",
+        msgId: "msg_h1",
+        articleIndex: 1,
+      }),
+    );
+    wrapper.unmount();
+
+    // Cropper reset emits centered normalized coordinates
+    const cropper = mount(WechatCoverCropper, {
+      props: {
+        imageUrl: "data:image/png;base64,AAAA",
+      },
+    });
+    const resetBtn = cropper.findAll("button").find((b) =>
+      b.text().includes("居中重置"),
+    );
+    await resetBtn!.trigger("click");
+    expect(cropper.emitted("update:crop235_1")?.[0]?.[0]).toMatch(/^\d/);
+    cropper.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("filters bundle picker to unpublished drafts for the selected WeChat account and hydrates metadataOnly remote drafts", async () => {
+    const getPost = vi.fn().mockResolvedValue({
+      id: "draft_remote_1",
+      title: "远端本号草稿",
+      summary: "摘要",
+      body: "拉取后的完整正文",
+      wechatMeta: {},
+    });
+    (window as unknown as { studio: Record<string, unknown> }).studio = {
+      listWechatBundles: vi.fn().mockResolvedValue({ ok: true, bundles: [] }),
+      listWechatTags: vi.fn().mockResolvedValue({ ok: true, tags: [] }),
+      getPost,
+    };
+
+    const wxUrl = WECHAT_OPENAPI_SITE.url;
+    const otherWxUrl = "wechat://gh_other_account";
+    const mkPost = (overrides: Record<string, unknown>): any => ({
+      key: String(overrides.key),
+      docId: overrides.docId ?? null,
+      siteUrl: overrides.siteUrl ?? null,
+      targetSites: [],
+      siteBindings: overrides.siteBindings ?? [],
+      slug: String(overrides.key),
+      title: String(overrides.title),
+      summary: "",
+      body: overrides.body ?? "正文",
+      status: overrides.status ?? "draft",
+      tags: [],
+      publishedAt: null,
+      updatedAt: "2026-12-26T00:00:00.000Z",
+      translationStatus: "missing",
+      publicPath: "",
+      localFilePath: overrides.localFilePath ?? null,
+      localFilename: null,
+      syncState: overrides.syncState ?? "local-only",
+      metadataOnly: Boolean(overrides.metadataOnly),
+    });
+
+    const posts = [
+      mkPost({
+        key: "wx_pub",
+        docId: "d_wx_pub",
+        localFilePath: "/tmp/wx-pub.md",
+        title: "本号已发文章",
+        status: "published",
+        siteBindings: [
+          {
+            siteUrl: wxUrl,
+            postId: "pub:art_1",
+            status: "published",
+            remoteKind: "published",
+          },
+        ],
+      }),
+      mkPost({
+        key: "blog_pub",
+        docId: "d_blog_pub",
+        localFilePath: "/tmp/blog-pub.md",
+        title: "仅博客已发",
+        status: "published",
+        siteBindings: [
+          {
+            siteUrl: "https://blog.example.com",
+            postId: "p1",
+            status: "published",
+          },
+        ],
+      }),
+      mkPost({
+        key: "local_draft",
+        docId: "d_local",
+        localFilePath: "/tmp/local.md",
+        title: "纯本地草稿",
+        status: "draft",
+      }),
+      mkPost({
+        key: "other_wx_remote",
+        id: "draft_other",
+        siteUrl: otherWxUrl,
+        title: "其他公众号草稿",
+        status: "draft",
+        syncState: "remote-only",
+      }),
+      {
+        ...mkPost({
+          key: "wx_remote_draft",
+          siteUrl: wxUrl,
+          title: "远端本号草稿",
+          status: "draft",
+          body: "",
+          syncState: "remote-only",
+          metadataOnly: true,
+        }),
+        id: "draft_remote_1",
+      },
+    ];
+
+    const wrapper = mount(WechatBundleModal, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        wechatSites: [WECHAT_OPENAPI_SITE],
+        posts,
+      },
+    });
+    await flushPromises();
+
+    const modalEl = document.body.querySelector(".wechat-bundle-modal-card")!;
+    const readRows = () =>
+      Array.from(modalEl.querySelectorAll(".wechat-bundle-picker-row")).map((el) =>
+        el.textContent?.trim() ?? "",
+      );
+
+    const initialRows = readRows();
+    expect(initialRows.length).toBe(3);
+    // Current account draft sorted first
+    expect(initialRows[0]).toContain("远端本号草稿");
+    expect(initialRows[0]).toContain("本号草稿");
+    expect(initialRows.some((r) => r.includes("仅博客已发") && r.includes("博客已发"))).toBe(true);
+    expect(initialRows.some((r) => r.includes("纯本地草稿") && r.includes("本地草稿"))).toBe(true);
+    expect(initialRows.some((r) => r.includes("本号已发文章"))).toBe(false);
+    expect(initialRows.some((r) => r.includes("其他公众号草稿"))).toBe(false);
+
+    // Click + on metadataOnly remote draft -> hydrates body & prevents duplicate add
+    const firstAddBtn = modalEl.querySelector(
+      ".wechat-bundle-picker-row button",
+    ) as HTMLButtonElement;
+    firstAddBtn.click();
+    await flushPromises();
+    expect(getPost).toHaveBeenCalledWith({
+      siteUrl: wxUrl,
+      id: "draft_remote_1",
+    });
+    expect(firstAddBtn.disabled).toBe(true);
+    expect(firstAddBtn.textContent?.trim()).toBe("已加入");
+
+    // Toggle "显示本号已发" -> reveals published post with warning badge
+    const toggle = Array.from(modalEl.querySelectorAll('input[type="checkbox"]')).find((el) =>
+      el.parentElement?.textContent?.includes("显示本号已发"),
+    ) as HTMLInputElement;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change"));
+    await flushPromises();
+    const expandedRows = readRows();
+    expect(
+      expandedRows.some((r) => r.includes("本号已发文章") && r.includes("本号已发")),
+    ).toBe(true);
+
+    wrapper.unmount();
   });
 });

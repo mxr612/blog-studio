@@ -27,6 +27,7 @@ export interface WechatSitePublicMeta {
   defaultAuthor?: string;
   defaultTheme?: WechatThemeId;
   defaultCoverImage?: string;
+  defaultPreviewWxname?: string;
   needOpenComment?: boolean;
   onlyFansCanComment?: boolean;
   autoSyncDraft?: boolean;
@@ -38,11 +39,19 @@ export interface PostWechatMeta {
   author?: string;
   digest?: string;
   coverImage?: string;
+  coverCrop235_1?: string;
+  coverCrop1_1?: string;
   theme?: WechatThemeId;
   contentSourceUrl?: string;
   needOpenComment?: boolean;
   onlyFansCanComment?: boolean;
   footnoteLinks?: boolean;
+}
+
+export interface WechatMassTarget {
+  isToAll: boolean;
+  tagId?: number;
+  tagName?: string;
 }
 
 export interface PublishWechatPayload {
@@ -51,16 +60,121 @@ export interface PublishWechatPayload {
   meta?: PostWechatMeta | null;
   publishMode?: WechatPublishMode;
   sendIgnoreReprint?: boolean;
+  massTarget?: WechatMassTarget | null;
 }
 
 export interface WechatPublishResultInfo {
   mode: WechatPublishMode;
+  mediaId?: string;
+  articleCount?: number;
   publishId?: string;
   publishState?: "published" | "pending" | "failed";
   articleId?: string;
   articleUrl?: string;
+  articles?: Array<{ idx: number; index: number; articleUrl: string }>;
   msgId?: string;
   msgDataId?: string;
+  clientMsgId?: string;
+  replacedMediaId?: string;
+  oldDraftDeleted?: boolean;
+  oldDraftDeleteError?: string;
+}
+
+export interface WechatBundleSlot {
+  slotIndex: number;
+  docId: string | null;
+  localFilePath?: string | null;
+  remoteTitle: string;
+  syncedLocalHash?: string;
+  thumbMediaId?: string;
+  thumbUrl?: string;
+  coverHash?: string;
+  coverCrop235_1?: string;
+  coverCrop1_1?: string;
+  articleUrl?: string;
+  isDeleted?: boolean;
+  failReason?: string;
+}
+
+export type WechatBundleStatus =
+  | "draft"
+  | "freepublish-pending"
+  | "published"
+  | "mass-sending"
+  | "mass-sent"
+  | "mass-failed"
+  | "deleted";
+
+export interface WechatBundleRecord {
+  bundleId: string;
+  siteUrl: string;
+  label?: string;
+  status: WechatBundleStatus;
+  remoteMediaId?: string;
+  remoteArticleId?: string;
+  publishId?: string;
+  msgId?: string;
+  msgDataId?: string;
+  clientMsgId?: string;
+  massTarget?: WechatMassTarget;
+  items: WechatBundleSlot[];
+  createdAt: string;
+  updatedAt: string;
+  remoteDiscovered?: boolean;
+}
+
+export interface WechatUserTag {
+  id: number;
+  name: string;
+  count: number;
+}
+
+export interface WechatImageMaterial {
+  mediaId: string;
+  name: string;
+  url: string;
+  updatedAt: string;
+}
+
+export interface WechatBundlePushPayload {
+  siteUrl: string;
+  bundleId?: string | null;
+  remoteMediaId?: string | null;
+  label?: string;
+  previousItems?: WechatBundleSlot[];
+  items: Array<{
+    docId?: string | null;
+    localFilePath?: string | null;
+    title: string;
+    summary?: string;
+    body: string;
+    html?: string;
+    plainText?: string;
+    bibliography?: string | null;
+    citationStyle?: CitationStyle | null;
+    wechatMeta?: PostWechatMeta | null;
+  }>;
+  publishMode?: WechatPublishMode;
+  massTarget?: WechatMassTarget | null;
+  sendIgnoreReprint?: boolean;
+  clientMsgId?: string;
+}
+
+export interface WechatBundlePushResult {
+  ok: boolean;
+  error?: string;
+  authInvalid?: boolean;
+  offline?: boolean;
+  permissionDenied?: boolean;
+  bundle?: WechatBundleRecord;
+  savedBundle?: WechatBundleRecord;
+  wechatPublish?: WechatPublishResultInfo;
+  totalUploadedImages?: number;
+  slotBindings?: Array<{
+    slotIndex: number;
+    docId: string | null;
+    binding: PostSiteBinding;
+  }>;
 }
 
 export interface StudioPreferencesView {
@@ -133,6 +247,11 @@ export interface PostSiteBinding {
   syncState: SyncState;
   remoteKind?: "draft" | "published";
   remoteUrl?: string;
+  bundleId?: string;
+  articleIndex?: number;
+  articleCount?: number;
+  msgId?: string;
+  msgDataId?: string;
   offline?: boolean;
 }
 
@@ -988,6 +1107,7 @@ export interface StudioApi {
     defaultAuthor?: string | null;
     defaultTheme?: WechatThemeId | null;
     defaultCoverImage?: string | null;
+    defaultPreviewWxname?: string | null;
     proxyUrl?: string | null;
     needOpenComment?: boolean;
     onlyFansCanComment?: boolean;
@@ -997,6 +1117,92 @@ export interface StudioApi {
   syncWechatDrafts: (
     payload: SyncWechatDraftsPayload,
   ) => Promise<SyncWechatDraftsResult>;
+  listWechatBundles?: (
+    siteUrl?: string | null,
+  ) => Promise<{ ok: boolean; bundles: WechatBundleRecord[]; error?: string }>;
+  saveWechatBundle?: (payload: {
+    bundleId?: string | null;
+    siteUrl: string;
+    label?: string;
+    status?: WechatBundleStatus;
+    remoteMediaId?: string;
+    items: WechatBundleSlot[];
+  }) => Promise<{ ok: boolean; bundle?: WechatBundleRecord; error?: string }>;
+  deleteLocalWechatBundle?: (payload: {
+    bundleId: string;
+    deleteRemoteDraft?: boolean;
+  }) => Promise<{ ok: boolean; bundleId?: string; error?: string }>;
+  pushWechatBundle?: (
+    payload: WechatBundlePushPayload,
+  ) => Promise<WechatBundlePushResult>;
+  previewWechatDraft?: (payload: {
+    siteUrl: string;
+    mediaId: string;
+    wxname?: string;
+    openid?: string;
+    saveDefaultWxname?: boolean;
+  }) => Promise<{ ok: boolean; msgId?: string; target?: string; error?: string }>;
+  listWechatTags?: (
+    siteUrl: string,
+  ) => Promise<{ ok: boolean; tags: WechatUserTag[]; error?: string }>;
+  getWechatMassStatus?: (payload: {
+    siteUrl: string;
+    msgId: string;
+    bundleId?: string;
+  }) => Promise<{
+    ok: boolean;
+    msgId?: string;
+    msgStatus?: string;
+    bundle?: WechatBundleRecord;
+    error?: string;
+  }>;
+  deleteWechatRemotePublished?: (payload: {
+    siteUrl: string;
+    mode: "mass" | "freepublish";
+    msgId?: string;
+    articleId?: string;
+    articleIndex?: number | null;
+    bundleId?: string;
+  }) => Promise<{
+    ok: boolean;
+    bundle?: WechatBundleRecord;
+    error?: string;
+  }>;
+  listWechatImageMaterials?: (payload: {
+    siteUrl: string;
+    offset?: number;
+    count?: number;
+  }) => Promise<{
+    ok: boolean;
+    totalCount: number;
+    itemCount: number;
+    items: WechatImageMaterial[];
+    error?: string;
+  }>;
+  getWechatStats?: (payload: {
+    siteUrl: string;
+    beginDate: string;
+    endDate?: string;
+    kind?: "total" | "summary" | "read" | "share";
+  }) => Promise<{
+    ok: boolean;
+    kind?: string;
+    beginDate?: string;
+    endDate?: string;
+    list: Array<Record<string, unknown>>;
+    error?: string;
+  }>;
+  linkWechatRemoteArticle?: (payload: {
+    siteUrl: string;
+    remotePostId: string;
+    docId: string;
+  }) => Promise<{
+    ok: boolean;
+    docId?: string;
+    siteUrl?: string;
+    postId?: string;
+    error?: string;
+  }>;
   pickWechatCoverImage: (payload?: {
     localFilePath?: string | null;
   }) => Promise<

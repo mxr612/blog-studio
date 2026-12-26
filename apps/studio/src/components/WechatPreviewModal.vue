@@ -143,6 +143,23 @@
                       }}
                     </button>
                     <button
+                      v-if="coverPreviewUrl"
+                      class="btn btn-xs"
+                      type="button"
+                      @click="cropperOpen = !cropperOpen"
+                    >
+                      {{ t("wechat.cropCoverBtn") }}
+                    </button>
+                    <button
+                      v-if="isOpenApiActiveSite"
+                      class="btn btn-xs"
+                      type="button"
+                      :disabled="loadingMaterials"
+                      @click="toggleMaterialPicker"
+                    >
+                      {{ t("wechat.pickMaterialBtn") }}
+                    </button>
+                    <button
                       v-if="wechatCoverImage"
                       class="btn btn-quiet btn-xs"
                       type="button"
@@ -155,6 +172,29 @@
                     {{ t("wechat.coverHint") }}
                   </div>
                 </div>
+              </div>
+              <WechatCoverCropper
+                v-if="cropperOpen && coverPreviewUrl"
+                :image-url="coverPreviewUrl"
+                :crop235_1="wechatCoverCrop235_1"
+                :crop1_1="wechatCoverCrop1_1"
+                @update:crop235_1="onCropUpdate('2.35_1', $event)"
+                @update:crop1_1="onCropUpdate('1_1', $event)"
+              />
+              <div v-if="materialPickerOpen" class="wechat-material-grid">
+                <div v-if="materials.length === 0" class="muted" style="font-size: 11.5px">
+                  {{ t("wechat.materialEmpty") }}
+                </div>
+                <button
+                  v-for="mat in materials"
+                  :key="mat.mediaId"
+                  class="wechat-material-item"
+                  type="button"
+                  @click="selectMaterialCover(mat)"
+                >
+                  <img :src="mat.url" :alt="mat.name" />
+                  <span class="truncate">{{ mat.name || mat.mediaId }}</span>
+                </button>
               </div>
             </div>
 
@@ -236,6 +276,47 @@
                   />
                   <span>{{ t("wechat.onlyFansComment") }}</span>
                 </label>
+                <div class="muted" style="font-size: 10.5px; line-height: 1.45">
+                  {{ t("wechat.commentAutoElectNote") }}
+                </div>
+                <div
+                  v-if="renderedHtml"
+                  class="muted"
+                  style="font-size: 10.5px; line-height: 1.45"
+                  :style="contentOverLimit ? { color: 'var(--danger)' } : undefined"
+                >
+                  {{
+                    t("wechat.contentSizeLabel", {
+                      chars: contentCharCount,
+                      kb: Math.max(1, Math.round(contentByteCount / 1024)),
+                    })
+                  }}
+                  <span v-if="contentOverLimit"> — {{ t("wechat.contentSizeOver") }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              v-if="isOpenApiActiveSite && activeDraftBinding"
+              class="field-group"
+            >
+              <label class="field-label">{{ t("wechat.quickPreviewBtn") }}</label>
+              <div class="field-row" style="gap: 6px">
+                <input
+                  v-model="quickPreviewWxname"
+                  class="field-input field-input-sm"
+                  style="flex: 1; min-width: 0"
+                  :placeholder="t('wechat.quickPreviewPlaceholder')"
+                  :disabled="sendingPreview"
+                />
+                <button
+                  class="btn btn-xs"
+                  type="button"
+                  :disabled="sendingPreview || !quickPreviewWxname.trim()"
+                  @click="sendQuickPreview"
+                >
+                  {{ t("wechat.quickPreviewSend") }}
+                </button>
               </div>
             </div>
 
@@ -307,6 +388,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   normalizeWechatThemeId,
   siteDisplayName,
+  WECHAT_LIMITS,
   WECHAT_THEMES,
 } from "@mxr612/blog-cli/site-utils";
 import { extractWechatRenderAssets } from "@mxr612/blog-cli/wechat-render";
@@ -314,6 +396,7 @@ import type {
   PostSiteBinding,
   PostWechatMeta,
   StudioSiteEntry,
+  WechatImageMaterial,
   WechatThemeId,
 } from "../types/studio";
 import {
@@ -322,6 +405,7 @@ import {
   WECHAT_MP_CONSOLE_URL,
 } from "../utils/external-links";
 import { renderStudioPostForWechat } from "../utils/wechat-preview";
+import WechatCoverCropper from "./WechatCoverCropper.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -372,6 +456,14 @@ const wechatAutoSourceUrl = ref(true);
 const wechatCustomSourceUrl = ref("");
 const wechatNeedOpenComment = ref(false);
 const wechatOnlyFansCanComment = ref(false);
+const wechatCoverCrop235_1 = ref("");
+const wechatCoverCrop1_1 = ref("");
+const cropperOpen = ref(false);
+const materialPickerOpen = ref(false);
+const loadingMaterials = ref(false);
+const materials = ref<WechatImageMaterial[]>([]);
+const quickPreviewWxname = ref("");
+const sendingPreview = ref(false);
 const pickingCover = ref(false);
 
 const renderedHtml = ref("");
@@ -398,6 +490,20 @@ const activeWechatSite = computed(() => {
 
 const defaultWechatSiteAuthor = computed(
   () => activeWechatSite.value?.wechat?.defaultAuthor ?? "",
+);
+
+const isOpenApiActiveSite = computed(
+  () => activeWechatSite.value?.wechat?.authMode === "openapi",
+);
+
+const contentCharCount = computed(() => [...renderedHtml.value].length);
+const contentByteCount = computed(
+  () => new TextEncoder().encode(renderedHtml.value).length,
+);
+const contentOverLimit = computed(
+  () =>
+    contentCharCount.value >= WECHAT_LIMITS.contentMaxChars ||
+    contentByteCount.value >= WECHAT_LIMITS.contentMaxBytes,
 );
 
 const activeDraftBinding = computed(() => {
@@ -465,6 +571,11 @@ function initSettingsFromProps() {
   wechatAuthor.value = meta?.author ?? siteDefaults?.defaultAuthor ?? "";
   wechatCoverImage.value =
     meta?.coverImage ?? siteDefaults?.defaultCoverImage ?? "";
+  wechatCoverCrop235_1.value = meta?.coverCrop235_1 ?? "";
+  wechatCoverCrop1_1.value = meta?.coverCrop1_1 ?? "";
+  quickPreviewWxname.value = siteDefaults?.defaultPreviewWxname ?? "";
+  cropperOpen.value = false;
+  materialPickerOpen.value = false;
   wechatNeedOpenComment.value =
     typeof meta?.needOpenComment === "boolean"
       ? meta.needOpenComment
@@ -497,6 +608,12 @@ function currentWechatMeta(): PostWechatMeta {
     ...(wechatAuthor.value.trim() ? { author: wechatAuthor.value.trim() } : {}),
     ...(wechatCoverImage.value.trim()
       ? { coverImage: wechatCoverImage.value.trim() }
+      : {}),
+    ...(wechatCoverCrop235_1.value.trim()
+      ? { coverCrop235_1: wechatCoverCrop235_1.value.trim() }
+      : {}),
+    ...(wechatCoverCrop1_1.value.trim()
+      ? { coverCrop1_1: wechatCoverCrop1_1.value.trim() }
       : {}),
     theme: selectedTheme.value,
     ...(sourceUrl ? { contentSourceUrl: sourceUrl } : {}),
@@ -557,7 +674,70 @@ async function pickCoverImage() {
 
 function clearCoverImage() {
   wechatCoverImage.value = "";
+  wechatCoverCrop235_1.value = "";
+  wechatCoverCrop1_1.value = "";
   emitMetaNow();
+}
+
+function onCropUpdate(ratio: "2.35_1" | "1_1", spec: string) {
+  if (ratio === "2.35_1") {
+    wechatCoverCrop235_1.value = spec;
+  } else {
+    wechatCoverCrop1_1.value = spec;
+  }
+  emitMetaNow();
+}
+
+async function toggleMaterialPicker() {
+  if (!selectedWechatSiteUrl.value || typeof window.studio?.listWechatImageMaterials !== "function") {
+    return;
+  }
+  materialPickerOpen.value = !materialPickerOpen.value;
+  if (!materialPickerOpen.value) return;
+  loadingMaterials.value = true;
+  try {
+    const res = await window.studio.listWechatImageMaterials({
+      siteUrl: selectedWechatSiteUrl.value,
+      offset: 0,
+      count: 20,
+    });
+    if (res.ok) {
+      materials.value = res.items;
+    } else if (res.error) {
+      emit("toast", res.error, "error");
+    }
+  } finally {
+    loadingMaterials.value = false;
+  }
+}
+
+function selectMaterialCover(mat: WechatImageMaterial) {
+  wechatCoverImage.value = `wechat-media://${mat.mediaId}`;
+  materialPickerOpen.value = false;
+  emitMetaNow();
+}
+
+async function sendQuickPreview() {
+  const binding = activeDraftBinding.value;
+  const wxname = quickPreviewWxname.value.trim();
+  if (!binding || !wxname || !selectedWechatSiteUrl.value) return;
+  if (typeof window.studio?.previewWechatDraft !== "function") return;
+  sendingPreview.value = true;
+  try {
+    const res = await window.studio.previewWechatDraft({
+      siteUrl: selectedWechatSiteUrl.value,
+      mediaId: binding.postId,
+      wxname,
+      saveDefaultWxname: true,
+    });
+    if (!res.ok) {
+      emit("toast", res.error || "Preview failed", "error");
+      return;
+    }
+    emit("toast", t("wechat.quickPreviewSent", { target: wxname }));
+  } finally {
+    sendingPreview.value = false;
+  }
 }
 
 function onNeedOpenCommentChange() {
