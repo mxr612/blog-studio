@@ -562,6 +562,64 @@ describe("itemMatchesStatusFilter", () => {
     );
     expect(itemMatchesStatusFilter(publishedPlusHidden, "hidden")).toBe(true);
     expect(itemMatchesStatusFilter(publishedPlusHidden, "draft")).toBe(false);
+
+    const publishedWechatModified = {
+      status: "published" as const,
+      hasDraft: false,
+      targetSites: ["https://blog.example.com", "wechat://wx_pub_1"],
+      siteBindings: [
+        {
+          siteUrl: "https://blog.example.com",
+          status: "published" as const,
+          hasDraft: false,
+          syncState: "synced" as const,
+        },
+        {
+          siteUrl: "wechat://wx_pub_1",
+          status: "published" as const,
+          hasDraft: false,
+          syncState: "modified" as const,
+        },
+      ],
+    };
+    expect(itemMatchesStatusFilter(publishedWechatModified, "draft")).toBe(false);
+    expect(itemMatchesStatusFilter(publishedWechatModified, "published")).toBe(true);
+
+    const publishedWechatPlusBlogDraft = {
+      status: "published" as const,
+      hasDraft: false,
+      targetSites: ["https://blog.example.com", "wechat://wx_pub_1"],
+      siteBindings: [
+        {
+          siteUrl: "https://blog.example.com",
+          status: "published" as const,
+          hasDraft: true,
+          syncState: "modified" as const,
+        },
+        {
+          siteUrl: "wechat://wx_pub_1",
+          status: "published" as const,
+          hasDraft: false,
+          syncState: "modified" as const,
+        },
+      ],
+    };
+    expect(itemMatchesStatusFilter(publishedWechatPlusBlogDraft, "draft")).toBe(true);
+
+    const wechatMutableDraft = {
+      status: "draft" as const,
+      hasDraft: false,
+      targetSites: ["wechat://wx_pub_1"],
+      siteBindings: [
+        {
+          siteUrl: "wechat://wx_pub_1",
+          status: "draft" as const,
+          hasDraft: false,
+          syncState: "modified" as const,
+        },
+      ],
+    };
+    expect(itemMatchesStatusFilter(wechatMutableDraft, "draft")).toBe(true);
   });
 });
 
@@ -797,6 +855,60 @@ describe("buildPostContextMenuSections", () => {
         isScheduled,
       }),
     ).toEqual([]);
+  });
+
+  it("treats published WeChat bindings as immutable snapshots without update/discard/revert actions", () => {
+    const sections = buildPostContextMenuSections({
+      item: {
+        status: "published",
+        siteBindings: [
+          {
+            siteUrl: "wechat://wx_immutable",
+            postId: "pub:art_1",
+            status: "published",
+            publishedAt: "2026-12-09T10:00:00.000Z",
+            publicPath: "https://mp.weixin.qq.com/s/art_1",
+            hasDraft: true,
+            syncState: "modified",
+          },
+          {
+            siteUrl: "wechat://wx_mass_no_url",
+            postId: "mass:msg_1",
+            status: "published",
+            publishedAt: "2026-12-09T10:00:00.000Z",
+            publicPath: "",
+            hasDraft: true,
+            syncState: "modified",
+          },
+        ],
+      },
+      resolveSiteName,
+      isScheduled,
+      isActiveDirty: true,
+    });
+
+    expect(sections[0]).toMatchObject({
+      statusText: "已发布",
+      hasDraft: false,
+      syncState: "synced",
+      chipState: { tone: "published", dashed: false },
+      canView: true,
+      canPublish: false,
+      canUpdate: false,
+      canDiscardDraft: false,
+      canRevertToDraft: false,
+      canRemoveFromSite: true,
+      canCancelTarget: false,
+    });
+    expect(sections[1]).toMatchObject({
+      statusText: "已发布",
+      chipState: { tone: "published", dashed: false },
+      canView: false,
+      canUpdate: false,
+      canDiscardDraft: false,
+      canRevertToDraft: false,
+      canRemoveFromSite: true,
+    });
   });
 });
 

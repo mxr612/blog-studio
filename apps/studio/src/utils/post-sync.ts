@@ -1,3 +1,4 @@
+import { isWechatSiteUrl } from "@mxr612/blog-cli/site-utils";
 import { t } from "../i18n";
 import type { PostStatus, SyncState } from "../types/studio";
 
@@ -295,8 +296,9 @@ export function itemMatchesStatusFilter(
     if (
       bindings.some(
         (b) =>
-          Boolean(b.hasDraft) ||
-          (isLivePostStatus(b.status) && b.syncState === "modified"),
+          !(isWechatSiteUrl(b.siteUrl) && isLivePostStatus(b.status)) &&
+          (Boolean(b.hasDraft) ||
+            (isLivePostStatus(b.status) && b.syncState === "modified")),
       )
     ) {
       return true;
@@ -382,27 +384,40 @@ export function buildPostContextMenuSections(params: {
 
   for (const b of bindings) {
     boundSet.add(b.siteUrl);
-    const syncState = b.syncState ?? "synced";
-    const offline = Boolean(b.offline || params.isSiteOffline?.(b.siteUrl));
-    const hasUnsynced = syncState === "modified" || syncState === "local-only";
-    const hasDraft = Boolean(
-      b.hasDraft ||
-        (isLivePostStatus(b.status) && (hasUnsynced || params.isActiveDirty)),
-    );
+    const isPublishedWechat =
+      isWechatSiteUrl(b.siteUrl) && isLivePostStatus(b.status);
+    const syncState: SyncState = isPublishedWechat
+      ? "synced"
+      : (b.syncState ?? "synced");
+    const offline = isPublishedWechat
+      ? false
+      : Boolean(b.offline || params.isSiteOffline?.(b.siteUrl));
+    const hasUnsynced =
+      !isPublishedWechat &&
+      (syncState === "modified" || syncState === "local-only");
+    const hasDraft = isPublishedWechat
+      ? false
+      : Boolean(
+          b.hasDraft ||
+            (isLivePostStatus(b.status) &&
+              (hasUnsynced || params.isActiveDirty)),
+        );
     const chipState = resolveSiteChipVisualState({
       bound: true,
       status: b.status,
       hasDraft,
       syncState,
       offline,
-      pendingSync: Boolean(
-        offline && (hasUnsynced || params.isActiveDirty),
-      ),
+      pendingSync: isPublishedWechat
+        ? false
+        : Boolean(offline && (hasUnsynced || params.isActiveDirty)),
     });
     const live = isLivePostStatus(b.status);
     const scheduled = live && params.isScheduled(b.status, b.publishedAt);
     let statusText = t("common.draft");
-    if (chipState.tone === "pending") {
+    if (isPublishedWechat) {
+      statusText = t("common.published");
+    } else if (chipState.tone === "pending") {
       statusText = t("common.pendingSync");
     } else if (b.status === "published") {
       const base = scheduled ? t("common.scheduled") : t("common.published");
@@ -427,11 +442,13 @@ export function buildPostContextMenuSections(params: {
       syncState,
       chipState,
       statusText,
-      canView: live && Boolean(publicPath) && !scheduled,
+      canView: isPublishedWechat
+        ? Boolean(publicPath)
+        : live && Boolean(publicPath) && !scheduled,
       canPublish: !live,
-      canUpdate: live,
-      canDiscardDraft: live && hasDraft,
-      canRevertToDraft: live,
+      canUpdate: isPublishedWechat ? false : live,
+      canDiscardDraft: isPublishedWechat ? false : live && hasDraft,
+      canRevertToDraft: isPublishedWechat ? false : live,
       canRemoveFromSite: true,
       canCancelTarget: false,
     });
