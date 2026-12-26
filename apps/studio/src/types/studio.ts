@@ -61,6 +61,7 @@ export interface PublishWechatPayload {
   publishMode?: WechatPublishMode;
   sendIgnoreReprint?: boolean;
   massTarget?: WechatMassTarget | null;
+  createStandaloneDraftCopy?: boolean;
 }
 
 export interface WechatPublishResultInfo {

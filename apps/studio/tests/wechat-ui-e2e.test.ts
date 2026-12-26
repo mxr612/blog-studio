@@ -1009,4 +1009,110 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
 
     wrapper.unmount();
   });
+
+  it("unchecks already-published WeChat sites by default and marks republish/draft-copy actions explicitly", async () => {
+    const publishedWxBinding = {
+      siteUrl: WECHAT_OPENAPI_SITE.url,
+      siteAlias: "测试认证号",
+      siteName: "测试认证号",
+      postId: "pub:art_1",
+      slug: "post-1",
+      status: "published" as const,
+      publishedAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+      publicPath: "https://mp.weixin.qq.com/s/art_1",
+      hasDraft: false,
+      draftUpdatedAt: null,
+      syncState: "synced" as const,
+      remoteKind: "published" as const,
+    };
+
+    // 1. Blog + already-published WeChat: auto-checks ONLY blog site
+    const multiModal = mount(PublishModal, {
+      props: {
+        open: true,
+        postTitle: "已发双端文章",
+        sites: [BLOG_SITE, WECHAT_OPENAPI_SITE],
+        selectedSiteUrls: [BLOG_SITE.url, WECHAT_OPENAPI_SITE.url],
+        siteBindings: [
+          {
+            siteUrl: BLOG_SITE.url,
+            siteAlias: "个人博客",
+            siteName: "个人博客",
+            postId: "blog_1",
+            slug: "post-1",
+            status: "published",
+            publishedAt: "2026-12-20T00:00:00.000Z",
+            updatedAt: "2026-12-20T00:00:00.000Z",
+            publicPath: "/posts/post-1",
+            hasDraft: true,
+            draftUpdatedAt: "2026-12-21T00:00:00.000Z",
+            syncState: "modified",
+          },
+          publishedWxBinding,
+        ],
+        currentStatus: "published",
+        currentPublishedAt: "2026-12-20T00:00:00.000Z",
+        hasUnpublishedDraft: true,
+        submitting: false,
+        results: null,
+      },
+    });
+    await flushPromises();
+    const checkboxes = multiModal.findAll('.publish-site-row input[type="checkbox"]');
+    expect((checkboxes[0]!.element as HTMLInputElement).checked).toBe(true);
+    expect((checkboxes[1]!.element as HTMLInputElement).checked).toBe(false);
+    expect(multiModal.text()).toContain("重新发表（新建）");
+    expect(multiModal.text()).not.toContain("微信不支持修改已发正文");
+
+    // Explicitly checking WeChat reveals republish warning & mass-new label
+    await checkboxes[1]!.setValue(true);
+    await flushPromises();
+    expect(multiModal.text()).toContain("微信不支持修改已发正文");
+    const massBtn = multiModal
+      .findAll("button")
+      .find((b) => b.text().trim() === "群发推送");
+    await massBtn!.trigger("click");
+    expect(multiModal.text()).toContain("重新群发（新建）");
+    multiModal.unmount();
+
+    // 2. WeChat-only already-published post stays unchecked by default
+    const wxOnlyModal = mount(PublishModal, {
+      props: {
+        open: true,
+        postTitle: "仅公众号已发文章",
+        sites: [WECHAT_OPENAPI_SITE],
+        selectedSiteUrls: [WECHAT_OPENAPI_SITE.url],
+        siteBindings: [publishedWxBinding],
+        currentStatus: "published",
+        currentPublishedAt: "2026-12-20T00:00:00.000Z",
+        hasUnpublishedDraft: false,
+        submitting: false,
+        results: null,
+      },
+    });
+    await flushPromises();
+    const onlyCb = wxOnlyModal.find('.publish-site-row input[type="checkbox"]');
+    expect((onlyCb.element as HTMLInputElement).checked).toBe(false);
+    wxOnlyModal.unmount();
+
+    // 3. WechatPreviewModal shows immutable status pill, draft-copy button, and omits draft-only quick preview
+    const previewModal = mount(WechatPreviewModal, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        title: "已发文章",
+        body: "正文内容。",
+        wechatSites: [WECHAT_OPENAPI_SITE],
+        siteBindings: [publishedWxBinding],
+        hasWechatSites: true,
+      },
+    });
+    await flushPromises();
+    const previewEl = document.body.querySelector(".wechat-preview-modal-card")!;
+    expect(previewEl.textContent).toContain("已发表 · 正文不可原地修改");
+    expect(previewEl.textContent).toContain("新建草稿副本");
+    expect(previewEl.querySelector('input[placeholder="接收微信号"]')).toBeNull();
+    previewModal.unmount();
+  });
 });

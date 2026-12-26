@@ -90,6 +90,12 @@
                     : t("wechat.linkedDraftBox")
                 }}
               </div>
+              <div
+                v-else-if="activePublishedBinding"
+                class="wechat-preview-status-pill"
+              >
+                {{ t("wechat.publishedImmutablePill") }}
+              </div>
             </div>
 
             <div class="field-group">
@@ -360,9 +366,11 @@
               {{
                 syncingDraft
                   ? t("common.syncing")
-                  : activeDraftBinding
-                    ? t("wechat.updateDraftBox")
-                    : t("wechat.syncDraftBox")
+                  : activePublishedBinding
+                    ? t("wechat.createNewDraftCopy")
+                    : activeDraftBinding
+                      ? t("wechat.updateDraftBox")
+                      : t("wechat.syncDraftBox")
               }}
             </button>
             <button
@@ -386,6 +394,7 @@ import { ArrowUpRight, Copy, X } from "lucide-vue-next";
 import { t, wechatThemeLabel } from "../i18n";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
+  isPublishedWechatPostId,
   normalizeWechatThemeId,
   siteDisplayName,
   WECHAT_LIMITS,
@@ -515,6 +524,21 @@ const activeDraftBinding = computed(() => {
     binding &&
     binding.status === "draft" &&
     !/^(?:pub:|pub-pending:|mass:)/.test(String(binding.postId))
+  ) {
+    return binding;
+  }
+  return null;
+});
+
+const activePublishedBinding = computed(() => {
+  const url = selectedWechatSiteUrl.value;
+  if (!url) return null;
+  const binding = (props.siteBindings ?? []).find((b) => b.siteUrl === url);
+  if (
+    binding &&
+    (binding.status === "published" ||
+      binding.remoteKind === "published" ||
+      isPublishedWechatPostId(binding.postId))
   ) {
     return binding;
   }

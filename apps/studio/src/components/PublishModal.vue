@@ -412,6 +412,14 @@
             {{ t("publish.wechatWebOnlyNote") }}
           </div>
 
+          <div
+            v-if="hasCheckedPublishedWechat"
+            class="publish-wechat-danger-box"
+            style="font-size: 11.5px; line-height: 1.45"
+          >
+            {{ t("publish.wechatRepublishNote") }}
+          </div>
+
           <div class="publish-wechat-summary">
             <span
               v-for="item in wechatSettingsSummary"
@@ -517,6 +525,7 @@ import {
   watch,
 } from "vue";
 import {
+  isPublishedWechatPostId,
   isWechatSiteUrl,
   normalizeWechatThemeId,
   siteDisplayName,
@@ -659,6 +668,19 @@ const hasBlogTarget = computed(() => checkedBlogUrls.value.length > 0);
 const hasWechatTarget = computed(() => checkedWechatUrls.value.length > 0);
 const hasOpenApiWechatTarget = computed(
   () => checkedOpenApiWechatUrls.value.length > 0,
+);
+function isWechatBindingPublished(siteUrl: string): boolean {
+  if (!isWechatSiteUrl(siteUrl)) return false;
+  const b = bindingMap.value.get(siteUrl);
+  return Boolean(
+    b &&
+      (b.status === "published" ||
+        b.remoteKind === "published" ||
+        isPublishedWechatPostId(b.postId)),
+  );
+}
+const hasCheckedPublishedWechat = computed(() =>
+  checkedWechatUrls.value.some((u) => isWechatBindingPublished(u)),
 );
 const needsMassConfirm = computed(
   () =>
@@ -832,19 +854,26 @@ function initFromProps() {
 
   const initialSelected: string[] = [];
   for (const url of [...props.selectedSiteUrls, ...props.siteBindings.map((b) => b.siteUrl)]) {
-    if (authedSet.has(url) && !initialSelected.includes(url)) {
+    if (
+      authedSet.has(url) &&
+      !initialSelected.includes(url) &&
+      !isWechatBindingPublished(url)
+    ) {
       initialSelected.push(url);
     }
   }
   if (initialSelected.length === 0) {
     const onlineAuthed = postCapableSites.value.filter(
-      (s) => s.authType !== "none" && !isSiteOffline(s.url),
+      (s) =>
+        s.authType !== "none" &&
+        !isSiteOffline(s.url) &&
+        !isWechatBindingPublished(s.url),
     );
     if (onlineAuthed.length === 1 && onlineAuthed[0]) {
       initialSelected.push(onlineAuthed[0].url);
     } else if (onlineAuthed.length === 0 && authedSet.size === 1) {
       const only = [...authedSet][0];
-      if (only) initialSelected.push(only);
+      if (only && !isWechatBindingPublished(only)) initialSelected.push(only);
     }
   }
   checkedUrls.value = initialSelected;
@@ -947,10 +976,19 @@ function siteActionLabel(siteUrl: string): string {
   const b = bindingMap.value.get(siteUrl);
   if (isWechatSiteUrl(siteUrl)) {
     const site = props.sites.find((s) => s.url === siteUrl);
+    const alreadyPublished = isWechatBindingPublished(siteUrl);
     if (site?.wechat?.authMode === "openapi") {
+      if (alreadyPublished) {
+        return wechatPublishMode.value === "mass"
+          ? t("publish.wechatMassNew")
+          : t("publish.wechatFreepublishNew");
+      }
       return wechatPublishMode.value === "mass"
         ? t("publish.wechatMass")
         : t("publish.wechatFreepublish");
+    }
+    if (alreadyPublished) {
+      return t("publish.rowNewDraftCopy");
     }
     return b &&
       b.status === "draft" &&

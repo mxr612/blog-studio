@@ -880,7 +880,11 @@
             :disabled="pushingRemote || Boolean(busySiteUrls[section.siteUrl])"
             @click="unbindSiteFromContextMenu(contextMenu.item, section.siteUrl)"
           >
-            {{ t("posts.deleteFromSite") }}
+            {{
+              isWechatSiteUrl(section.siteUrl) && isLiveStatus(section.status)
+                ? t("posts.unlinkWechatPublished")
+                : t("posts.deleteFromSite")
+            }}
           </button>
           <button
             v-if="section.canCancelTarget"
@@ -1211,6 +1215,7 @@ import {
   watch,
 } from "vue";
 import {
+  isPublishedWechatPostId,
   isWechatSiteUrl,
   normalizeWechatThemeId,
   siteDisplayName,
@@ -1834,6 +1839,7 @@ function itemHasLiveUnpublishedDraft(item: {
   if (bindings.length > 0) {
     return bindings.some(
       (b) =>
+        !isWechatSiteUrl(b.siteUrl) &&
         isLiveStatus(b.status) &&
         (Boolean(b.hasDraft) || b.syncState === "modified"),
     );
@@ -1867,6 +1873,16 @@ function updateSiteReachability(
 }
 
 function boundSiteChipState(b: PostSiteBinding): SiteChipVisualState {
+  if (isWechatSiteUrl(b.siteUrl) && isLiveStatus(b.status)) {
+    return resolveSiteChipVisualState({
+      bound: true,
+      status: b.status,
+      hasDraft: false,
+      syncState: "synced",
+      offline: false,
+      pendingSync: false,
+    });
+  }
   const syncState = b.syncState ?? "synced";
   const offline = isSiteConfirmedOffline(b.siteUrl, b.offline);
   const hasUnsynced =
@@ -1951,21 +1967,31 @@ function itemSiteBadges(item: StudioPostItem): {
   }> = [
     ...bound.map((b) => {
       const label = siteDisplayForUrl(b.siteUrl);
-      const syncState = b.syncState ?? "synced";
-      const offline = isSiteConfirmedOffline(b.siteUrl, b.offline);
+      const isPublishedWechat =
+        isWechatSiteUrl(b.siteUrl) && isLiveStatus(b.status);
+      const syncState = isPublishedWechat ? "synced" : (b.syncState ?? "synced");
+      const offline = isPublishedWechat
+        ? false
+        : isSiteConfirmedOffline(b.siteUrl, b.offline);
       const hasUnsynced =
-        syncState === "modified" || syncState === "local-only";
-      const activeDirty = activeSelected && draft.dirty;
-      const hasDraft = Boolean(
-        b.hasDraft || (isLiveStatus(b.status) && (activeDirty || hasUnsynced)),
-      );
+        !isPublishedWechat &&
+        (syncState === "modified" || syncState === "local-only");
+      const activeDirty = !isPublishedWechat && activeSelected && draft.dirty;
+      const hasDraft = isPublishedWechat
+        ? false
+        : Boolean(
+            b.hasDraft ||
+              (isLiveStatus(b.status) && (activeDirty || hasUnsynced)),
+          );
       const state = resolveSiteChipVisualState({
         bound: true,
         status: b.status,
         hasDraft,
         syncState,
         offline,
-        pendingSync: Boolean(offline && (activeDirty || hasUnsynced)),
+        pendingSync: isPublishedWechat
+          ? false
+          : Boolean(offline && (activeDirty || hasUnsynced)),
       });
       const articleCount =
         typeof b.articleCount === "number" ? b.articleCount : 0;
@@ -3751,7 +3777,15 @@ function flushPendingWechatAutoSyncOnSwitch() {
 
 function markDirty() {
   draft.dirty = true;
-  if (isLiveStatus(draft.status)) {
+  const hasLiveBlogBinding = draft.siteBindings.some(
+    (b) => !isWechatSiteUrl(b.siteUrl) && isLiveStatus(b.status),
+  );
+  if (
+    hasLiveBlogBinding ||
+    (draft.siteBindings.length === 0 &&
+      isLiveStatus(draft.status) &&
+      !isWechatSiteUrl(draft.siteUrl))
+  ) {
     draft.hasUnpublishedDraft = true;
   }
   editSeq += 1;
@@ -4872,6 +4906,16 @@ async function onSyncWechatDraftFromPreview(payload: {
       inlineLocalImages: false,
     });
 
+    const existingTargetBinding = liveTarget.siteBindings.find(
+      (b) => b.siteUrl === payload.siteUrl,
+    );
+    const isPublishedWechatTarget = Boolean(
+      existingTargetBinding &&
+        (existingTargetBinding.status === "published" ||
+          existingTargetBinding.remoteKind === "published" ||
+          isPublishedWechatPostId(existingTargetBinding.postId)),
+    );
+
     const res = await window.studio.publishMulti({
       docId: liveTarget.docId || null,
       localFilePath: liveTarget.localFilePath,
@@ -4896,6 +4940,7 @@ async function onSyncWechatDraftFromPreview(payload: {
         plainText: rendered.plainText,
         meta: toPlainWechatMeta(payload.wechatMeta),
         publishMode: "draft",
+        ...(isPublishedWechatTarget ? { createStandaloneDraftCopy: true } : {}),
       },
     });
 
@@ -4942,9 +4987,11 @@ async function onSyncWechatDraftFromPreview(payload: {
       const site = props.config.sites.find((s) => s.url === payload.siteUrl);
       emit(
         "toast",
-        site?.wechat?.autoSyncDraft !== false
-          ? t("posts.wechatSyncAuto")
-          : t("posts.wechatSyncDone"),
+        isPublishedWechatTarget
+          ? t("posts.wechatStandaloneDraftCreated")
+          : site?.wechat?.autoSyncDraft !== false
+            ? t("posts.wechatSyncAuto")
+            : t("posts.wechatSyncDone"),
       );
     }
   } catch (err) {
@@ -6553,7 +6600,10 @@ async function discardPublishedDraft(
   const siteFilter =
     siteUrls && siteUrls.length > 0 ? new Set(siteUrls) : null;
   const liveBindings = sourceBindings.filter(
-    (b) => isLiveStatus(b.status) && (!siteFilter || siteFilter.has(b.siteUrl)),
+    (b) =>
+      !isWechatSiteUrl(b.siteUrl) &&
+      isLiveStatus(b.status) &&
+      (!siteFilter || siteFilter.has(b.siteUrl)),
   );
   if (liveBindings.length === 0) return false;
 
@@ -6673,7 +6723,10 @@ async function setPostStatusDraft(
   const siteFilter =
     siteUrls && siteUrls.length > 0 ? new Set(siteUrls) : null;
   const targetLiveBindings = sourceBindings.filter(
-    (b) => isLiveStatus(b.status) && (!siteFilter || siteFilter.has(b.siteUrl)),
+    (b) =>
+      !isWechatSiteUrl(b.siteUrl) &&
+      isLiveStatus(b.status) &&
+      (!siteFilter || siteFilter.has(b.siteUrl)),
   );
   if (targetLiveBindings.length === 0) return false;
 
