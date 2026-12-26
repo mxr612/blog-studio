@@ -297,10 +297,28 @@ blog-studio --site wxpub publish <draft_media_id> --json
 blog-studio --site wxpub wechat publish-status <publish_id> --json
 blog-studio --site wxpub wechat quota --json
 
-# 5. Mass-send to all followers (OpenAPI certified accounts; consumes quota & notifies followers, requires --confirm)
-blog-studio --site wxpub push ./post.md --wechat-mass --confirm [--send-ignore-reprint] --json
+# 5. Mass-send to all followers or a tag (OpenAPI certified accounts; consumes quota & notifies followers, requires --confirm)
+blog-studio --site wxpub push ./post.md --wechat-mass --confirm [--tag-id <id>] [--client-msg-id <key>] [--send-ignore-reprint] --json
 
-# 6. List, pull, and upload permanent cover images
+# 6. Multi-article bundles (1-8 articles in one draft/send — uses only 1 mass-send quota!)
+blog-studio --site wxpub wechat bundle create ./a.md ./b.md ./c.md [--crop-235 x1_y1_x2_y2] [--crop-1 x1_y1_x2_y2] --json
+blog-studio --site wxpub wechat bundle create ./a.md ./b.md --preview-wx <wxid> --json
+blog-studio --site wxpub wechat bundle create ./a.md ./b.md --wechat-mass --confirm [--tag-id <id>] [--send-ignore-reprint] --json
+blog-studio --site wxpub wechat bundle get <media_id> --json
+blog-studio --site wxpub wechat bundle update <media_id> --index 1 ./b-fixed.md --json
+blog-studio --site wxpub wechat bundle replace <media_id> ./b.md ./a.md ./c.md --json
+blog-studio --site wxpub wechat bundle list --json
+
+# 7. Preview, tags, mass status/delete, published delete, materials & DataCube stats (OpenAPI)
+blog-studio --site wxpub wechat preview <media_id> --wx <wxid> --json
+blog-studio --site wxpub wechat tags --json
+blog-studio --site wxpub wechat mass-status <msg_id> --json
+blog-studio --site wxpub wechat mass-delete <msg_id> [--index <0..7>] --confirm --json
+blog-studio --site wxpub wechat publish-delete <article_id> [--index <0..7>] --confirm --json
+blog-studio --site wxpub wechat materials [--offset 0] [--limit 20] --json
+blog-studio --site wxpub wechat stats --begin-date 2026-12-01 [--end-date 2026-12-01] [--stats-kind total|summary|read|share] --json
+
+# 8. List, pull, and upload permanent cover images
 blog-studio --site wxpub list --json
 blog-studio --site wxpub pull --all --json
 blog-studio --site wxpub upload ./cover.png --thumb --json
