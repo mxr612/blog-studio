@@ -49,6 +49,14 @@ blog-studio studio patch \
 
 ![Blog Studio WeChat Official Account two-column phone preview with theme switcher and draft-box sync](./docs/images/studio-wechat-preview.png)
 
+### Export locally to images, social cards, PDF, HTML, Markdown & Word
+
+Press `Cmd+Shift+E` (or click **Export**) to preview and export any post completely locally—nothing is uploaded—using the same five themes (`classic`, `lapis`, `warm`, `minimal`, `academic`):
+
+- **Long images & social card decks** — Render 1× or 2× HD PNG long images (mobile, medium, or wide widths, optional card frame, or copy directly to the clipboard) and paginated social cards (`3:4`, `4:5`, `1:1`, optional cover card).
+- **Print & documents** — Export **PDF** (A4 or Letter, margin presets, optional footer and page numbers) and native **Word (`.docx`)** files with rendered KaTeX formulas, Mermaid diagrams, and formatted citations.
+- **Portable web & Markdown** — Save **Standalone HTML** (optional inlined images and link footnotes) or clean/frontmatter **Markdown** (expanding citations into references or keeping Pandoc + BibTeX syntax).
+
 ### Bring your own site — zero LLM keys on your server
 
 Connect self-hosted websites over **Blog Studio Protocol v3** using either backend SDK:
@@ -68,10 +76,12 @@ Desktop Studio ships with both English and Simplified Chinese UI dictionaries. I
 
 Download installers for **macOS** (`arm64` / `x64`), **Windows** (`x64`), and **Linux** (`x64` / `arm64`) from [GitHub Releases](https://github.com/mxr612/blog-studio/releases/latest).
 
+Desktop Studio checks GitHub Releases for updates and verifies downloads against `SHA256SUMS.txt`. **macOS** (`.app`) and **Linux** (`AppImage`) download in the background and update in place on restart; Windows and `.deb` builds download, verify, and open the installer.
+
 <details>
 <summary>macOS note for unsigned GitHub Release builds</summary>
 
-Because release builds without an Apple Developer ID certificate are not notarized by Apple, Gatekeeper may quarantine browser-downloaded `.dmg` / `.zip` files. After dragging **Blog Studio.app** to `/Applications`, clear the quarantine flag once:
+Because release builds without an Apple Developer ID certificate are not notarized by Apple, Gatekeeper may quarantine browser-downloaded `.dmg` / `.zip` files. On initial install, after dragging **Blog Studio.app** to `/Applications`, clear the quarantine flag once (subsequent in-place updates clear extended attributes automatically):
 
 ```bash
 xattr -cr "/Applications/Blog Studio.app"
@@ -100,7 +110,7 @@ blog-studio login --url https://your-blog.example --alias blog --token "<token>"
 
 | Package / App | Path | Purpose |
 | --- | --- | --- |
-| Desktop Studio App | [`apps/studio`](./apps/studio/package.json) | Electron + Vue 3 + Milkdown Crepe desktop editor, margin agent, and WeChat preview |
+| Desktop Studio App | [`apps/studio`](./apps/studio/package.json) | Electron + Vue 3 + Milkdown Crepe desktop editor, margin agent, WeChat preview, and multi-format export |
 | CLI & Agent Skill | [`packages/cli`](./packages/cli/package.json) | Zero-dependency `@mxr612/blog-cli` (`bin/blog-studio.mjs`, Studio Bridge, WeChat client, `skill/SKILL.md`) |
 | TypeScript SDK | [`packages/sdk`](./packages/sdk/package.json) | `@mxr612/blog-sdk` (`.`, `./citations`, `./server`) implementing Protocol v3 |
 | PHP SDK | [`sdks/php`](./sdks/php/composer.json) | `mxr612/blog-php-sdk` / `@mxr612/blog-php-sdk` standalone PHP 8.2+ Protocol v3 router & citation engine |

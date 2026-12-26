@@ -16,7 +16,7 @@ pnpm add @mxr612/blog-sdk
 
 - **`@mxr612/blog-sdk`** (`./protocol`): Isomorphic protocol types, Base58 ObjectId URL codec, citation frontmatter codec (`extractCitationFrontmatter`, `stripCitationFrontmatter`, `embedCitationFrontmatter`), pagination, typed public API client (`createPublicBlogClient`), and draft comparison helpers.
 - **`@mxr612/blog-sdk/citations`**: BibTeX parser, Pandoc citation cluster parser/tokenizer, CSL citation renderer (`renderMarkdownWithCitations` requiring a host `renderMarkdown` callback), and YAML citation frontmatter helpers.
-- **`@mxr612/blog-sdk/server`**: Web Standard + Node HTTP router (`createBlogServer` using `BlogStorageAdapter` and optional `BlogUploadAdapter` whose `load?` method is optional for S3/CDN backends), client-owned translation sync (`PUT /api/admin/posts/:id/translations`), SHA-256 upload validation, spam/moderation filters, CLI manifest/bundle helper, and re-exported citation helpers.
+- **`@mxr612/blog-sdk/server`**: Web Standard + Node HTTP router (`createBlogServer` using `BlogStorageAdapter` and optional `BlogUploadAdapter` whose `load?` method is optional for S3/CDN backends), static Bearer token, long-lived stateless signed Bearer key (`bsk1.`), and legacy HMAC `admin_session` cookie auth, client-owned translation sync (`PUT /api/admin/posts/:id/translations`), SHA-256 upload validation, spam/moderation filters, CLI manifest/bundle helper, and re-exported citation helpers.
 
 ## Quickstart
 

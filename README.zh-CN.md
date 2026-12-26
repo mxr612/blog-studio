@@ -49,6 +49,14 @@ blog-studio studio patch \
 
 ![Blog Studio 微信公众号双栏手机预览、主题切换与草稿箱同步](./docs/images/studio-wechat-preview-zh.png)
 
+### 本地多格式导出：长图、卡片、PDF、HTML、Markdown 与 Word
+
+按 `Cmd+Shift+E`（或点击「导出」），在纯本地环境中实时预览并导出文章（不会上传任何内容），复用同一套五种主题（`classic`、`lapis`、`warm`、`minimal`、`academic`）：
+
+- **长图与社交卡片** — 导出 1× 或 2× 高清 PNG 长图（支持手机、中等与宽版宽度、可选卡片外框及一键复制图片），以及自动分页的社交图文卡片（`3:4`、`4:5`、`1:1`，可选封面卡）。
+- **打印与文档** — 导出 **PDF**（A4 / Letter、多档页边距、可选页脚与页码）以及原生 **Word（`.docx`）** 文档，完整保留渲染后的 KaTeX 公式、Mermaid 图表与格式化文献引用。
+- **便携网页与 Markdown** — 导出**独立 HTML**（可选内联图片与外链脚注），以及纯正文或带 frontmatter 的 **Markdown**（支持展开引用为参考文献，或保留 Pandoc + BibTeX 语法）。
+
 ### 自带站点，服务端零 LLM Key
 
 通过 **Blog Studio Protocol v3** 接入你的自建网站，提供两种后端 SDK：
@@ -68,10 +76,12 @@ blog-studio studio patch \
 
 前往 [GitHub Releases](https://github.com/mxr612/blog-studio/releases/latest) 下载对应安装包：支持 **macOS**（`arm64` / `x64`）、**Windows**（`x64`）与 **Linux**（`x64` / `arm64`）。
 
+桌面端会自动检查 GitHub Releases 更新并对照 `SHA256SUMS.txt` 校验下载文件。**macOS**（`.app`）和 **Linux**（`AppImage`）支持后台下载并在重启时就地替换；Windows 与 `.deb` 构建则会在下载校验完成后打开安装包。
+
 <details>
 <summary>macOS 未签名 Release 构建说明</summary>
 
-由于未使用 Apple Developer ID 证书签名的构建未经公证，Gatekeeper 可能会拦截浏览器下载的 `.dmg` / `.zip` 文件。将 **Blog Studio.app** 拖入 `/Applications` 后，只需在终端执行一次：
+由于未使用 Apple Developer ID 证书签名的构建未经公证，Gatekeeper 可能会拦截浏览器下载的 `.dmg` / `.zip` 文件。首次安装将 **Blog Studio.app** 拖入 `/Applications` 后，只需在终端执行一次（后续就地更新会自动清理扩展属性）：
 
 ```bash
 xattr -cr "/Applications/Blog Studio.app"
@@ -100,7 +110,7 @@ blog-studio login --url https://your-blog.example --alias blog --token "<token>"
 
 | 包 / 应用 | 路径 | 用途 |
 | --- | --- | --- |
-| Desktop Studio 桌面端 | [`apps/studio`](./apps/studio/package.json) | Electron + Vue 3 + Milkdown Crepe 编辑器、页边写作助手与微信预览 |
+| Desktop Studio 桌面端 | [`apps/studio`](./apps/studio/package.json) | Electron + Vue 3 + Milkdown Crepe 编辑器、页边写作助手、微信预览与多格式导出 |
 | CLI & Agent Skill | [`packages/cli`](./packages/cli/package.json) | 零依赖 `@mxr612/blog-cli`（`bin/blog-studio.mjs`、Studio Bridge、微信客户端、`skill/SKILL.md`） |
 | TypeScript SDK | [`packages/sdk`](./packages/sdk/package.json) | 实现 Protocol v3 的 `@mxr612/blog-sdk`（`.`、`./citations`、`./server`） |
 | PHP SDK | [`sdks/php`](./sdks/php/composer.json) | 独立的 PHP 8.2+ Protocol v3 路由与引用引擎（`mxr612/blog-php-sdk` / `@mxr612/blog-php-sdk`） |
