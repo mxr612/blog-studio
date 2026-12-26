@@ -452,7 +452,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
         key: "doc_a",
         docId: "doc_a",
         siteUrl: null,
-        targetSites: [],
+        targetSites: [WECHAT_OPENAPI_SITE.url],
         siteBindings: [],
         slug: "post-a",
         title: "第一篇",
@@ -472,7 +472,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
         key: "doc_b",
         docId: "doc_b",
         siteUrl: null,
-        targetSites: [],
+        targetSites: [WECHAT_OPENAPI_SITE.url],
         siteBindings: [],
         slug: "post-b",
         title: "第二篇",
@@ -582,7 +582,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     vi.unstubAllGlobals();
   });
 
-  it("filters bundle picker to unpublished drafts for the selected WeChat account and hydrates metadataOnly remote drafts", async () => {
+  it("lists only unsent posts targeting the selected WeChat account and hydrates metadataOnly remote drafts", async () => {
     const getPost = vi.fn().mockResolvedValue({
       id: "draft_remote_1",
       title: "远端本号草稿",
@@ -602,7 +602,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
       key: String(overrides.key),
       docId: overrides.docId ?? null,
       siteUrl: overrides.siteUrl ?? null,
-      targetSites: [],
+      targetSites: overrides.targetSites ?? [],
       siteBindings: overrides.siteBindings ?? [],
       slug: String(overrides.key),
       title: String(overrides.title),
@@ -627,6 +627,7 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
         localFilePath: "/tmp/wx-pub.md",
         title: "本号已发文章",
         status: "published",
+        targetSites: [wxUrl],
         siteBindings: [
           {
             siteUrl: wxUrl,
@@ -637,11 +638,12 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
         ],
       }),
       mkPost({
-        key: "blog_pub",
-        docId: "d_blog_pub",
-        localFilePath: "/tmp/blog-pub.md",
-        title: "仅博客已发",
+        key: "blog_only",
+        docId: "d_blog_only",
+        localFilePath: "/tmp/blog-only.md",
+        title: "未选本号的博客文章",
         status: "published",
+        targetSites: ["https://blog.example.com"],
         siteBindings: [
           {
             siteUrl: "https://blog.example.com",
@@ -651,11 +653,26 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
         ],
       }),
       mkPost({
-        key: "local_draft",
-        docId: "d_local",
-        localFilePath: "/tmp/local.md",
-        title: "纯本地草稿",
+        key: "unbound_local",
+        docId: "d_unbound",
+        localFilePath: "/tmp/unbound.md",
+        title: "未选本号的本地草稿",
         status: "draft",
+      }),
+      mkPost({
+        key: "targeted_unsynced",
+        docId: "d_target_unsynced",
+        localFilePath: "/tmp/target-unsynced.md",
+        title: "已选本号待同步",
+        status: "published",
+        targetSites: ["https://blog.example.com", wxUrl],
+        siteBindings: [
+          {
+            siteUrl: "https://blog.example.com",
+            postId: "p2",
+            status: "published",
+          },
+        ],
       }),
       mkPost({
         key: "other_wx_remote",
@@ -690,20 +707,20 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     await flushPromises();
 
     const modalEl = document.body.querySelector(".wechat-bundle-modal-card")!;
-    const readRows = () =>
-      Array.from(modalEl.querySelectorAll(".wechat-bundle-picker-row")).map((el) =>
-        el.textContent?.trim() ?? "",
-      );
+    expect(modalEl.textContent).not.toContain("显示本号已发");
+    const rows = Array.from(
+      modalEl.querySelectorAll(".wechat-bundle-picker-row"),
+    ).map((el) => el.textContent?.trim() ?? "");
 
-    const initialRows = readRows();
-    expect(initialRows.length).toBe(3);
-    // Current account draft sorted first
-    expect(initialRows[0]).toContain("远端本号草稿");
-    expect(initialRows[0]).toContain("本号草稿");
-    expect(initialRows.some((r) => r.includes("仅博客已发") && r.includes("博客已发"))).toBe(true);
-    expect(initialRows.some((r) => r.includes("纯本地草稿") && r.includes("本地草稿"))).toBe(true);
-    expect(initialRows.some((r) => r.includes("本号已发文章"))).toBe(false);
-    expect(initialRows.some((r) => r.includes("其他公众号草稿"))).toBe(false);
+    expect(rows.length).toBe(2);
+    expect(rows[0]).toContain("远端本号草稿");
+    expect(rows[0]).toContain("本号草稿");
+    expect(rows[1]).toContain("已选本号待同步");
+    expect(rows[1]).toContain("待同步");
+    expect(rows.some((r) => r.includes("本号已发文章"))).toBe(false);
+    expect(rows.some((r) => r.includes("未选本号的博客文章"))).toBe(false);
+    expect(rows.some((r) => r.includes("未选本号的本地草稿"))).toBe(false);
+    expect(rows.some((r) => r.includes("其他公众号草稿"))).toBe(false);
 
     // Click + on metadataOnly remote draft -> hydrates body & prevents duplicate add
     const firstAddBtn = modalEl.querySelector(
@@ -717,18 +734,6 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     });
     expect(firstAddBtn.disabled).toBe(true);
     expect(firstAddBtn.textContent?.trim()).toBe("已加入");
-
-    // Toggle "显示本号已发" -> reveals published post with warning badge
-    const toggle = Array.from(modalEl.querySelectorAll('input[type="checkbox"]')).find((el) =>
-      el.parentElement?.textContent?.includes("显示本号已发"),
-    ) as HTMLInputElement;
-    toggle.checked = true;
-    toggle.dispatchEvent(new Event("change"));
-    await flushPromises();
-    const expandedRows = readRows();
-    expect(
-      expandedRows.some((r) => r.includes("本号已发文章") && r.includes("本号已发")),
-    ).toBe(true);
 
     wrapper.unmount();
   });

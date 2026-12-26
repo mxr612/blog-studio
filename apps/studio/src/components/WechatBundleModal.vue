@@ -254,14 +254,6 @@
                   <label class="field-label" style="margin: 0">
                     {{ t("wechatBundle.addPost") }} ({{ slots.length }} / 8)
                   </label>
-                  <label class="publish-wechat-check" style="font-size: 11.5px">
-                    <input
-                      v-model="showPublishedOnAccount"
-                      type="checkbox"
-                      :disabled="busy"
-                    />
-                    <span>{{ t("wechatBundle.showPublished") }}</span>
-                  </label>
                 </div>
                 <input
                   v-model="postSearch"
@@ -286,10 +278,14 @@
                     </span>
                     <span
                       class="badge"
-                      :class="candidateBadgeClass(entry.kind)"
+                      :class="entry.synced ? 'badge-wechat-site' : ''"
                       style="flex-shrink: 0"
                     >
-                      {{ candidateBadgeLabel(entry.kind) }}
+                      {{
+                        entry.synced
+                          ? t("wechatBundle.badgeWechatDraft")
+                          : t("wechatBundle.badgeUnsynced")
+                      }}
                     </span>
                     <button
                       class="btn btn-xs"
@@ -600,7 +596,6 @@ import { ArrowDown, ArrowUp, Trash2, X } from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import {
   isPublishedWechatPostId,
-  isWechatSiteUrl,
   parseWechatCropSpec,
   siteDisplayName,
   WECHAT_LIMITS,
@@ -661,7 +656,6 @@ const bundleLabel = ref("");
 const slots = ref<ComposerSlot[]>([]);
 const selectedSlotIndex = ref(0);
 const postSearch = ref("");
-const showPublishedOnAccount = ref(false);
 const loadingSlotKey = ref<string | null>(null);
 const dragFromIndex = ref<number | null>(null);
 
@@ -708,104 +702,42 @@ const massTargetLabel = computed(() => {
   return hit ? hit.name : selectedTagValue.value;
 });
 
-type CandidateKind =
-  | "wechat-draft"
-  | "local-draft"
-  | "blog-published"
-  | "wechat-published";
-
-function classifyCandidateForAccount(
-  post: StudioPostItem,
-  siteUrl: string,
-): CandidateKind {
-  const bindings = post.siteBindings ?? [];
-  const wxBinding = siteUrl ? bindings.find((b) => b.siteUrl === siteUrl) : undefined;
-  const publishedOnCurrent =
-    Boolean(
-      wxBinding &&
-        (wxBinding.status === "published" ||
-          wxBinding.remoteKind === "published" ||
-          isPublishedWechatPostId(wxBinding.postId)),
-    ) ||
-    Boolean(!wxBinding && siteUrl && post.siteUrl === siteUrl && post.status === "published");
-  if (publishedOnCurrent) return "wechat-published";
-  if (
-    (wxBinding && !publishedOnCurrent) ||
-    (!wxBinding && siteUrl && post.siteUrl === siteUrl && post.status === "draft")
-  ) {
-    return "wechat-draft";
-  }
-  if (
-    bindings.some(
-      (b) =>
-        !isWechatSiteUrl(b.siteUrl) &&
-        (b.status === "published" || b.status === "hidden"),
-    )
-  ) {
-    return "blog-published";
-  }
-  return "local-draft";
-}
-
-function candidateBadgeLabel(kind: CandidateKind): string {
-  switch (kind) {
-    case "wechat-draft":
-      return t("wechatBundle.badgeWechatDraft");
-    case "blog-published":
-      return t("wechatBundle.badgeBlogPublished");
-    case "wechat-published":
-      return t("wechatBundle.badgeWechatPublished");
-    default:
-      return t("wechatBundle.badgeLocalDraft");
-  }
-}
-
-function candidateBadgeClass(kind: CandidateKind): string {
-  if (kind === "wechat-published") return "badge-modified";
-  if (kind === "wechat-draft") return "badge-wechat-site";
-  return "";
-}
-
-const candidateOrder: Record<CandidateKind, number> = {
-  "wechat-draft": 0,
-  "local-draft": 1,
-  "blog-published": 1,
-  "wechat-published": 2,
-};
-
 const candidatePosts = computed(() => {
   const q = postSearch.value.trim().toLowerCase();
   const targetSite = selectedSiteUrl.value;
-  return props.posts
-    .filter((p) => p.status !== "archived")
-    .filter((p) => {
-      if (
-        p.syncState === "remote-only" &&
-        !p.localFilePath &&
-        !p.docId &&
-        p.siteUrl &&
-        isWechatSiteUrl(p.siteUrl) &&
-        p.siteUrl !== targetSite
-      ) {
-        return false;
-      }
-      return true;
-    })
-    .map((post, idx) => ({
-      post,
-      idx,
-      kind: classifyCandidateForAccount(post, targetSite),
-    }))
-    .filter(({ kind }) => showPublishedOnAccount.value || kind !== "wechat-published")
-    .filter(({ post }) => {
-      if (!q) return true;
-      return (post.title || "").toLowerCase().includes(q);
-    })
-    .sort((a, b) => {
-      const rankDiff = candidateOrder[a.kind] - candidateOrder[b.kind];
-      return rankDiff !== 0 ? rankDiff : a.idx - b.idx;
-    })
-    .slice(0, 40);
+  if (!targetSite) return [];
+  const entries: Array<{ post: StudioPostItem; synced: boolean; idx: number }> = [];
+  for (let idx = 0; idx < props.posts.length; idx += 1) {
+    const post = props.posts[idx];
+    if (!post || post.status === "archived") continue;
+    const wxBinding = (post.siteBindings ?? []).find(
+      (b) => b.siteUrl === targetSite,
+    );
+    const targetsCurrent =
+      (post.targetSites ?? []).includes(targetSite) ||
+      Boolean(wxBinding) ||
+      post.siteUrl === targetSite;
+    if (!targetsCurrent) continue;
+    const sentOnCurrent =
+      Boolean(
+        wxBinding &&
+          (wxBinding.status === "published" ||
+            wxBinding.remoteKind === "published" ||
+            isPublishedWechatPostId(wxBinding.postId)),
+      ) ||
+      Boolean(!wxBinding && post.siteUrl === targetSite && post.status === "published");
+    if (sentOnCurrent) continue;
+    if (q && !(post.title || "").toLowerCase().includes(q)) continue;
+    const synced = Boolean(
+      wxBinding || (post.siteUrl === targetSite && post.status === "draft"),
+    );
+    entries.push({ post, synced, idx });
+  }
+  entries.sort((a, b) => {
+    if (a.synced !== b.synced) return a.synced ? -1 : 1;
+    return a.idx - b.idx;
+  });
+  return entries.slice(0, 40);
 });
 
 const activeSlotStats = computed(() => {
@@ -1312,7 +1244,6 @@ function onClose() {
 }
 
 watch(selectedSiteUrl, () => {
-  showPublishedOnAccount.value = false;
   if (props.open) {
     void loadSiteAuxiliaryData();
   }
@@ -1335,7 +1266,6 @@ watch(
     bundleLabel.value = "";
     slots.value = [];
     selectedSlotIndex.value = 0;
-    showPublishedOnAccount.value = false;
     massConfirmed.value = false;
     cropperOpen.value = false;
     materialPickerOpen.value = false;
