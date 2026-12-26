@@ -470,7 +470,7 @@
                   </div>
                   <div class="field-row" style="gap: 6px; flex-wrap: wrap">
                     <button
-                      v-if="b.status === 'draft'"
+                      v-if="b.status === 'draft' || b.status === 'freepublish-failed'"
                       class="btn btn-xs"
                       type="button"
                       @click="loadBundleIntoComposer(b)"
@@ -514,6 +514,13 @@
                       :style="it.isDeleted ? { textDecoration: 'line-through', opacity: 0.6 } : undefined"
                     >
                       {{ it.remoteTitle }}
+                    </span>
+                    <span
+                      v-if="it.failReason"
+                      class="muted"
+                      style="font-size: 11px; color: var(--danger)"
+                    >
+                      {{ it.failReason }}
                     </span>
                     <span v-if="it.isDeleted" class="badge">{{ t("wechatBundle.deletedBadge") }}</span>
                     <button
@@ -595,6 +602,7 @@
 import { ArrowDown, ArrowUp, Trash2, X } from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import {
+  formatWechatDraftPostId,
   isPublishedWechatPostId,
   parseWechatCropSpec,
   siteDisplayName,
@@ -674,8 +682,10 @@ const cropperOpen = ref(false);
 const materialPickerOpen = ref(false);
 const loadingMaterials = ref(false);
 const materials = ref<WechatImageMaterial[]>([]);
+const materialUrlById = ref<Record<string, string>>({});
 
 const bundles = ref<WechatBundleRecord[]>([]);
+let auxLoadSeq = 0;
 const statsDate = ref(yesterdayIsoDate());
 const statsKind = ref<"total" | "summary" | "read" | "share">("total");
 const loadingStats = ref(false);
@@ -771,7 +781,11 @@ function slotCoverUrl(slot: ComposerSlot): string {
   if (!raw || raw === "auto") {
     raw = extractWechatRenderAssets(slot.body ?? "").images[0]?.rawSrc?.trim() ?? "";
   }
-  if (!raw || raw === "auto" || raw.startsWith("wechat-media://")) return "";
+  if (!raw || raw === "auto") return "";
+  if (raw.startsWith("wechat-media://")) {
+    const mediaId = raw.slice("wechat-media://".length).trim();
+    return mediaId ? (materialUrlById.value[mediaId] ?? "") : "";
+  }
   if (/^(?:https?:\/\/|data:image\/|studio-asset:\/\/)/i.test(raw)) return raw;
   const rel = raw.replace(/^(?:\.\/)+/, "");
   return `studio-asset://local/${rel.split("/").filter(Boolean).map(encodeURIComponent).join("/")}`;
@@ -939,6 +953,13 @@ async function openMaterialPicker() {
     });
     if (res.ok) {
       materials.value = res.items;
+      const nextMap = { ...materialUrlById.value };
+      for (const mat of res.items) {
+        if (mat.mediaId && mat.url) {
+          nextMap[mat.mediaId] = mat.url;
+        }
+      }
+      materialUrlById.value = nextMap;
     } else if (res.error) {
       emit("toast", res.error, "error");
     }
@@ -950,6 +971,12 @@ async function openMaterialPicker() {
 function applyMaterialCover(mat: WechatImageMaterial) {
   const slot = activeSlot.value;
   if (!slot) return;
+  if (mat.mediaId && mat.url) {
+    materialUrlById.value = {
+      ...materialUrlById.value,
+      [mat.mediaId]: mat.url,
+    };
+  }
   slot.wechatMeta = {
     ...slot.wechatMeta,
     coverImage: `wechat-media://${mat.mediaId}`,
@@ -958,17 +985,48 @@ function applyMaterialCover(mat: WechatImageMaterial) {
   materialPickerOpen.value = false;
 }
 
+function resetComposerState() {
+  bundleId.value = null;
+  currentMediaId.value = "";
+  bundleLabel.value = "";
+  slots.value = [];
+  selectedSlotIndex.value = 0;
+  massConfirmed.value = false;
+  cropperOpen.value = false;
+  materialPickerOpen.value = false;
+}
+
+function findOverLimitSlotIndex(): number {
+  const encoder = new TextEncoder();
+  for (let i = 0; i < slots.value.length; i += 1) {
+    const html = slots.value[i]?.renderedHtml ?? "";
+    const chars = [...html].length;
+    const bytes = encoder.encode(html).length;
+    if (
+      chars >= WECHAT_LIMITS.contentMaxChars ||
+      bytes >= WECHAT_LIMITS.contentMaxBytes
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 async function loadSiteAuxiliaryData() {
-  if (!selectedSiteUrl.value) return;
+  const siteUrl = selectedSiteUrl.value;
+  if (!siteUrl) return;
+  const seq = ++auxLoadSeq;
   previewWxname.value = activeSite.value?.wechat?.defaultPreviewWxname ?? "";
   if (typeof window.studio?.listWechatBundles === "function") {
-    const bRes = await window.studio.listWechatBundles(selectedSiteUrl.value);
+    const bRes = await window.studio.listWechatBundles(siteUrl);
+    if (seq !== auxLoadSeq) return;
     if (bRes.ok) bundles.value = bRes.bundles;
   }
   if (isOpenApi.value && typeof window.studio?.listWechatTags === "function") {
-    const tRes = await window.studio.listWechatTags(selectedSiteUrl.value);
+    const tRes = await window.studio.listWechatTags(siteUrl);
+    if (seq !== auxLoadSeq) return;
     if (tRes.ok) tags.value = tRes.tags;
-  } else {
+  } else if (seq === auxLoadSeq) {
     tags.value = [];
   }
 }
@@ -1013,6 +1071,11 @@ async function syncDraft() {
   try {
     for (const s of slots.value) {
       if (!s.renderedHtml) await renderSlot(s);
+    }
+    const overIdx = findOverLimitSlotIndex();
+    if (overIdx >= 0) {
+      emit("toast", t("wechatBundle.overLimitBlocked", { n: overIdx + 1 }), "error");
+      return;
     }
     const res = await window.studio.pushWechatBundle(buildPushPayload("draft"));
     if (!res.ok) {
@@ -1073,6 +1136,11 @@ async function submitPublish() {
     for (const s of slots.value) {
       if (!s.renderedHtml) await renderSlot(s);
     }
+    const overIdx = findOverLimitSlotIndex();
+    if (overIdx >= 0) {
+      emit("toast", t("wechatBundle.overLimitBlocked", { n: overIdx + 1 }), "error");
+      return;
+    }
     const mode = publishMode.value;
     const res = await window.studio.pushWechatBundle(buildPushPayload(mode));
     if (res.savedBundle) {
@@ -1083,10 +1151,7 @@ async function submitPublish() {
       emit("toast", res.error || "Publish failed", "error");
       return;
     }
-    if (res.bundle) {
-      bundleId.value = res.bundle.bundleId;
-      currentMediaId.value = res.bundle.remoteMediaId ?? "";
-    }
+    const submittedCount = slots.value.length;
     if (mode === "mass") {
       emit(
         "toast",
@@ -1094,13 +1159,14 @@ async function submitPublish() {
           msgId: res.wechatPublish?.msgId ?? "-",
         }),
       );
-      massConfirmed.value = false;
     } else {
       emit(
         "toast",
-        t("wechatBundle.publishSubmitted", { count: slots.value.length }),
+        t("wechatBundle.publishSubmitted", { count: submittedCount }),
       );
     }
+    resetComposerState();
+    activeTab.value = "history";
     await loadSiteAuxiliaryData();
     emit("updated");
   } finally {
@@ -1114,6 +1180,8 @@ function bundleStatusLabel(status: WechatBundleRecord["status"]): string {
       return t("wechatBundle.statusDraft");
     case "freepublish-pending":
       return t("wechatBundle.statusPending");
+    case "freepublish-failed":
+      return t("wechatBundle.statusPublishFailed");
     case "published":
       return t("wechatBundle.statusPublished");
     case "mass-sending":
@@ -1141,6 +1209,15 @@ async function refreshMassStatus(bundle: WechatBundleRecord) {
     return;
   }
   await loadSiteAuxiliaryData();
+  emit("updated");
+  emit(
+    "toast",
+    t("wechatBundle.massStatusRefreshed", {
+      status: res.bundle
+        ? bundleStatusLabel(res.bundle.status)
+        : (res.msgStatus || "-"),
+    }),
+  );
 }
 
 async function deleteRemote(
@@ -1172,38 +1249,82 @@ async function deleteRemote(
   emit("updated");
 }
 
-function loadBundleIntoComposer(bundle: WechatBundleRecord) {
+async function loadBundleIntoComposer(bundle: WechatBundleRecord) {
   bundleId.value = bundle.remoteDiscovered ? null : bundle.bundleId;
   currentMediaId.value = bundle.remoteMediaId ?? "";
   bundleLabel.value = bundle.label ?? "";
-  slots.value = bundle.items.map((it) => {
-    const matched = props.posts.find(
-      (p) =>
-        (it.docId && p.docId === it.docId) ||
-        (it.localFilePath && p.localFilePath === it.localFilePath),
-    );
-    return {
-      key: matched?.key || `${bundle.bundleId}-${it.slotIndex}`,
-      docId: it.docId,
-      localFilePath: it.localFilePath ?? matched?.localFilePath ?? null,
-      title: matched?.title ?? it.remoteTitle,
-      summary: matched?.summary ?? "",
-      body: matched?.body ?? "",
-      bibliography: matched?.bibliography ?? "",
-      citationStyle: matched?.citationStyle ?? "apa",
-      wechatMeta: {
-        ...(matched?.wechatMeta ?? {}),
-        ...(it.coverCrop235_1 ? { coverCrop235_1: it.coverCrop235_1 } : {}),
-        ...(it.coverCrop1_1 ? { coverCrop1_1: it.coverCrop1_1 } : {}),
-      },
-      renderedHtml: "",
-      renderedPlainText: "",
-      baseUrl: matched?.siteUrl ?? null,
-    };
-  });
+  const totalCount = bundle.items.length;
+  const nextMaterialUrls = { ...materialUrlById.value };
+  for (const it of bundle.items) {
+    if (it.thumbMediaId && it.thumbUrl) {
+      nextMaterialUrls[it.thumbMediaId] = it.thumbUrl;
+    }
+  }
+  materialUrlById.value = nextMaterialUrls;
+
+  const hydratedSlots = await Promise.all(
+    bundle.items.map(async (it) => {
+      const compositeId = bundle.remoteMediaId
+        ? formatWechatDraftPostId(bundle.remoteMediaId, it.slotIndex, totalCount)
+        : "";
+      const matched = props.posts.find(
+        (p) =>
+          (it.docId && p.docId === it.docId) ||
+          (it.localFilePath && p.localFilePath === it.localFilePath) ||
+          (compositeId && p.siteUrl === bundle.siteUrl && p.id === compositeId),
+      );
+      let title = matched?.title ?? it.remoteTitle;
+      let summary = matched?.summary ?? "";
+      let body = matched?.body ?? "";
+      let fetchedMeta: PostWechatMeta | null = null;
+
+      if (
+        !body.trim() &&
+        compositeId &&
+        typeof window.studio?.getPost === "function"
+      ) {
+        try {
+          const fetched = await window.studio.getPost({
+            siteUrl: bundle.siteUrl,
+            id: compositeId,
+          });
+          if (fetched) {
+            title = fetched.title || title;
+            summary = fetched.summary ?? summary;
+            body = fetched.body ?? body;
+            fetchedMeta = fetched.wechatMeta ?? null;
+          }
+        } catch {
+          // Keep metadata-only fallback if remote slot cannot be fetched
+        }
+      }
+
+      return {
+        key: matched?.key || `${bundle.bundleId}-${it.slotIndex}`,
+        docId: it.docId ?? matched?.docId ?? null,
+        localFilePath: it.localFilePath ?? matched?.localFilePath ?? null,
+        title,
+        summary,
+        body,
+        bibliography: matched?.bibliography ?? "",
+        citationStyle: matched?.citationStyle ?? "apa",
+        wechatMeta: {
+          ...(fetchedMeta ?? {}),
+          ...(matched?.wechatMeta ?? {}),
+          ...(it.coverCrop235_1 ? { coverCrop235_1: it.coverCrop235_1 } : {}),
+          ...(it.coverCrop1_1 ? { coverCrop1_1: it.coverCrop1_1 } : {}),
+        },
+        renderedHtml: "",
+        renderedPlainText: "",
+        baseUrl: matched?.siteUrl ?? bundle.siteUrl ?? null,
+      };
+    }),
+  );
+
+  slots.value = hydratedSlots;
   selectedSlotIndex.value = 0;
   activeTab.value = "composer";
-  void Promise.all(slots.value.map((s) => renderSlot(s)));
+  await Promise.all(slots.value.map((s) => renderSlot(s)));
 }
 
 function statReadText(row: Record<string, unknown>): string {
@@ -1243,16 +1364,23 @@ function onClose() {
   emit("close");
 }
 
-watch(selectedSiteUrl, () => {
-  if (props.open) {
-    void loadSiteAuxiliaryData();
-  }
+watch(selectedSiteUrl, (next, prev) => {
+  if (!props.open || !prev || next === prev) return;
+  resetComposerState();
+  selectedTagValue.value = "all";
+  materials.value = [];
+  materialUrlById.value = {};
+  statsRows.value = [];
+  void loadSiteAuxiliaryData();
 });
 
 watch(
   () => props.open,
   async (isOpen) => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      selectedSiteUrl.value = "";
+      return;
+    }
     const preferredOpenApi = props.wechatSites.find(
       (s) => s.wechat?.authMode === "openapi",
     );
@@ -1261,14 +1389,8 @@ watch(
       preferredOpenApi?.url ||
       props.wechatSites[0]?.url ||
       "";
-    bundleId.value = null;
-    currentMediaId.value = "";
-    bundleLabel.value = "";
-    slots.value = [];
-    selectedSlotIndex.value = 0;
-    massConfirmed.value = false;
-    cropperOpen.value = false;
-    materialPickerOpen.value = false;
+    resetComposerState();
+    selectedTagValue.value = "all";
     activeTab.value = "composer";
     if (props.initialDocId) {
       const seed = props.posts.find(

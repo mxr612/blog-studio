@@ -737,4 +737,276 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
 
     wrapper.unmount();
   });
+
+  it("resets composer on account switch & publish, hydrates remote/failed bundles, previews material covers, refreshes mass status, and blocks over-limit HTML", async () => {
+    const secondSite: StudioSiteEntry = {
+      ...WECHAT_OPENAPI_SITE,
+      url: "wechat://wx999999",
+      alias: "第二个公众号",
+      username: "wx999999",
+      wechat: { ...WECHAT_OPENAPI_SITE.wechat!, appId: "wx999999" },
+    };
+
+    const listWechatBundles = vi.fn(async (siteUrl: string) => ({
+      ok: true,
+      bundles:
+        siteUrl === WECHAT_OPENAPI_SITE.url
+          ? [
+              {
+                bundleId: "b_mass_1",
+                siteUrl,
+                label: "群发记录1",
+                status: "mass-sending",
+                msgId: "msg_refresh_1",
+                items: [{ slotIndex: 0, docId: "d1", remoteTitle: "群发头条" }],
+                createdAt: "2026-12-26T00:00:00.000Z",
+                updatedAt: "2026-12-26T00:00:00.000Z",
+              },
+              {
+                bundleId: "remote:m_disc",
+                siteUrl,
+                status: "draft",
+                remoteMediaId: "m_disc",
+                remoteDiscovered: true,
+                items: [
+                  { slotIndex: 0, docId: null, remoteTitle: "远端头条" },
+                  { slotIndex: 1, docId: null, remoteTitle: "远端次条" },
+                ],
+                createdAt: "2026-12-26T00:00:00.000Z",
+                updatedAt: "2026-12-26T00:00:00.000Z",
+              },
+              {
+                bundleId: "b_failed_1",
+                siteUrl,
+                label: "失败记录1",
+                status: "freepublish-failed",
+                remoteMediaId: "m_fail",
+                items: [
+                  {
+                    slotIndex: 0,
+                    docId: null,
+                    remoteTitle: "失败头条",
+                    failReason: "原创校验失败",
+                  },
+                ],
+                createdAt: "2026-12-26T00:00:00.000Z",
+                updatedAt: "2026-12-26T00:00:00.000Z",
+              },
+            ]
+          : [],
+    }));
+    const listWechatTags = vi.fn(async (siteUrl: string) => ({
+      ok: true,
+      tags:
+        siteUrl === secondSite.url
+          ? [{ id: 202, name: "二号粉丝", count: 5 }]
+          : [{ id: 101, name: "一号粉丝", count: 3 }],
+    }));
+    const getPost = vi.fn(async ({ id }: { siteUrl: string; id: string }) => ({
+      id,
+      title: `已拉取-${id}`,
+      summary: "",
+      body: `完整正文-${id}`,
+      wechatMeta: {},
+    }));
+    const pushWechatBundle = vi.fn(async () => ({
+      ok: true,
+      bundle: {
+        bundleId: "b_pub_done",
+        siteUrl: WECHAT_OPENAPI_SITE.url,
+        status: "published",
+        remoteMediaId: "m_pub_done",
+        items: [{ slotIndex: 0, docId: "doc_1", remoteTitle: "第一篇" }],
+        createdAt: "2026-12-26T00:00:00.000Z",
+        updatedAt: "2026-12-26T00:00:00.000Z",
+      },
+      wechatPublish: { mode: "freepublish", publishId: "p1", publishState: "published" },
+    }));
+    const getWechatMassStatus = vi.fn(async () => ({
+      ok: true,
+      msgId: "msg_refresh_1",
+      msgStatus: "SEND_FAIL",
+      bundle: {
+        bundleId: "b_mass_1",
+        siteUrl: WECHAT_OPENAPI_SITE.url,
+        status: "mass-failed",
+        msgId: "msg_refresh_1",
+        items: [{ slotIndex: 0, docId: "d1", remoteTitle: "群发头条" }],
+        createdAt: "2026-12-26T00:00:00.000Z",
+        updatedAt: "2026-12-26T00:00:00.000Z",
+      },
+    }));
+    const listWechatImageMaterials = vi.fn(async () => ({
+      ok: true,
+      totalCount: 1,
+      itemCount: 1,
+      items: [
+        {
+          mediaId: "mat_cover_77",
+          name: "封面图.png",
+          url: "https://mmbiz.qpic.cn/mat_cover_77.png",
+          updatedAt: "2026-12-26T00:00:00.000Z",
+        },
+      ],
+    }));
+    const saveWechatPostMeta = vi.fn().mockResolvedValue({ ok: true });
+
+    (window as unknown as { studio: Record<string, unknown> }).studio = {
+      listWechatBundles,
+      listWechatTags,
+      getPost,
+      pushWechatBundle,
+      getWechatMassStatus,
+      listWechatImageMaterials,
+      saveWechatPostMeta,
+    };
+
+    const posts: any[] = [
+      {
+        key: "doc_1",
+        docId: "doc_1",
+        siteUrl: null,
+        targetSites: [WECHAT_OPENAPI_SITE.url],
+        siteBindings: [],
+        slug: "p1",
+        title: "第一篇",
+        summary: "",
+        body: "正常正文",
+        status: "draft",
+        tags: [],
+        publishedAt: null,
+        updatedAt: "2026-12-26T00:00:00.000Z",
+        translationStatus: "missing",
+        publicPath: "",
+        localFilePath: "/tmp/p1.md",
+        localFilename: "p1.md",
+        syncState: "local-only",
+      },
+      {
+        key: "doc_over",
+        docId: "doc_over",
+        siteUrl: null,
+        targetSites: [WECHAT_OPENAPI_SITE.url],
+        siteBindings: [],
+        slug: "over",
+        title: "超限长文",
+        summary: "",
+        body: "甲".repeat(20_500),
+        status: "draft",
+        tags: [],
+        publishedAt: null,
+        updatedAt: "2026-12-26T00:00:00.000Z",
+        translationStatus: "missing",
+        publicPath: "",
+        localFilePath: "/tmp/over.md",
+        localFilename: "over.md",
+        syncState: "local-only",
+      },
+    ];
+
+    const wrapper = mount(WechatBundleModal, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        wechatSites: [WECHAT_OPENAPI_SITE, secondSite],
+        posts,
+        initialSiteUrl: WECHAT_OPENAPI_SITE.url,
+        initialDocId: "doc_1",
+      },
+    });
+    await flushPromises();
+
+    const modalEl = document.body.querySelector(".wechat-bundle-modal-card")!;
+
+    // 1. Pick permanent material cover -> previews mat.url while saving wechat-media://
+    const matBtn = Array.from(modalEl.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("从素材库选择"),
+    ) as HTMLButtonElement;
+    matBtn.click();
+    await flushPromises();
+    const matItem = modalEl.querySelector(".wechat-material-item") as HTMLButtonElement;
+    matItem.click();
+    await flushPromises();
+    expect(saveWechatPostMeta).toHaveBeenCalledWith(
+      expect.objectContaining({
+        docId: "doc_1",
+        wechatMeta: expect.objectContaining({
+          coverImage: "wechat-media://mat_cover_77",
+        }),
+      }),
+    );
+    const heroImg = modalEl.querySelector(".wechat-bundle-hero img") as HTMLImageElement | null;
+    expect(heroImg?.getAttribute("src")).toBe("https://mmbiz.qpic.cn/mat_cover_77.png");
+
+    // 2. Over-limit HTML blocks syncDraft and submitPublish
+    const overRowBtn = Array.from(modalEl.querySelectorAll(".wechat-bundle-picker-row"))
+      .find((r) => r.textContent?.includes("超限长文"))
+      ?.querySelector("button") as HTMLButtonElement;
+    overRowBtn.click();
+    await flushPromises();
+    const syncBtn = Array.from(modalEl.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("同步多图文草稿箱"),
+    ) as HTMLButtonElement;
+    syncBtn.click();
+    await flushPromises();
+    expect(pushWechatBundle).not.toHaveBeenCalled();
+    expect(wrapper.emitted("toast")?.some((e) => String(e[0]).includes("第 2 篇") && e[1] === "error")).toBe(true);
+
+    // Remove over-limit slot so publish succeeds
+    const removeBtns = Array.from(modalEl.querySelectorAll('button[aria-label="移除"]')) as HTMLButtonElement[];
+    removeBtns[1].click();
+    await flushPromises();
+
+    // 3. submitPublish resets composer slots, switches to History tab, and emits updated
+    const pubBtn = Array.from(modalEl.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("直接发表全部 1 篇"),
+    ) as HTMLButtonElement;
+    pubBtn.click();
+    await flushPromises();
+    expect(pushWechatBundle).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("updated")).toBeTruthy();
+    const historyTab = Array.from(modalEl.querySelectorAll('[role="tab"]')).find((b) =>
+      b.textContent?.includes("发刊记录与数据"),
+    ) as HTMLButtonElement;
+    expect(historyTab.getAttribute("aria-selected")).toBe("true");
+
+    // 4. History shows failReason + Load button for freepublish-failed; refreshMassStatus emits updated & toast
+    expect(modalEl.textContent).toContain("原创校验失败");
+    const refreshBtn = Array.from(modalEl.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("刷新状态"),
+    ) as HTMLButtonElement;
+    refreshBtn.click();
+    await flushPromises();
+    expect(getWechatMassStatus).toHaveBeenCalledWith({
+      siteUrl: WECHAT_OPENAPI_SITE.url,
+      msgId: "msg_refresh_1",
+      bundleId: "b_mass_1",
+    });
+    expect(wrapper.emitted("toast")?.some((e) => String(e[0]).includes("群发状态已刷新：群发失败"))).toBe(true);
+    expect(wrapper.emitted("updated")!.length).toBeGreaterThanOrEqual(2);
+
+    // 5. Load remoteDiscovered 2-article draft -> hydrates both slots via getPost
+    const loadBtns = Array.from(modalEl.querySelectorAll("button")).filter((b) =>
+      b.textContent?.includes("载入编辑"),
+    ) as HTMLButtonElement[];
+    expect(loadBtns.length).toBe(2); // remoteDiscovered draft + freepublish-failed bundle
+    loadBtns[0].click();
+    await flushPromises();
+    expect(getPost).toHaveBeenCalledWith({ siteUrl: WECHAT_OPENAPI_SITE.url, id: "draft:m_disc#0" });
+    expect(getPost).toHaveBeenCalledWith({ siteUrl: WECHAT_OPENAPI_SITE.url, id: "draft:m_disc#1" });
+    expect(modalEl.textContent).toContain("已拉取-draft:m_disc#0");
+    expect(modalEl.textContent).toContain("已拉取-draft:m_disc#1");
+
+    // 6. Switching account resets composer slots, media_id, and reloads second account's tags & bundles
+    const accountSelect = modalEl.querySelector(".wechat-bundle-account-select select") as HTMLSelectElement;
+    accountSelect.value = secondSite.url;
+    accountSelect.dispatchEvent(new Event("change"));
+    await flushPromises();
+    expect(modalEl.textContent).not.toContain("media_id: m_disc");
+    expect(modalEl.textContent).toContain("请从右侧添加 1–8 篇文章进行编排");
+    expect(listWechatBundles).toHaveBeenLastCalledWith(secondSite.url);
+    expect(listWechatTags).toHaveBeenLastCalledWith(secondSite.url);
+
+    wrapper.unmount();
+  });
 });

@@ -99,6 +99,7 @@ export interface WechatBundleSlot {
 export type WechatBundleStatus =
   | "draft"
   | "freepublish-pending"
+  | "freepublish-failed"
   | "published"
   | "mass-sending"
   | "mass-sent"

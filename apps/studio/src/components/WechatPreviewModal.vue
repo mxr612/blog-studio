@@ -462,6 +462,7 @@ const cropperOpen = ref(false);
 const materialPickerOpen = ref(false);
 const loadingMaterials = ref(false);
 const materials = ref<WechatImageMaterial[]>([]);
+const materialUrlById = ref<Record<string, string>>({});
 const quickPreviewWxname = ref("");
 const sendingPreview = ref(false);
 const pickingCover = ref(false);
@@ -531,7 +532,11 @@ const coverPreviewUrl = computed(() => {
   if (!raw || raw === "auto") {
     raw = extractWechatRenderAssets(props.body ?? "").images[0]?.rawSrc?.trim() ?? "";
   }
-  if (!raw || raw === "auto" || raw.startsWith("wechat-media://")) return "";
+  if (!raw || raw === "auto") return "";
+  if (raw.startsWith("wechat-media://")) {
+    const mediaId = raw.slice("wechat-media://".length).trim();
+    return mediaId ? (materialUrlById.value[mediaId] ?? "") : "";
+  }
   if (/^(?:https?:\/\/|data:image\/|studio-asset:\/\/)/i.test(raw)) {
     return raw;
   }
@@ -703,6 +708,13 @@ async function toggleMaterialPicker() {
     });
     if (res.ok) {
       materials.value = res.items;
+      const nextMap = { ...materialUrlById.value };
+      for (const mat of res.items) {
+        if (mat.mediaId && mat.url) {
+          nextMap[mat.mediaId] = mat.url;
+        }
+      }
+      materialUrlById.value = nextMap;
     } else if (res.error) {
       emit("toast", res.error, "error");
     }
@@ -712,6 +724,12 @@ async function toggleMaterialPicker() {
 }
 
 function selectMaterialCover(mat: WechatImageMaterial) {
+  if (mat.mediaId && mat.url) {
+    materialUrlById.value = {
+      ...materialUrlById.value,
+      [mat.mediaId]: mat.url,
+    };
+  }
   wechatCoverImage.value = `wechat-media://${mat.mediaId}`;
   materialPickerOpen.value = false;
   emitMetaNow();
