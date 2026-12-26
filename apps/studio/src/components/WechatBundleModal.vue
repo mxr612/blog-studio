@@ -1,13 +1,17 @@
 <template>
-  <Teleport to="body">
-    <div v-if="open" class="modal-backdrop" @click.self="onClose">
+  <Teleport to="body" :disabled="embedded">
+    <div
+      v-if="open"
+      :class="embedded ? 'wechat-bundle-embedded-host' : 'modal-backdrop'"
+      @click.self="onBackdropClick"
+    >
       <div
-        class="modal-card wechat-bundle-modal-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="wechat-bundle-title"
+        :class="embedded ? 'wechat-bundle-embedded' : 'modal-card wechat-bundle-modal-card'"
+        :role="embedded ? undefined : 'dialog'"
+        :aria-modal="embedded ? undefined : 'true'"
+        :aria-labelledby="embedded ? undefined : 'wechat-bundle-title'"
       >
-        <div class="modal-header">
+        <div v-if="!embedded" class="modal-header">
           <div style="min-width: 0">
             <h3 id="wechat-bundle-title" class="modal-title">
               {{ t("wechatBundle.title") }}
@@ -18,7 +22,7 @@
                 role="tab"
                 :aria-selected="activeTab === 'composer'"
                 type="button"
-                @click="activeTab = 'composer'"
+                @click="setActiveTab('composer')"
               >
                 {{ t("wechatBundle.tabComposer") }}
               </button>
@@ -27,7 +31,7 @@
                 role="tab"
                 :aria-selected="activeTab === 'history'"
                 type="button"
-                @click="activeTab = 'history'"
+                @click="setActiveTab('history')"
               >
                 {{ t("wechatBundle.tabHistory") }}
               </button>
@@ -46,8 +50,8 @@
 
         <div class="wechat-bundle-body">
           <!-- Account bar -->
-          <div class="wechat-bundle-toolbar">
-            <label class="wechat-bundle-account-select">
+          <div v-if="!embedded || activeTab === 'composer'" class="wechat-bundle-toolbar">
+            <label v-if="!embedded" class="wechat-bundle-account-select">
               <span class="field-label" style="margin: 0">{{ t("wechatBundle.account") }}</span>
               <select
                 v-model="selectedSiteUrl"
@@ -643,20 +647,32 @@ const props = withDefaults(
     posts: StudioPostItem[];
     initialSiteUrl?: string | null;
     initialDocId?: string | null;
+    embedded?: boolean;
+    fixedSiteUrl?: string | null;
+    tab?: "composer" | "history" | null;
   }>(),
   {
     initialSiteUrl: null,
     initialDocId: null,
+    embedded: false,
+    fixedSiteUrl: null,
+    tab: null,
   },
 );
 
 const emit = defineEmits<{
   close: [];
   updated: [];
+  "update:tab": [tab: "composer" | "history"];
   toast: [message: string, kind?: "info" | "error"];
 }>();
 
-const activeTab = ref<"composer" | "history">("composer");
+const activeTab = ref<"composer" | "history">(props.tab ?? "composer");
+
+function setActiveTab(next: "composer" | "history") {
+  activeTab.value = next;
+  emit("update:tab", next);
+}
 const selectedSiteUrl = ref("");
 const bundleId = ref<string | null>(null);
 const currentMediaId = ref("");
@@ -712,6 +728,28 @@ const massTargetLabel = computed(() => {
   return hit ? hit.name : selectedTagValue.value;
 });
 
+function isPostEligibleForSelectedSite(post: StudioPostItem): boolean {
+  const targetSite = selectedSiteUrl.value;
+  if (!targetSite || post.status === "archived") return false;
+  const wxBinding = (post.siteBindings ?? []).find(
+    (b) => b.siteUrl === targetSite,
+  );
+  const targetsCurrent =
+    (post.targetSites ?? []).includes(targetSite) ||
+    Boolean(wxBinding) ||
+    post.siteUrl === targetSite;
+  if (!targetsCurrent) return false;
+  const sentOnCurrent =
+    Boolean(
+      wxBinding &&
+        (wxBinding.status === "published" ||
+          wxBinding.remoteKind === "published" ||
+          isPublishedWechatPostId(wxBinding.postId)),
+    ) ||
+    Boolean(!wxBinding && post.siteUrl === targetSite && post.status === "published");
+  return !sentOnCurrent;
+}
+
 const candidatePosts = computed(() => {
   const q = postSearch.value.trim().toLowerCase();
   const targetSite = selectedSiteUrl.value;
@@ -719,25 +757,11 @@ const candidatePosts = computed(() => {
   const entries: Array<{ post: StudioPostItem; synced: boolean; idx: number }> = [];
   for (let idx = 0; idx < props.posts.length; idx += 1) {
     const post = props.posts[idx];
-    if (!post || post.status === "archived") continue;
+    if (!post || !isPostEligibleForSelectedSite(post)) continue;
+    if (q && !(post.title || "").toLowerCase().includes(q)) continue;
     const wxBinding = (post.siteBindings ?? []).find(
       (b) => b.siteUrl === targetSite,
     );
-    const targetsCurrent =
-      (post.targetSites ?? []).includes(targetSite) ||
-      Boolean(wxBinding) ||
-      post.siteUrl === targetSite;
-    if (!targetsCurrent) continue;
-    const sentOnCurrent =
-      Boolean(
-        wxBinding &&
-          (wxBinding.status === "published" ||
-            wxBinding.remoteKind === "published" ||
-            isPublishedWechatPostId(wxBinding.postId)),
-      ) ||
-      Boolean(!wxBinding && post.siteUrl === targetSite && post.status === "published");
-    if (sentOnCurrent) continue;
-    if (q && !(post.title || "").toLowerCase().includes(q)) continue;
     const synced = Boolean(
       wxBinding || (post.siteUrl === targetSite && post.status === "draft"),
     );
@@ -1166,7 +1190,7 @@ async function submitPublish() {
       );
     }
     resetComposerState();
-    activeTab.value = "history";
+    setActiveTab("history");
     await loadSiteAuxiliaryData();
     emit("updated");
   } finally {
@@ -1323,7 +1347,7 @@ async function loadBundleIntoComposer(bundle: WechatBundleRecord) {
 
   slots.value = hydratedSlots;
   selectedSlotIndex.value = 0;
-  activeTab.value = "composer";
+  setActiveTab("composer");
   await Promise.all(slots.value.map((s) => renderSlot(s)));
 }
 
@@ -1359,10 +1383,34 @@ async function queryStats() {
   }
 }
 
+function onBackdropClick() {
+  if (props.embedded) return;
+  onClose();
+}
+
 function onClose() {
   if (busy.value) return;
   emit("close");
 }
+
+watch(
+  () => props.tab,
+  (nextTab) => {
+    if (nextTab === "composer" || nextTab === "history") {
+      activeTab.value = nextTab;
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => props.fixedSiteUrl,
+  (next) => {
+    if (props.embedded && props.open && next && next !== selectedSiteUrl.value) {
+      selectedSiteUrl.value = next;
+    }
+  },
+);
 
 watch(selectedSiteUrl, (next, prev) => {
   if (!props.open || !prev || next === prev) return;
@@ -1385,18 +1433,19 @@ watch(
       (s) => s.wechat?.authMode === "openapi",
     );
     selectedSiteUrl.value =
+      props.fixedSiteUrl ||
       props.initialSiteUrl ||
       preferredOpenApi?.url ||
       props.wechatSites[0]?.url ||
       "";
     resetComposerState();
     selectedTagValue.value = "all";
-    activeTab.value = "composer";
+    activeTab.value = props.tab ?? "composer";
     if (props.initialDocId) {
       const seed = props.posts.find(
         (p) => p.docId === props.initialDocId || p.key === props.initialDocId,
       );
-      if (seed) await addPost(seed);
+      if (seed && isPostEligibleForSelectedSite(seed)) await addPost(seed);
     }
     await loadSiteAuxiliaryData();
   },

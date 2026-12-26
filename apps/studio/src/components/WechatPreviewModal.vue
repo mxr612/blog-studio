@@ -1,17 +1,17 @@
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="embedded">
     <div
       v-if="open"
-      class="modal-backdrop"
-      @click.self="onClose"
+      :class="embedded ? 'wechat-preview-embedded-backdrop' : 'modal-backdrop'"
+      @click.self="onBackdropClick"
     >
       <div
-        class="modal-card wechat-preview-modal-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="wechat-preview-title"
+        :class="embedded ? 'wechat-preview-embedded' : 'modal-card wechat-preview-modal-card'"
+        :role="embedded ? undefined : 'dialog'"
+        :aria-modal="embedded ? undefined : 'true'"
+        :aria-labelledby="embedded ? undefined : 'wechat-preview-title'"
       >
-        <div class="modal-header">
+        <div v-if="!embedded" class="modal-header">
           <div style="min-width: 0">
             <h3 id="wechat-preview-title" class="modal-title">
               {{ t("wechat.title") }}
@@ -59,7 +59,7 @@
               class="wechat-preview-settings-head"
             >
               <div
-                v-if="(wechatSites?.length ?? 0) > 1"
+                v-if="!embedded && (wechatSites?.length ?? 0) > 1"
                 class="field-group"
                 style="flex: 1; min-width: 0"
               >
@@ -326,6 +326,8 @@
               </div>
             </div>
 
+            <slot name="publish-controls" />
+
             <div class="muted" style="font-size: 11px; line-height: 1.5; margin-top: auto">
               {{ t("wechat.footerOpenPrefix") }}
               <button
@@ -357,7 +359,7 @@
               <span>{{ copied ? t("wechat.copiedRich") : copying ? t("wechat.copying") : t("wechat.copyRich") }}</span>
             </button>
             <button
-              v-if="hasWechatSites && selectedWechatSiteUrl"
+              v-if="hasWechatSites && selectedWechatSiteUrl && (!embedded || isOpenApiActiveSite)"
               class="btn btn-sm"
               type="button"
               :disabled="rendering || syncingDraft"
@@ -374,7 +376,7 @@
               }}
             </button>
             <button
-              v-if="hasWechatSites"
+              v-if="!embedded && hasWechatSites"
               class="btn btn-primary btn-sm"
               type="button"
               :disabled="rendering"
@@ -382,6 +384,7 @@
             >
               {{ fromPublishModal ? t("wechat.backToPublish") : t("wechat.goPublish") }}
             </button>
+            <slot v-else-if="embedded" name="primary-action" />
           </div>
         </div>
       </div>
@@ -432,6 +435,8 @@ const props = withDefaults(
     hasWechatSites?: boolean;
     syncingDraft?: boolean;
     fromPublishModal?: boolean;
+    embedded?: boolean;
+    fixedSiteUrl?: string | null;
   }>(),
   {
     bibliography: "",
@@ -445,6 +450,8 @@ const props = withDefaults(
     hasWechatSites: false,
     syncingDraft: false,
     fromPublishModal: false,
+    embedded: false,
+    fixedSiteUrl: null,
   },
 );
 
@@ -583,7 +590,8 @@ function initSettingsFromProps() {
   const boundSite = (props.siteBindings ?? []).find((b) =>
     siteUrlSet.has(b.siteUrl),
   );
-  selectedWechatSiteUrl.value = boundSite?.siteUrl ?? sites[0]?.url ?? "";
+  selectedWechatSiteUrl.value =
+    props.fixedSiteUrl || boundSite?.siteUrl || sites[0]?.url || "";
 
   const meta = props.initialWechatMeta ?? null;
   const wxSite =
@@ -898,19 +906,40 @@ async function copyRichHtml() {
   }
 }
 
+function onBackdropClick() {
+  if (props.embedded) return;
+  onClose();
+}
+
 function onKeyDown(event: KeyboardEvent) {
-  if (event.key === "Escape" && props.open) {
+  if (event.key === "Escape" && props.open && !props.embedded) {
     onClose();
   }
 }
+
+watch(
+  () => props.fixedSiteUrl,
+  (nextUrl) => {
+    if (!props.embedded || !nextUrl) return;
+    selectedWechatSiteUrl.value = nextUrl;
+    const wxSite = (props.wechatSites ?? []).find((s) => s.url === nextUrl);
+    quickPreviewWxname.value = wxSite?.wechat?.defaultPreviewWxname ?? "";
+    materials.value = [];
+    materialUrlById.value = {};
+    materialPickerOpen.value = false;
+    cropperOpen.value = false;
+  },
+);
 
 watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
       initSettingsFromProps();
-      window.addEventListener("keydown", onKeyDown);
-    } else {
+      if (!props.embedded) {
+        window.addEventListener("keydown", onKeyDown);
+      }
+    } else if (!props.embedded) {
       window.removeEventListener("keydown", onKeyDown);
     }
   },
@@ -918,8 +947,14 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKeyDown);
+  if (!props.embedded) {
+    window.removeEventListener("keydown", onKeyDown);
+  }
   if (copiedTimer) clearTimeout(copiedTimer);
   if (metaEmitTimer) clearTimeout(metaEmitTimer);
+});
+
+defineExpose({
+  flushMeta: flushPendingMetaEmit,
 });
 </script>
