@@ -464,6 +464,8 @@ describe("blog-studio CLI WeChat integration", () => {
       await writeFile(aPath, "---\ntitle: 合集头条\n---\n\n头条正文。\n", "utf8");
       await writeFile(bPath, "---\ntitle: 合集次条\n---\n\n次条正文。\n", "utf8");
 
+      let draftAddSeq = 0;
+      let massStatusValue = "SEND_SUCCESS";
       const bundleFetch: typeof globalThis.fetch = async (input, init) => {
         const url = new URL(String(input));
         if (url.pathname === "/cgi-bin/stable_token") {
@@ -473,7 +475,8 @@ describe("blog-studio CLI WeChat integration", () => {
           return new Response(JSON.stringify({ media_id: "tm_b", url: "https://mmbiz.qpic.cn/b.png" }));
         }
         if (url.pathname === "/cgi-bin/draft/add") {
-          return new Response(JSON.stringify({ media_id: "bundle_m1" }));
+          draftAddSeq += 1;
+          return new Response(JSON.stringify({ media_id: `bundle_m${draftAddSeq}` }));
         }
         if (url.pathname === "/cgi-bin/draft/get") {
           return new Response(
@@ -499,11 +502,29 @@ describe("blog-studio CLI WeChat integration", () => {
           expect(payload.filter).toEqual({ is_to_all: false, tag_id: 77 });
           return new Response(JSON.stringify({ errcode: 0, msg_id: 456, msg_data_id: 789 }));
         }
+        if (url.pathname === "/cgi-bin/freepublish/submit") {
+          return new Response(JSON.stringify({ errcode: 0, publish_id: "pb_1", msg_data_id: "md_1" }));
+        }
+        if (url.pathname === "/cgi-bin/freepublish/get") {
+          return new Response(
+            JSON.stringify({
+              publish_id: "pb_1",
+              publish_status: 0,
+              article_id: "art_1",
+              article_detail: {
+                item: [
+                  { idx: 1, article_url: "https://mp.weixin.qq.com/s/b1" },
+                  { idx: 2, article_url: "https://mp.weixin.qq.com/s/b2" },
+                ],
+              },
+            }),
+          );
+        }
         if (url.pathname === "/cgi-bin/tags/get") {
           return new Response(JSON.stringify({ tags: [{ id: 77, name: "内测", count: 9 }] }));
         }
         if (url.pathname === "/cgi-bin/message/mass/get") {
-          return new Response(JSON.stringify({ msg_id: 456, msg_status: "SEND_SUCCESS" }));
+          return new Response(JSON.stringify({ msg_id: 456, msg_status: massStatusValue }));
         }
         if (url.pathname === "/cgi-bin/message/mass/delete") {
           expect(JSON.parse(String(init?.body ?? "{}")).article_idx).toBe(2);
@@ -553,22 +574,58 @@ describe("blog-studio CLI WeChat integration", () => {
       const updRec = createIoRecorder(homeDir, workDir, bundleFetch);
       expect(await runCli(["wechat", "bundle", "update", "bundle_m1", "--index", "1", bPath, "--site", "wx-test", "--json"], updRec.io)).toBe(0);
 
-      const repRec = createIoRecorder(homeDir, workDir, bundleFetch);
-      expect(await runCli(["wechat", "bundle", "replace", "bundle_m1", bPath, aPath, "--site", "wx-test", "--json"], repRec.io)).toBe(0);
+      // Replacing a mass-sent bundle must NOT overwrite the historical mass-sent record
+      const repMassRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "bundle", "replace", "bundle_m1", bPath, aPath, "--site", "wx-test", "--json"], repMassRec.io)).toBe(0);
+      const repMassJson = JSON.parse(repMassRec.stdout);
+      expect(repMassJson.bundle.bundleId).not.toBe(createdJson.bundle.bundleId);
+
+      // Replacing a draft bundle DOES update it in place (no orphaned duplicate)
+      const repDraftRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "bundle", "replace", "bundle_m2", aPath, bPath, "--site", "wx-test", "--json"], repDraftRec.io)).toBe(0);
+      const repDraftJson = JSON.parse(repDraftRec.stdout);
+      expect(repDraftJson.bundle.bundleId).toBe(repMassJson.bundle.bundleId);
+      expect(repDraftJson.bundle.remoteMediaId).toBe("bundle_m3");
+
+      // Free-publish bundle so publish-delete syncs local store
+      const fpCreateRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "bundle", "create", aPath, bPath, "--site", "wx-test", "--wechat-publish", "--json"], fpCreateRec.io)).toBe(0);
+      const fpBundleId = JSON.parse(fpCreateRec.stdout).bundle.bundleId;
+
+      const listRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "bundle", "list", "--site", "wx-test", "--json"], listRec.io)).toBe(0);
+      expect(JSON.parse(listRec.stdout).bundles).toHaveLength(3);
 
       const tagsRec = createIoRecorder(homeDir, workDir, bundleFetch);
       expect(await runCli(["wechat", "tags", "--site", "wx-test", "--json"], tagsRec.io)).toBe(0);
       expect(JSON.parse(tagsRec.stdout).tags[0].name).toBe("内测");
 
+      massStatusValue = "SEND_FAIL";
+      const stFailRec = createIoRecorder(homeDir, workDir, bundleFetch);
+      expect(await runCli(["wechat", "mass-status", "456", "--site", "wx-test", "--json"], stFailRec.io)).toBe(0);
+      expect(JSON.parse(stFailRec.stdout).msgStatus).toBe("SEND_FAIL");
+      let persistedAfter = JSON.parse(await readFile(process.env.POST_CLI_WECHAT_BUNDLES, "utf8"));
+      expect(persistedAfter.bundles[createdJson.bundle.bundleId].status).toBe("mass-failed");
+
+      massStatusValue = "SEND_SUCCESS";
       const stRec = createIoRecorder(homeDir, workDir, bundleFetch);
       expect(await runCli(["wechat", "mass-status", "456", "--site", "wx-test", "--json"], stRec.io)).toBe(0);
       expect(JSON.parse(stRec.stdout).msgStatus).toBe("SEND_SUCCESS");
+      persistedAfter = JSON.parse(await readFile(process.env.POST_CLI_WECHAT_BUNDLES, "utf8"));
+      expect(persistedAfter.bundles[createdJson.bundle.bundleId].status).toBe("mass-sent");
 
       const delMassRec = createIoRecorder(homeDir, workDir, bundleFetch);
       expect(await runCli(["wechat", "mass-delete", "456", "--index", "1", "--confirm", "--site", "wx-test", "--json"], delMassRec.io)).toBe(0);
+      persistedAfter = JSON.parse(await readFile(process.env.POST_CLI_WECHAT_BUNDLES, "utf8"));
+      expect(persistedAfter.bundles[createdJson.bundle.bundleId].items[0].isDeleted).toBeUndefined();
+      expect(persistedAfter.bundles[createdJson.bundle.bundleId].items[1].isDeleted).toBe(true);
+      expect(persistedAfter.bundles[createdJson.bundle.bundleId].status).toBe("mass-sent");
 
       const delPubRec = createIoRecorder(homeDir, workDir, bundleFetch);
       expect(await runCli(["wechat", "publish-delete", "art_1", "--index", "0", "--confirm", "--site", "wx-test", "--json"], delPubRec.io)).toBe(0);
+      persistedAfter = JSON.parse(await readFile(process.env.POST_CLI_WECHAT_BUNDLES, "utf8"));
+      expect(persistedAfter.bundles[fpBundleId].items[0].isDeleted).toBe(true);
+      expect(persistedAfter.bundles[fpBundleId].items[1].isDeleted).toBeUndefined();
 
       const matRec = createIoRecorder(homeDir, workDir, bundleFetch);
       expect(await runCli(["wechat", "materials", "--site", "wx-test", "--json"], matRec.io)).toBe(0);

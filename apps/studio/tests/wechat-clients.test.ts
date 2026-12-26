@@ -1515,4 +1515,44 @@ describe("wechat-web client & post-links wechat persistence", () => {
     expect(savedForms[0].get("content0")).toBe("<p>keep0</p>");
     expect(savedForms[0].get("title1")).toBe("次-更新");
   });
+
+  it("resets coverHash and stale thumbUrl when switching coverImage to a different wechat-media:// material", async () => {
+    const mockClient = {
+      uploadImage: async () => ({ url: "https://mmbiz.qpic.cn/unused.png" }),
+      uploadThumbImage: async () => ({
+        mediaId: "should_not_upload",
+        url: "https://mmbiz.qpic.cn/unused_thumb.png",
+      }),
+    };
+
+    const switched = await prepareWechatArticleForUpload({
+      markdown: "正文内容。",
+      title: "素材切换测试",
+      wechatMeta: { coverImage: "wechat-media://mat_new" },
+      existingBinding: {
+        thumbMediaId: "old_thumb",
+        thumbUrl: "https://mmbiz.qpic.cn/old.jpg",
+        coverHash: "old_sha",
+      },
+      client: mockClient,
+    });
+    expect(switched.article.thumbMediaId).toBe("mat_new");
+    expect(switched.article.thumbUrl).toBe("");
+    expect(switched.coverHash).toBe("media:mat_new");
+
+    const kept = await prepareWechatArticleForUpload({
+      markdown: "正文内容。",
+      title: "素材保留测试",
+      wechatMeta: { coverImage: "wechat-media://mat_new" },
+      existingBinding: {
+        thumbMediaId: "mat_new",
+        thumbUrl: "https://mmbiz.qpic.cn/new.jpg",
+        coverHash: "old_sha",
+      },
+      client: mockClient,
+    });
+    expect(kept.article.thumbMediaId).toBe("mat_new");
+    expect(kept.article.thumbUrl).toBe("https://mmbiz.qpic.cn/new.jpg");
+    expect(kept.coverHash).toBe("media:mat_new");
+  });
 });

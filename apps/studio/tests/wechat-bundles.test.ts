@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   defaultWechatBundlesPath,
   deleteWechatBundle,
+  findWechatBundleByArticleId,
   findWechatBundleByMediaId,
+  findWechatBundleByPublishId,
   listWechatBundles,
   readWechatBundles,
   upsertWechatBundle,
@@ -55,9 +57,33 @@ describe("WeChat multi-article bundle store & bridge", () => {
     expect(findWechatBundleByMediaId(reloaded, "wechat://wx_store", "m1")?.bundleId).toBe(
       rec.bundleId,
     );
-    expect(listWechatBundles(reloaded, "wechat://wx_store")).toHaveLength(1);
-    expect(deleteWechatBundle(reloaded, "b1")).toBe(true);
-    expect(listWechatBundles(reloaded)).toHaveLength(0);
+
+    upsertWechatBundle(reloaded, {
+      bundleId: "b_failed",
+      siteUrl: "wechat://wx_store",
+      status: "freepublish-failed",
+      publishId: "pub_job_7",
+      remoteArticleId: "art_pub_7",
+      items: [
+        { slotIndex: 0, docId: "d1", remoteTitle: "头条", failReason: "审核未通过" },
+      ],
+    });
+    await writeWechatBundles(filePath, reloaded);
+
+    const reloadedAgain = await readWechatBundles(filePath);
+    expect(findWechatBundleByPublishId(reloadedAgain, "wechat://wx_store", "pub_job_7")?.status).toBe(
+      "freepublish-failed",
+    );
+    expect(findWechatBundleByArticleId(reloadedAgain, "wechat://wx_store", "pub:art_pub_7#0")?.bundleId).toBe(
+      "b_failed",
+    );
+    expect(findWechatBundleByArticleId(reloadedAgain, "wechat://wx_store", "art_pub_7")?.bundleId).toBe(
+      "b_failed",
+    );
+    expect(listWechatBundles(reloadedAgain, "wechat://wx_store")).toHaveLength(2);
+    expect(deleteWechatBundle(reloadedAgain, "b1")).toBe(true);
+    expect(deleteWechatBundle(reloadedAgain, "b_failed")).toBe(true);
+    expect(listWechatBundles(reloadedAgain)).toHaveLength(0);
   });
 
   it("handles create, in-place update, reorder replace, targeted mass send, and savedBundle rollback on failure", async () => {

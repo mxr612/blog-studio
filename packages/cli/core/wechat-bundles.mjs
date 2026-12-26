@@ -2,12 +2,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defaultConfigPath, normalizeBaseUrl } from "./config.mjs";
-import { WECHAT_LIMITS } from "./site-utils.mjs";
+import { parseWechatCompositePostId, WECHAT_LIMITS } from "./site-utils.mjs";
 
 const WECHAT_BUNDLES_VERSION = 1;
 const VALID_BUNDLE_STATUSES = new Set([
   "draft",
   "freepublish-pending",
+  "freepublish-failed",
   "published",
   "mass-sending",
   "mass-sent",
@@ -44,7 +45,7 @@ const VALID_BUNDLE_STATUSES = new Set([
  * @property {string} bundleId
  * @property {string} siteUrl
  * @property {string} [label]
- * @property {"draft" | "freepublish-pending" | "published" | "mass-sending" | "mass-sent" | "mass-failed" | "deleted"} status
+ * @property {"draft" | "freepublish-pending" | "freepublish-failed" | "published" | "mass-sending" | "mass-sent" | "mass-failed" | "deleted"} status
  * @property {string} [remoteMediaId]
  * @property {string} [remoteArticleId]
  * @property {string} [publishId]
@@ -392,6 +393,45 @@ export function findWechatBundleByMsgId(store, siteUrl, msgId) {
   if (!normSite || !target) return null;
   for (const rec of Object.values(store?.bundles ?? {})) {
     if (rec.siteUrl === normSite && rec.msgId === target) {
+      return rec;
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {WechatBundlesStore} store
+ * @param {string | null | undefined} siteUrl
+ * @param {string | null | undefined} publishId
+ * @returns {WechatBundleRecord | null}
+ */
+export function findWechatBundleByPublishId(store, siteUrl, publishId) {
+  const normSite = normalizeSiteUrlSafe(siteUrl);
+  const target = typeof publishId === "string" ? publishId.trim() : "";
+  if (!normSite || !target) return null;
+  for (const rec of Object.values(store?.bundles ?? {})) {
+    if (rec.siteUrl === normSite && rec.publishId === target) {
+      return rec;
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {WechatBundlesStore} store
+ * @param {string | null | undefined} siteUrl
+ * @param {string | null | undefined} articleId
+ * @returns {WechatBundleRecord | null}
+ */
+export function findWechatBundleByArticleId(store, siteUrl, articleId) {
+  const normSite = normalizeSiteUrlSafe(siteUrl);
+  const raw = typeof articleId === "string" ? articleId.trim() : "";
+  if (!normSite || !raw) return null;
+  const parsed = parseWechatCompositePostId(raw);
+  const target = parsed.baseId || raw;
+  for (const rec of Object.values(store?.bundles ?? {})) {
+    if (rec.siteUrl !== normSite || !rec.remoteArticleId) continue;
+    if (rec.remoteArticleId === raw || rec.remoteArticleId === target) {
       return rec;
     }
   }

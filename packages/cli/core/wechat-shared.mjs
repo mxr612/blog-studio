@@ -703,8 +703,11 @@ export async function prepareWechatArticleForUpload({
 
   if (!isAutoCover && explicitCover.startsWith("wechat-media://")) {
     thumbMediaId = explicitCover.slice("wechat-media://".length).trim();
-    thumbUrl = existingBinding?.thumbUrl ?? "";
-    coverHash = existingBinding?.coverHash ?? `media:${thumbMediaId}`;
+    thumbUrl =
+      existingBinding?.thumbMediaId === thumbMediaId
+        ? String(existingBinding.thumbUrl ?? "")
+        : "";
+    coverHash = `media:${thumbMediaId}`;
   } else {
     /** @type {{ buffer: Buffer, filename: string, sha256: string } | null} */
     let coverCandidate = null;

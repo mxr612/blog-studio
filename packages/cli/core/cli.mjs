@@ -60,6 +60,9 @@ import { createWechatOpenApiClient } from "./wechat-openapi.mjs";
 import { createWechatWebClient } from "./wechat-web.mjs";
 import {
   defaultWechatBundlesPath,
+  findWechatBundleByArticleId,
+  findWechatBundleByMediaId,
+  findWechatBundleByMsgId,
   listWechatBundles,
   readWechatBundles,
   upsertWechatBundle,
@@ -4633,11 +4636,31 @@ export async function runCli(argv, io = {}) {
                 : "freepublish-pending";
           }
           const store = await readWechatBundles(bundlesPath);
+          const existingForReplace = isReplace
+            ? findWechatBundleByMediaId(
+                store,
+                conn.baseUrl,
+                parseWechatCompositePostId(oldMediaId).baseId,
+              )
+            : null;
+          const reuseExistingBundle = Boolean(
+            existingForReplace &&
+              (existingForReplace.status === "draft" ||
+                existingForReplace.status === "freepublish-failed"),
+          );
           const bundleRecord = upsertWechatBundle(store, {
+            ...(reuseExistingBundle && existingForReplace
+              ? {
+                  bundleId: existingForReplace.bundleId,
+                  createdAt: existingForReplace.createdAt,
+                }
+              : {}),
             siteUrl: conn.baseUrl,
             ...(typeof flags.label === "string" && flags.label.trim()
               ? { label: flags.label.trim() }
-              : {}),
+              : reuseExistingBundle && existingForReplace?.label
+                ? { label: existingForReplace.label }
+                : {}),
             status: bundleStatus,
             remoteMediaId: saved.mediaId,
             ...(remoteArticleId ? { remoteArticleId } : {}),
@@ -4668,7 +4691,10 @@ export async function runCli(argv, io = {}) {
                   }
                 : {}),
             })),
-            createdAt: now,
+            createdAt:
+              reuseExistingBundle && existingForReplace
+                ? existingForReplace.createdAt
+                : now,
             updatedAt: now,
           });
           await writeWechatBundles(bundlesPath, store);
@@ -4789,8 +4815,29 @@ export async function runCli(argv, io = {}) {
             400,
           );
         }
-        const { client } = await requireWechatSite("mass-status", true);
+        const { conn, client } = await requireWechatSite("mass-status", true);
         const res = await client.getMassSendStatus(msgId);
+        const bundlesPath = defaultWechatBundlesPath(process.env);
+        const bStore = await readWechatBundles(bundlesPath);
+        const matchedBundle = findWechatBundleByMsgId(
+          bStore,
+          conn.baseUrl,
+          res.msgId || msgId,
+        );
+        if (matchedBundle) {
+          const rawStatus = String(res.msgStatus ?? "").toUpperCase();
+          /** @type {typeof matchedBundle.status | null} */
+          let nextStatus = null;
+          if (rawStatus === "SEND_SUCCESS") nextStatus = "mass-sent";
+          else if (rawStatus === "SEND_FAIL") nextStatus = "mass-failed";
+          else if (rawStatus === "DELETE") nextStatus = "deleted";
+          else if (rawStatus === "SENDING") nextStatus = "mass-sending";
+          if (nextStatus && nextStatus !== matchedBundle.status) {
+            matchedBundle.status = nextStatus;
+            matchedBundle.updatedAt = new Date().toISOString();
+            await writeWechatBundles(bundlesPath, bStore);
+          }
+        }
         if (jsonMode) emitJson(res);
         else stdout(`msgId=${res.msgId} status=${res.msgStatus}\n`);
         return 0;
@@ -4823,8 +4870,33 @@ export async function runCli(argv, io = {}) {
           else stdout(`[dry-run] Would delete mass msg ${msgId} (index=${articleIndex ?? "all"}).\n`);
           return 0;
         }
-        const { client } = await requireWechatSite("mass-delete", true);
+        const { conn, client } = await requireWechatSite("mass-delete", true);
         const res = await client.deleteMassSend(msgId, { articleIndex });
+        const bundlesPath = defaultWechatBundlesPath(process.env);
+        const bStore = await readWechatBundles(bundlesPath);
+        const matchedBundle = findWechatBundleByMsgId(
+          bStore,
+          conn.baseUrl,
+          res.msgId || msgId,
+        );
+        if (matchedBundle) {
+          if (articleIndex === null) {
+            matchedBundle.status = "deleted";
+            matchedBundle.items = matchedBundle.items.map((it) => ({
+              ...it,
+              isDeleted: true,
+            }));
+          } else {
+            matchedBundle.items = matchedBundle.items.map((it) =>
+              it.slotIndex === articleIndex ? { ...it, isDeleted: true } : it,
+            );
+            if (matchedBundle.items.every((it) => it.isDeleted)) {
+              matchedBundle.status = "deleted";
+            }
+          }
+          matchedBundle.updatedAt = new Date().toISOString();
+          await writeWechatBundles(bundlesPath, bStore);
+        }
         if (jsonMode) emitJson(res);
         else stdout(`Deleted mass msg ${res.msgId} (article_idx=${res.articleIdx})\n`);
         return 0;
@@ -4857,8 +4929,33 @@ export async function runCli(argv, io = {}) {
           else stdout(`[dry-run] Would delete published ${articleId} (index=${articleIndex ?? "all"}).\n`);
           return 0;
         }
-        const { client } = await requireWechatSite("publish-delete", true);
+        const { conn, client } = await requireWechatSite("publish-delete", true);
         const res = await client.deletePublishedArticle(articleId, { articleIndex });
+        const bundlesPath = defaultWechatBundlesPath(process.env);
+        const bStore = await readWechatBundles(bundlesPath);
+        const matchedBundle = findWechatBundleByArticleId(
+          bStore,
+          conn.baseUrl,
+          res.articleId || articleId,
+        );
+        if (matchedBundle) {
+          if (articleIndex === null) {
+            matchedBundle.status = "deleted";
+            matchedBundle.items = matchedBundle.items.map((it) => ({
+              ...it,
+              isDeleted: true,
+            }));
+          } else {
+            matchedBundle.items = matchedBundle.items.map((it) =>
+              it.slotIndex === articleIndex ? { ...it, isDeleted: true } : it,
+            );
+            if (matchedBundle.items.every((it) => it.isDeleted)) {
+              matchedBundle.status = "deleted";
+            }
+          }
+          matchedBundle.updatedAt = new Date().toISOString();
+          await writeWechatBundles(bundlesPath, bStore);
+        }
         if (jsonMode) emitJson(res);
         else stdout(`Deleted published ${res.articleId} (index=${res.index})\n`);
         return 0;
