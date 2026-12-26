@@ -7,7 +7,16 @@ import {
   imageExtensionForMime,
 } from "./frontmatter.mjs";
 import {
+  computeCenteredCropSpec,
+  extractCropSpecsFromCoverInfo,
+  formatWechatDraftPostId,
+  formatWechatPublishedPostId,
+  isPublishedWechatPostId,
+  normalizeWechatCropSpec,
   normalizeWechatThemeId,
+  parseWechatCompositePostId,
+  parseWechatCropSpec,
+  WECHAT_LIMITS,
   WECHAT_THEMES,
 } from "./site-utils.mjs";
 import {
@@ -17,13 +26,63 @@ import {
 } from "./wechat-render.mjs";
 import { decodeHtmlEntities } from "./wechat-html-to-md.mjs";
 
-export const WECHAT_LIMITS = Object.freeze({
-  titleMaxChars: 32,
-  authorMaxChars: 16,
-  digestMaxChars: 120,
-});
+export {
+  computeCenteredCropSpec,
+  extractCropSpecsFromCoverInfo,
+  formatWechatDraftPostId,
+  formatWechatPublishedPostId,
+  isPublishedWechatPostId,
+  normalizeWechatCropSpec,
+  parseWechatCompositePostId,
+  parseWechatCropSpec,
+  WECHAT_LIMITS,
+};
 
 export const WECHAT_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Validate rendered WeChat HTML content against official OpenAPI size limits
+ * (< 20,000 characters and < 1 MB UTF-8 bytes).
+ * @param {string} html
+ * @param {{ title?: string }} [options]
+ * @returns {{
+ *   ok: boolean,
+ *   charCount: number,
+ *   byteCount: number,
+ *   maxChars: number,
+ *   maxBytes: number,
+ *   errors: string[],
+ * }}
+ */
+export function validateWechatArticleContent(html, { title = "" } = {}) {
+  const source = String(html ?? "");
+  const charCount = [...source].length;
+  const byteCount = Buffer.byteLength(source, "utf8");
+  const maxChars = WECHAT_LIMITS.contentMaxChars;
+  const maxBytes = WECHAT_LIMITS.contentMaxBytes;
+  /** @type {string[]} */
+  const errors = [];
+  const label = String(title ?? "").trim() ? `「${String(title).trim()}」` : "文章";
+  if (charCount >= maxChars) {
+    errors.push(
+      `${label}正文 HTML 长度为 ${charCount} 字符，超出微信接口上限（须少于 ${maxChars} 字符）`,
+    );
+  }
+  if (byteCount >= maxBytes) {
+    const mb = (byteCount / (1024 * 1024)).toFixed(2);
+    errors.push(
+      `${label}正文 HTML 体积为 ${mb} MB，超出微信接口上限（须小于 1 MB）`,
+    );
+  }
+  return {
+    ok: errors.length === 0,
+    charCount,
+    byteCount,
+    maxChars,
+    maxBytes,
+    errors,
+  };
+}
 
 /**
  * Truncate a string by Unicode code points without splitting surrogate pairs.
@@ -427,6 +486,8 @@ export async function loadWechatImageBytes(
  *   convertWebpToPng?: (buf: Buffer) => Promise<Buffer> | Buffer,
  *   fetchImpl?: typeof globalThis.fetch,
  *   footnoteLinks?: boolean,
+ *   isMultiArticle?: boolean,
+ *   skipContentSizeCheck?: boolean,
  * }} params
  */
 export async function prepareWechatArticleForUpload({
@@ -446,6 +507,8 @@ export async function prepareWechatArticleForUpload({
   convertWebpToPng,
   fetchImpl = globalThis.fetch,
   footnoteLinks = true,
+  isMultiArticle = false,
+  skipContentSizeCheck = false,
 }) {
   const themeId = normalizeWechatThemeId(
     wechatMeta?.theme ?? siteDefaults?.defaultTheme ?? "classic",
@@ -484,11 +547,20 @@ export async function prepareWechatArticleForUpload({
       .replace(/\s+/g, " ")
       .trim();
 
-  const safeDigest = truncateWechatText(
-    String(wechatMeta?.digest ?? "").trim() ||
-      String(summary ?? "").trim() ||
-      fallbackPlain,
-    WECHAT_LIMITS.digestMaxChars,
+  const safeDigest = isMultiArticle
+    ? ""
+    : truncateWechatText(
+        String(wechatMeta?.digest ?? "").trim() ||
+          String(summary ?? "").trim() ||
+          fallbackPlain,
+        WECHAT_LIMITS.digestMaxChars,
+      );
+
+  const picCrop235_1 = normalizeWechatCropSpec(
+    wechatMeta?.coverCrop235_1 ?? wechatMeta?.picCrop235_1 ?? "",
+  );
+  const picCrop1_1 = normalizeWechatCropSpec(
+    wechatMeta?.coverCrop1_1 ?? wechatMeta?.picCrop1_1 ?? "",
   );
 
   const rawSourceUrl = String(wechatMeta?.contentSourceUrl ?? "").trim();
@@ -601,6 +673,22 @@ export async function prepareWechatArticleForUpload({
 
   if (urlRewriteMap.size > 0) {
     html = replaceHtmlImageSrcs(html, urlRewriteMap).html;
+  }
+
+  const contentValidation = validateWechatArticleContent(html, {
+    title: safeTitle,
+  });
+  if (!skipContentSizeCheck && !contentValidation.ok) {
+    throw Object.assign(new Error(contentValidation.errors.join("；")), {
+      code: "VALIDATION_ERROR",
+      status: 400,
+      details: {
+        charCount: contentValidation.charCount,
+        byteCount: contentValidation.byteCount,
+        maxChars: contentValidation.maxChars,
+        maxBytes: contentValidation.maxBytes,
+      },
+    });
   }
 
   // Resolve cover thumbnail (`thumbMediaId` + `thumbUrl`)
@@ -716,9 +804,13 @@ export async function prepareWechatArticleForUpload({
       thumbUrl,
       needOpenComment: needOpenComment ? 1 : 0,
       onlyFansCanComment: onlyFansCanComment ? 1 : 0,
+      ...(picCrop235_1 ? { picCrop235_1 } : {}),
+      ...(picCrop1_1 ? { picCrop1_1 } : {}),
     },
     uploadedImageCount,
     uploadedAssets,
     coverHash,
+    contentCharCount: contentValidation.charCount,
+    contentByteCount: contentValidation.byteCount,
   };
 }

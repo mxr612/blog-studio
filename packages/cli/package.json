@@ -65,6 +65,7 @@
     "./wechat-openapi": "./core/wechat-openapi.mjs",
     "./wechat-web": "./core/wechat-web.mjs",
     "./wechat-shared": "./core/wechat-shared.mjs",
+    "./wechat-bundles": "./core/wechat-bundles.mjs",
     "./wechat-render": {
       "types": "./core/wechat-render.d.mts",
       "default": "./core/wechat-render.mjs"

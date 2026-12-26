@@ -7,7 +7,12 @@ import {
   mapWechatOpenApiError,
   WECHAT_QUOTA_ENDPOINTS,
 } from "@mxr612/blog-cli/wechat-openapi";
-import { sanitizeWechatPublicMeta } from "@mxr612/blog-cli/site-utils";
+import {
+  computeCenteredCropSpec,
+  normalizeWechatCropSpec,
+  sanitizeWechatPublicMeta,
+} from "@mxr612/blog-cli/site-utils";
+import { validateWechatArticleContent } from "@mxr612/blog-cli/wechat-shared";
 import {
   createWechatWebClient,
   parseMpCommonDataFromHtml,
@@ -380,7 +385,7 @@ describe("wechat-openapi client", () => {
 
     // 1. freepublish published immediately
     const pubOk = await client.publishDraft("draft_1", { pollIntervalMs: 0 });
-    expect(pubOk).toEqual({
+    expect(pubOk).toMatchObject({
       ok: true,
       mode: "freepublish",
       publishId: "pub_job_1",
@@ -388,6 +393,13 @@ describe("wechat-openapi client", () => {
       publishState: "published",
       articleId: "art_final_1",
       articleUrl: "https://mp.weixin.qq.com/s/final1",
+      articles: [
+        {
+          idx: 1,
+          index: 0,
+          articleUrl: "https://mp.weixin.qq.com/s/final1",
+        },
+      ],
     });
 
     // 2. freepublish still pending after polls
@@ -410,17 +422,20 @@ describe("wechat-openapi client", () => {
       isToAll: true,
       sendIgnoreReprint: true,
     });
-    expect(massOk).toEqual({
+    expect(massOk).toMatchObject({
       ok: true,
       mode: "mass",
       msgId: "10000123",
       msgDataId: "22474836",
     });
-    expect(lastMassPayload).toEqual({
+    expect(typeof massOk.clientMsgId).toBe("string");
+    expect(massOk.clientMsgId.length).toBeGreaterThanOrEqual(10);
+    expect(lastMassPayload).toMatchObject({
       filter: { is_to_all: true },
       mpnews: { media_id: "draft_1" },
       msgtype: "mpnews",
       send_ignore_reprint: 1,
+      clientmsgid: massOk.clientMsgId,
     });
 
     // 5. 45028 maps to quota exceeded rate limit error
@@ -1127,5 +1142,377 @@ describe("wechat-web client & post-links wechat persistence", () => {
       "draft_plain",
       "pub:pub_0",
     ]);
+  });
+
+  it("supports OpenAPI multi-article drafts, safe replace, crop specs, preview, tags, mass status/delete, materials, stats, and size validation", async () => {
+    expect(normalizeWechatCropSpec("0.1_0_0.9_1")).toBe("0.1_0_0.9_1");
+    expect(normalizeWechatCropSpec("0.9_0_0.1_1")).toBe("");
+    expect(computeCenteredCropSpec(1000, 1000, 2.35)).toMatch(/^0_0\.\d+_1_0\.\d+$/);
+    expect(validateWechatArticleContent("<p>ok</p>").ok).toBe(true);
+    expect(validateWechatArticleContent("a".repeat(20001)).ok).toBe(false);
+
+    const calls: Array<{ pathname: string; body?: any }> = [];
+    let failAdd = false;
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+
+    const fetchImpl: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const body =
+        typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      calls.push({ pathname: url.pathname, body });
+
+      if (url.pathname === "/cgi-bin/stable_token") {
+        return new Response(
+          JSON.stringify({ access_token: "tok_multi", expires_in: 7200 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/material/add_material") {
+        return new Response(
+          JSON.stringify({ media_id: "thumb_1", url: "https://mmbiz.qpic.cn/c1.png" }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/draft/batchget") {
+        return new Response(
+          JSON.stringify({
+            item: [
+              {
+                media_id: "m_multi_1",
+                update_time: 1700000100,
+                content: {
+                  news_item: [
+                    {
+                      article_type: "news",
+                      title: "头条一",
+                      content: "<p>A</p>",
+                      cover_info: {
+                        crop_percent_list: [
+                          { ratio: "2.35_1", x1: 0, y1: 0.1, x2: 1, y2: 0.8 },
+                          { ratio: "1_1", x1: 0.2, y1: 0, x2: 0.8, y2: 1 },
+                        ],
+                      },
+                    },
+                    { article_type: "newspic", title: "贴图跳过" },
+                    { article_type: "news", title: "次条三", content: "<p>C</p>" },
+                    { article_type: "news", title: "已删跳过", is_deleted: true },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/freepublish/batchget") {
+        return new Response(JSON.stringify({ item: [] }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/draft/get") {
+        return new Response(
+          JSON.stringify({
+            news_item: [
+              { title: "头条一", content: "<p>A</p>", thumb_media_id: "t1" },
+              { title: "次条二", content: "<p>B</p>", thumb_media_id: "t2" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/draft/add") {
+        if (failAdd) {
+          return new Response(
+            JSON.stringify({ errcode: 45002, errmsg: "content size out of limit" }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({ media_id: calls.filter((c) => c.pathname === "/cgi-bin/draft/add").length > 1 ? "m_new_2" : "m_new_1" }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/draft/update") {
+        return new Response(JSON.stringify({ errcode: 0, errmsg: "ok" }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/draft/delete") {
+        return new Response(JSON.stringify({ errcode: 0, errmsg: "ok" }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/message/mass/preview") {
+        return new Response(JSON.stringify({ errcode: 0, msg_id: 777 }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/tags/get") {
+        return new Response(
+          JSON.stringify({ tags: [{ id: 102, name: "VIP", count: 42 }] }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/message/mass/sendall") {
+        return new Response(
+          JSON.stringify({ errcode: 0, msg_id: 888, msg_data_id: 999 }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/message/mass/get") {
+        return new Response(
+          JSON.stringify({ msg_id: 888, msg_status: "SEND_SUCCESS" }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/message/mass/delete") {
+        return new Response(JSON.stringify({ errcode: 0, errmsg: "ok" }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/freepublish/delete") {
+        return new Response(JSON.stringify({ errcode: 0, errmsg: "ok" }), { status: 200 });
+      }
+      if (url.pathname === "/cgi-bin/freepublish/get") {
+        return new Response(
+          JSON.stringify({
+            publish_id: "pub_multi_1",
+            publish_status: 2,
+            fail_idx: [2],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/material/batchget_material") {
+        return new Response(
+          JSON.stringify({
+            total_count: 1,
+            item_count: 1,
+            item: [
+              {
+                media_id: "img_mat_1",
+                name: "banner.png",
+                url: "https://mmbiz.qpic.cn/banner.png",
+                update_time: 1700000200,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/datacube/getarticletotal") {
+        return new Response(
+          JSON.stringify({ list: [{ title: "头条一", details: [{ int_page_read_user: 100 }] }] }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected OpenAPI call: ${url.pathname}`);
+    };
+
+    const client = createWechatOpenApiClient({
+      baseUrl: "wechat://wx_multi_test",
+      appId: "wx_multi_test",
+      appSecret: "sec_multi",
+      fetchImpl,
+    });
+
+    const listed = await client.listPosts();
+    expect(listed.map((p) => p.id)).toEqual(["draft:m_multi_1#0", "draft:m_multi_1#2"]);
+    expect(listed[0].wechatMeta.coverCrop235_1).toBe("0_0.1_1_0.8");
+    expect(listed[0].wechatMeta.coverCrop1_1).toBe("0.2_0_0.8_1");
+
+    const single = await client.getPost("draft:m_multi_1#1");
+    expect(single.title).toBe("次条二");
+
+    await expect(client.archivePost("draft:m_multi_1#1")).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+    });
+
+    const created = await client.createDraftBundle([
+      {
+        title: "A",
+        summary: "should be empty in multi",
+        body: "body A",
+        wechatMeta: { coverImage: `data:image/png;base64,${pngBytes.toString("base64")}`, coverCrop235_1: "0_0.1_1_0.9" },
+      },
+      {
+        title: "B",
+        summary: "should be empty in multi",
+        body: "body B",
+        wechatMeta: { coverImage: `data:image/png;base64,${pngBytes.toString("base64")}`, coverCrop1_1: "0.1_0_0.9_1" },
+      },
+    ]);
+    expect(created.mediaId).toBe("m_new_1");
+    expect(created.articles.map((a) => a.id)).toEqual(["draft:m_new_1#0", "draft:m_new_1#1"]);
+    const addCall = calls.find((c) => c.pathname === "/cgi-bin/draft/add");
+    expect(addCall?.body.articles[0].digest).toBe("");
+    expect(addCall?.body.articles[0].pic_crop_235_1).toBe("0_0.1_1_0.9");
+    expect(addCall?.body.articles[1].pic_crop_1_1).toBe("0.1_0_0.9_1");
+
+    await client.updateDraftArticle("m_new_1", 1, {
+      title: "B updated",
+      body: "body B2",
+      wechatMeta: { coverImage: `data:image/png;base64,${pngBytes.toString("base64")}` },
+    });
+    const updCall = calls.find((c) => c.pathname === "/cgi-bin/draft/update");
+    expect(updCall?.body.index).toBe(1);
+
+    // Replace fails on draft/add -> must NOT delete old draft
+    failAdd = true;
+    await expect(
+      client.replaceDraftBundle("m_new_1", [{ title: "X", body: "x" }]),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(calls.some((c) => c.pathname === "/cgi-bin/draft/delete")).toBe(false);
+
+    // Replace succeeds -> creates new THEN deletes old
+    failAdd = false;
+    const replaced = await client.replaceDraftBundle("m_new_1", [
+      { title: "R1", body: "r1" },
+      { title: "R2", body: "r2" },
+    ]);
+    expect(replaced.mediaId).toBe("m_new_2");
+    expect(replaced.oldDraftDeleted).toBe(true);
+    const deleteIdx = calls.findIndex((c) => c.pathname === "/cgi-bin/draft/delete");
+    const lastAddIdx = calls.map((c) => c.pathname).lastIndexOf("/cgi-bin/draft/add");
+    expect(deleteIdx).toBeGreaterThan(lastAddIdx);
+
+    // Preview, tags, targeted mass send, status, 0->1 delete indexing, materials, stats
+    expect((await client.previewDraft("m_new_2", { wxname: "my_wx" })).target).toBe("my_wx");
+    expect((await client.listUserTags()).tags[0]).toEqual({ id: 102, name: "VIP", count: 42 });
+    const massRes = await client.massSendDraft("m_new_2", {
+      isToAll: false,
+      tagId: 102,
+      clientMsgId: "custom_id_123456",
+    });
+    expect(massRes.clientMsgId).toBe("custom_id_123456");
+    expect(calls.find((c) => c.pathname === "/cgi-bin/message/mass/sendall")?.body.filter).toEqual({
+      is_to_all: false,
+      tag_id: 102,
+    });
+    expect((await client.getMassSendStatus("888")).msgStatus).toBe("SEND_SUCCESS");
+
+    await client.deleteMassSend("888", { articleIndex: 1 });
+    await client.deleteMassSend("888", { articleIndex: null });
+    const massDelCalls = calls.filter((c) => c.pathname === "/cgi-bin/message/mass/delete");
+    expect(massDelCalls[0].body.article_idx).toBe(2);
+    expect(massDelCalls[1].body.article_idx).toBe(0);
+
+    await client.deletePublishedArticle("pub:art_1#2", { articleIndex: null });
+    await client.deletePublishedArticle("pub:art_1", { articleIndex: null });
+    const pubDelCalls = calls.filter((c) => c.pathname === "/cgi-bin/freepublish/delete");
+    expect(pubDelCalls[0].body.index).toBe(3);
+    expect(pubDelCalls[1].body.index).toBe(0);
+
+    const failPubStatus = await client.getPublishStatus("pub_multi_1");
+    expect(failPubStatus.failIdx).toEqual([2]);
+    expect(failPubStatus.failIndices).toEqual([1]);
+    expect(failPubStatus.failureReason).toContain("第 2 篇");
+
+    const mats = await client.listImageMaterials({ offset: 0, count: 10 });
+    expect(mats.items[0].mediaId).toBe("img_mat_1");
+
+    const stats = await client.getArticleStats({ beginDate: "2026-12-01", kind: "total" });
+    expect(stats.list).toHaveLength(1);
+  });
+
+  it("reads all multi_item/appmsgex slots and protects multi-article Web drafts from single-post clobbering", async () => {
+    const savedForms: URLSearchParams[] = [];
+    const fetchImpl: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/appmsg" && url.searchParams.get("action") === "list_card") {
+        return new Response(
+          JSON.stringify({
+            base_resp: { ret: 0 },
+            app_msg_info: {
+              item: [
+                {
+                  app_id: "w_multi_1",
+                  update_time: 1700000010,
+                  multi_item: [
+                    { title: "头", digest: "d0", content: "<p>0</p>" },
+                    { title: "次", digest: "d1", content: "<p>1</p>" },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/appmsgpublish") {
+        return new Response(
+          JSON.stringify({
+            base_resp: { ret: 0 },
+            publish_page: {
+              publish_list: [
+                {
+                  msgid: 55,
+                  publish_info: {
+                    appmsgex: [
+                      { aid: "a1", title: "已发头", link: "https://mp.weixin.qq.com/s/1" },
+                      { aid: "a2", title: "已发次", link: "https://mp.weixin.qq.com/s/2" },
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/appmsg" && url.searchParams.get("action") === "edit") {
+        return new Response(
+          JSON.stringify({
+            app_msg_info: {
+              item: [
+                {
+                  multi_item: [
+                    { title: "头", author: "作者0", content: "<p>keep0</p>", file_id: "f0" },
+                    { title: "次", author: "作者1", content: "<p>old1</p>", file_id: "f1" },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === "/cgi-bin/operate_appmsg") {
+        savedForms.push(new URLSearchParams(String(init?.body ?? "")));
+        return new Response(
+          JSON.stringify({ base_resp: { ret: 0 }, appMsgId: "w_multi_1" }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected web request: ${url}`);
+    };
+
+    const client = createWechatWebClient({
+      baseUrl: "wechat://gh_web_multi",
+      webToken: "tok",
+      webCookie: "sid=1",
+      fetchImpl,
+    });
+    const list = await client.listPosts();
+    expect(list.map((p) => p.id)).toEqual([
+      "draft:w_multi_1#0",
+      "draft:w_multi_1#1",
+      "pub:a1",
+      "pub:a2",
+    ]);
+
+    await client.updatePost("draft:w_multi_1#1", {
+      title: "次-更新",
+      body: "new body",
+      wechatArticle: {
+        title: "次-更新",
+        author: "作者1",
+        digest: "",
+        content: "<p>new1</p>",
+        contentSourceUrl: "",
+        thumbMediaId: "f1",
+        thumbUrl: "",
+        needOpenComment: 0,
+        onlyFansCanComment: 0,
+      },
+    });
+    expect(savedForms[0].get("articlenum")).toBe("2");
+    expect(savedForms[0].get("count")).toBe("2");
+    expect(savedForms[0].get("title0")).toBe("头");
+    expect(savedForms[0].get("content0")).toBe("<p>keep0</p>");
+    expect(savedForms[0].get("title1")).toBe("次-更新");
   });
 });

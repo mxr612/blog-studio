@@ -56,6 +56,237 @@ export const WECHAT_THEME_IDS = Object.freeze(
   WECHAT_THEMES.map((theme) => theme.id),
 );
 
+export const WECHAT_LIMITS = Object.freeze({
+  titleMaxChars: 32,
+  authorMaxChars: 16,
+  digestMaxChars: 120,
+  contentMaxChars: 20000,
+  contentMaxBytes: 1024 * 1024,
+  maxArticlesPerBundle: 8,
+});
+
+/**
+ * True when a WeChat post ID represents a published, pending-publish, or
+ * mass-sent item rather than a mutable draft.
+ * @param {unknown} postId
+ * @returns {boolean}
+ */
+export function isPublishedWechatPostId(postId) {
+  return /^(?:pub:|pub-pending:|mass:)/.test(String(postId ?? "").trim());
+}
+
+/**
+ * Parse a single or multi-article composite WeChat post ID.
+ * Formats:
+ * - `draft:<mediaId>#<index>`
+ * - `pub:<articleId>#<index>` or `pub:<articleId>`
+ * - `pub-pending:<publishId>#<index>` or `pub-pending:<publishId>`
+ * - `mass:<msgId>#<index>` or `mass:<msgId>`
+ * - `<mediaId>` (plain single-article draft)
+ * @param {unknown} rawId
+ * @returns {{ kind: "draft" | "published" | "pending" | "mass", baseId: string, articleIndex: number, isComposite: boolean }}
+ */
+export function parseWechatCompositePostId(rawId) {
+  const target = String(rawId ?? "").trim();
+  const hashIdx = target.lastIndexOf("#");
+  let body = target;
+  let articleIndex = 0;
+  let hasIndex = false;
+  if (hashIdx > 0) {
+    const suffix = target.slice(hashIdx + 1);
+    if (/^\d+$/.test(suffix)) {
+      const parsed = Number.parseInt(suffix, 10);
+      if (Number.isInteger(parsed) && parsed >= 0) {
+        body = target.slice(0, hashIdx);
+        articleIndex = parsed;
+        hasIndex = true;
+      }
+    }
+  }
+  if (body.startsWith("pub:")) {
+    return {
+      kind: "published",
+      baseId: body.slice(4),
+      articleIndex,
+      isComposite: hasIndex,
+    };
+  }
+  if (body.startsWith("pub-pending:")) {
+    return {
+      kind: "pending",
+      baseId: body.slice("pub-pending:".length),
+      articleIndex,
+      isComposite: hasIndex,
+    };
+  }
+  if (body.startsWith("mass:")) {
+    return {
+      kind: "mass",
+      baseId: body.slice("mass:".length),
+      articleIndex,
+      isComposite: hasIndex,
+    };
+  }
+  if (body.startsWith("draft:")) {
+    return {
+      kind: "draft",
+      baseId: body.slice("draft:".length),
+      articleIndex,
+      isComposite: hasIndex,
+    };
+  }
+  return {
+    kind: "draft",
+    baseId: body,
+    articleIndex,
+    isComposite: hasIndex,
+  };
+}
+
+/**
+ * Format a WeChat draft post ID, preserving plain `<mediaId>` for single-article drafts.
+ * @param {string} mediaId
+ * @param {number} [articleIndex]
+ * @param {number} [articleCount]
+ * @returns {string}
+ */
+export function formatWechatDraftPostId(
+  mediaId,
+  articleIndex = 0,
+  articleCount = 1,
+) {
+  const base = String(mediaId ?? "").trim();
+  if (!base) return "";
+  if (articleCount > 1) {
+    return `draft:${base}#${Math.max(0, Math.floor(articleIndex))}`;
+  }
+  return base;
+}
+
+/**
+ * Format a WeChat published post ID, preserving `pub:<articleId>` for single-article items.
+ * @param {string} articleId
+ * @param {number} [articleIndex]
+ * @param {number} [articleCount]
+ * @returns {string}
+ */
+export function formatWechatPublishedPostId(
+  articleId,
+  articleIndex = 0,
+  articleCount = 1,
+) {
+  const base = String(articleId ?? "").trim();
+  if (!base) return "";
+  if (articleCount > 1) {
+    return `pub:${base}#${Math.max(0, Math.floor(articleIndex))}`;
+  }
+  return `pub:${base}`;
+}
+
+/**
+ * Format a normalized coordinate with up to 6 decimal places, trimming trailing zeros.
+ * @param {number} value
+ * @returns {string}
+ */
+function formatCropCoord(value) {
+  const clamped = Math.min(1, Math.max(0, value));
+  const fixed = clamped.toFixed(6).replace(/\.?0+$/, "");
+  return fixed === "" || fixed === "-0" ? "0" : fixed;
+}
+
+/**
+ * Parse a WeChat normalized cover crop spec (`"x1_y1_x2_y2"`).
+ * @param {unknown} raw
+ * @returns {{ x1: number, y1: number, x2: number, y2: number } | null}
+ */
+export function parseWechatCropSpec(raw) {
+  if (typeof raw !== "string") return null;
+  const parts = raw.trim().split("_");
+  if (parts.length !== 4) return null;
+  const nums = parts.map((p) => (p === "" ? Number.NaN : Number(p)));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  const [x1, y1, x2, y2] = /** @type {[number, number, number, number]} */ (nums);
+  if (x1 < 0 || y1 < 0 || x2 > 1 || y2 > 1 || x1 >= x2 || y1 >= y2) {
+    return null;
+  }
+  return { x1, y1, x2, y2 };
+}
+
+/**
+ * Validate and normalize a WeChat cover crop spec (`"x1_y1_x2_y2"`).
+ * Returns `""` when empty or invalid.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function normalizeWechatCropSpec(raw) {
+  const parsed = parseWechatCropSpec(raw);
+  if (!parsed) return "";
+  return `${formatCropCoord(parsed.x1)}_${formatCropCoord(parsed.y1)}_${formatCropCoord(parsed.x2)}_${formatCropCoord(parsed.y2)}`;
+}
+
+/**
+ * Compute a centered normalized crop box for a target width/height aspect ratio (e.g. `2.35` or `1`).
+ * @param {number} imgWidth
+ * @param {number} imgHeight
+ * @param {number} targetAspect
+ * @returns {string}
+ */
+export function computeCenteredCropSpec(imgWidth, imgHeight, targetAspect) {
+  if (
+    !Number.isFinite(imgWidth) ||
+    !Number.isFinite(imgHeight) ||
+    !Number.isFinite(targetAspect) ||
+    imgWidth <= 0 ||
+    imgHeight <= 0 ||
+    targetAspect <= 0
+  ) {
+    return "";
+  }
+  const srcAspect = imgWidth / imgHeight;
+  let x1 = 0;
+  let y1 = 0;
+  let x2 = 1;
+  let y2 = 1;
+  if (srcAspect > targetAspect) {
+    const fracW = targetAspect / srcAspect;
+    x1 = (1 - fracW) / 2;
+    x2 = x1 + fracW;
+  } else if (srcAspect < targetAspect) {
+    const fracH = srcAspect / targetAspect;
+    y1 = (1 - fracH) / 2;
+    y2 = y1 + fracH;
+  }
+  return normalizeWechatCropSpec(
+    `${formatCropCoord(x1)}_${formatCropCoord(y1)}_${formatCropCoord(x2)}_${formatCropCoord(y2)}`,
+  );
+}
+
+/**
+ * Extract normalized `2.35:1` and `1:1` crop specs from WeChat `cover_info.crop_percent_list`.
+ * @param {any} coverInfo
+ * @returns {{ coverCrop235_1?: string, coverCrop1_1?: string }}
+ */
+export function extractCropSpecsFromCoverInfo(coverInfo) {
+  const list = Array.isArray(coverInfo?.crop_percent_list)
+    ? coverInfo.crop_percent_list
+    : [];
+  /** @type {{ coverCrop235_1?: string, coverCrop1_1?: string }} */
+  const out = {};
+  for (const item of list) {
+    const ratio = String(item?.ratio ?? "").trim();
+    const spec = normalizeWechatCropSpec(
+      `${item?.x1}_${item?.y1}_${item?.x2}_${item?.y2}`,
+    );
+    if (!spec) continue;
+    if (ratio === "2.35_1") {
+      out.coverCrop235_1 = spec;
+    } else if (ratio === "1_1") {
+      out.coverCrop1_1 = spec;
+    }
+  }
+  return out;
+}
+
 /** @type {readonly ["posts", "comments", "links"]} */
 export const SITE_FEATURE_KEYS = Object.freeze(["posts", "comments", "links"]);
 
@@ -208,6 +439,7 @@ export function normalizeWechatConfig(raw) {
     "webCookie",
     "defaultAuthor",
     "defaultCoverImage",
+    "defaultPreviewWxname",
   ]) {
     const val = str(obj[key]);
     if (val) out[key] = val;
@@ -252,6 +484,9 @@ export function sanitizeWechatPublicMeta(raw) {
     ...(cfg.defaultTheme ? { defaultTheme: cfg.defaultTheme } : {}),
     ...(cfg.defaultCoverImage
       ? { defaultCoverImage: cfg.defaultCoverImage }
+      : {}),
+    ...(cfg.defaultPreviewWxname
+      ? { defaultPreviewWxname: cfg.defaultPreviewWxname }
       : {}),
     needOpenComment: Boolean(cfg.needOpenComment),
     onlyFansCanComment: Boolean(cfg.onlyFansCanComment),

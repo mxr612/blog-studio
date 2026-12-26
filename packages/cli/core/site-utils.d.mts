@@ -22,6 +22,29 @@ export const WECHAT_THEMES: readonly WechatThemeMeta[];
 
 export const WECHAT_THEME_IDS: readonly WechatThemeId[];
 
+export const WECHAT_LIMITS: Readonly<{
+  titleMaxChars: number;
+  authorMaxChars: number;
+  digestMaxChars: number;
+  contentMaxChars: number;
+  contentMaxBytes: number;
+  maxArticlesPerBundle: number;
+}>;
+
+export interface ParsedWechatPostId {
+  kind: "draft" | "published" | "pending" | "mass";
+  baseId: string;
+  articleIndex: number;
+  isComposite: boolean;
+}
+
+export interface WechatCropRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 export const SITE_ALIAS_MAX_LENGTH: number;
 
 export const SITE_ALIAS_PATTERN: RegExp;
@@ -52,6 +75,7 @@ export interface WechatSiteConfig {
   defaultAuthor?: string;
   defaultTheme?: WechatThemeId;
   defaultCoverImage?: string;
+  defaultPreviewWxname?: string;
   needOpenComment?: boolean;
   onlyFansCanComment?: boolean;
   autoSyncDraft?: boolean;
@@ -68,6 +92,7 @@ export interface WechatSitePublicMeta {
   defaultAuthor?: string;
   defaultTheme?: WechatThemeId;
   defaultCoverImage?: string;
+  defaultPreviewWxname?: string;
   needOpenComment: boolean;
   onlyFansCanComment: boolean;
   autoSyncDraft?: boolean;
@@ -114,6 +139,37 @@ export function siteProviderOf(
 ): SiteProvider;
 
 export function normalizeWechatThemeId(raw: unknown): WechatThemeId;
+
+export function isPublishedWechatPostId(postId: unknown): boolean;
+
+export function parseWechatCompositePostId(rawId: unknown): ParsedWechatPostId;
+
+export function formatWechatDraftPostId(
+  mediaId: string,
+  articleIndex?: number,
+  articleCount?: number,
+): string;
+
+export function formatWechatPublishedPostId(
+  articleId: string,
+  articleIndex?: number,
+  articleCount?: number,
+): string;
+
+export function parseWechatCropSpec(raw: unknown): WechatCropRect | null;
+
+export function normalizeWechatCropSpec(raw: unknown): string;
+
+export function computeCenteredCropSpec(
+  imgWidth: number,
+  imgHeight: number,
+  targetAspect: number,
+): string;
+
+export function extractCropSpecsFromCoverInfo(coverInfo: unknown): {
+  coverCrop235_1?: string;
+  coverCrop1_1?: string;
+};
 
 export function normalizeWechatConfig(
   raw: unknown,

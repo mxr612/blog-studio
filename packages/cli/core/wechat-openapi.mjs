@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { ApiError } from "./client.mjs";
@@ -8,7 +8,12 @@ import {
   postTitleSlug,
 } from "./frontmatter.mjs";
 import {
+  extractCropSpecsFromCoverInfo,
+  formatWechatDraftPostId,
+  formatWechatPublishedPostId,
   normalizeBaseUrl,
+  parseWechatCompositePostId,
+  WECHAT_LIMITS,
   WECHAT_SITE_FEATURES,
 } from "./site-utils.mjs";
 import { wechatHtmlToMarkdown } from "./wechat-html-to-md.mjs";
@@ -145,10 +150,50 @@ export function mapWechatOpenApiError(errcode, errmsg = "") {
       { errcode },
     );
   }
-  if (errcode === 53500 || errcode === 53501) {
+  if (errcode === 45002) {
+    return new ApiError(
+      "VALIDATION_ERROR",
+      `微信公众号正文内容超出限制（45002）：须少于 ${WECHAT_LIMITS.contentMaxChars} 字符且小于 1 MB${detail}`,
+      400,
+      { errcode },
+    );
+  }
+  if (errcode === 45003 || errcode === 45004) {
+    return new ApiError(
+      "VALIDATION_ERROR",
+      `微信公众号标题或摘要超出长度限制（${errcode}）${detail}`,
+      400,
+      { errcode },
+    );
+  }
+  if (errcode === 45065) {
+    return new ApiError(
+      "CONFLICT",
+      `相同的 clientmsgid 在 24 小时内已提交过群发，已防重复拦截（45065）${detail}`,
+      409,
+      { errcode, duplicateClientMsgId: true },
+    );
+  }
+  if (errcode === 40132) {
+    return new ApiError(
+      "VALIDATION_ERROR",
+      `预览微信号无效（40132），请检查输入的微信号${detail}`,
+      400,
+      { errcode },
+    );
+  }
+  if (errcode === 43004) {
+    return new ApiError(
+      "VALIDATION_ERROR",
+      `预览接收人未关注当前公众号（43004），请先关注公众号后再发送预览${detail}`,
+      400,
+      { errcode },
+    );
+  }
+  if (errcode === 53500 || errcode === 53501 || errcode === 53503 || errcode === 53504 || errcode === 53505) {
     return new ApiError(
       errcode === 53501 ? "RATE_LIMITED" : "VALIDATION_ERROR",
-      `微信公众号发表功能受限或请求过于频繁（${errcode}）${detail}`,
+      `微信公众号发表校验失败或请求过于频繁（${errcode}）${detail}`,
       errcode === 53501 ? 429 : 400,
       { errcode },
     );
@@ -418,30 +463,83 @@ export function createWechatOpenApiClient({
   }
 
   /**
-   * @param {any} item
+   * @param {any} news
    * @returns {boolean}
    */
-  function isNewspicWechatItem(item) {
-    const news =
-      item?.content?.news_item?.[0] ?? item?.news_item?.[0] ?? item ?? {};
+  function isNewspicArticle(news) {
     return String(news?.article_type ?? "").trim().toLowerCase() === "newspic";
+  }
+
+  /**
+   * Extract the array of `news_item` objects from a draft or published WeChat entry.
+   * @param {any} item
+   * @returns {any[]}
+   */
+  function extractNewsItems(item) {
+    if (Array.isArray(item?.content?.news_item)) {
+      return item.content.news_item;
+    }
+    if (Array.isArray(item?.news_item)) {
+      return item.news_item;
+    }
+    return [item ?? {}];
+  }
+
+  /**
+   * Serialize a prepared article into the payload shape expected by `draft/add` and `draft/update`.
+   * @param {any} art
+   * @returns {Record<string, any>}
+   */
+  function serializeWechatDraftArticle(art) {
+    /** @type {Record<string, any>} */
+    const body = {
+      article_type: "news",
+      title: art.title,
+      author: art.author,
+      digest: art.digest,
+      content: art.content,
+      content_source_url: art.contentSourceUrl,
+      thumb_media_id: art.thumbMediaId,
+      need_open_comment: art.needOpenComment,
+      only_fans_can_comment: art.onlyFansCanComment,
+    };
+    if (art.picCrop235_1) {
+      body.pic_crop_235_1 = art.picCrop235_1;
+    }
+    if (art.picCrop1_1) {
+      body.pic_crop_1_1 = art.picCrop1_1;
+    }
+    return body;
   }
 
   /**
    * @param {any} item
    * @param {"draft" | "published"} kind
    * @param {boolean} [includeBody]
+   * @param {number} [articleIndex]
+   * @param {number} [articleCount]
    */
-  function normalizeRemotePost(item, kind, includeBody = false) {
-    const news =
-      item?.content?.news_item?.[0] ?? item?.news_item?.[0] ?? item ?? {};
+  function normalizeRemotePost(
+    item,
+    kind,
+    includeBody = false,
+    articleIndex = 0,
+    articleCount = 1,
+  ) {
+    const newsList = extractNewsItems(item);
+    const safeCount = Math.max(1, articleCount || newsList.length || 1);
+    const safeIndex = Math.max(0, Math.min(articleIndex, newsList.length - 1));
+    const news = newsList[safeIndex] ?? {};
     const title = String(news.title ?? "").trim() || "(无标题草稿)";
     const rawHtml = String(news.content ?? "");
+    const rawMediaId = String(item?.media_id ?? "");
+    const rawArticleId = String(item?.article_id ?? "");
     const id =
       kind === "published"
-        ? `pub:${String(item.article_id ?? "")}`
-        : String(item.media_id ?? "");
+        ? formatWechatPublishedPostId(rawArticleId, safeIndex, safeCount)
+        : formatWechatDraftPostId(rawMediaId, safeIndex, safeCount);
     const updatedAt = unixSecondsToIso(item.update_time);
+    const crops = extractCropSpecsFromCoverInfo(news.cover_info);
     return {
       id,
       slug: postTitleSlug(title),
@@ -464,16 +562,26 @@ export function createWechatOpenApiClient({
         needOpenComment: Boolean(news.need_open_comment),
         onlyFansCanComment: Boolean(news.only_fans_can_comment),
         remoteKind: kind,
+        ...(kind === "draft" && rawMediaId ? { remoteMediaId: rawMediaId } : {}),
+        ...(kind === "published" && rawArticleId ? { remoteArticleId: rawArticleId } : {}),
+        articleIndex: safeIndex,
+        articleCount: safeCount,
+        ...(news.is_deleted ? { isDeleted: true } : {}),
+        ...(crops.coverCrop235_1 ? { coverCrop235_1: crops.coverCrop235_1 } : {}),
+        ...(crops.coverCrop1_1 ? { coverCrop1_1: crops.coverCrop1_1 } : {}),
       },
     };
   }
 
   /**
    * @param {any} payload
+   * @param {{ isMultiArticle?: boolean }} [options]
    */
-  async function resolveArticleInput(payload) {
+  async function resolveArticleInput(payload, { isMultiArticle = false } = {}) {
     if (payload?.wechatArticle) {
-      return payload.wechatArticle;
+      return isMultiArticle
+        ? { ...payload.wechatArticle, digest: "" }
+        : payload.wechatArticle;
     }
     const prepared = await prepareWechatArticleForUpload({
       markdown: String(payload?.body ?? ""),
@@ -493,6 +601,7 @@ export function createWechatOpenApiClient({
       client: api,
       fetchImpl,
       footnoteLinks: payload?.footnoteLinks !== false,
+      isMultiArticle,
     });
     return prepared.article;
   }
@@ -605,8 +714,14 @@ export function createWechatOpenApiClient({
         });
         const list = Array.isArray(res?.item) ? res.item : [];
         for (const entry of list) {
-          if (isNewspicWechatItem(entry)) continue;
-          items.push(normalizeRemotePost(entry, "draft", true));
+          const newsItems = extractNewsItems(entry);
+          for (let idx = 0; idx < newsItems.length; idx += 1) {
+            const news = newsItems[idx];
+            if (isNewspicArticle(news) || news?.is_deleted) continue;
+            items.push(
+              normalizeRemotePost(entry, "draft", true, idx, newsItems.length),
+            );
+          }
         }
         if (list.length < pageSize) break;
         offset += pageSize;
@@ -620,8 +735,20 @@ export function createWechatOpenApiClient({
           });
           const pubList = Array.isArray(pubRes?.item) ? pubRes.item : [];
           for (const entry of pubList) {
-            if (isNewspicWechatItem(entry)) continue;
-            items.push(normalizeRemotePost(entry, "published", true));
+            const newsItems = extractNewsItems(entry);
+            for (let idx = 0; idx < newsItems.length; idx += 1) {
+              const news = newsItems[idx];
+              if (isNewspicArticle(news) || news?.is_deleted) continue;
+              items.push(
+                normalizeRemotePost(
+                  entry,
+                  "published",
+                  true,
+                  idx,
+                  newsItems.length,
+                ),
+              );
+            }
           }
         } catch (error) {
           if (
@@ -646,27 +773,65 @@ export function createWechatOpenApiClient({
      */
     async getPost(id) {
       const target = String(id ?? "").trim();
-      if (target.startsWith("pub:")) {
-        const articleId = target.slice(4);
+      const parsed = parseWechatCompositePostId(target);
+      if (parsed.kind === "published") {
         const res = await wechatRequest("/cgi-bin/freepublish/getarticle", {
           method: "POST",
-          body: { article_id: articleId },
+          body: { article_id: parsed.baseId },
         });
+        const newsItems = Array.isArray(res?.news_item) ? res.news_item : [];
         return normalizeRemotePost(
-          { article_id: articleId, news_item: res?.news_item ?? [] },
+          { article_id: parsed.baseId, news_item: newsItems },
           "published",
           true,
+          parsed.articleIndex,
+          newsItems.length || 1,
         );
       }
       const res = await wechatRequest("/cgi-bin/draft/get", {
         method: "POST",
-        body: { media_id: target },
+        body: { media_id: parsed.baseId },
       });
+      const newsItems = Array.isArray(res?.news_item) ? res.news_item : [];
       return normalizeRemotePost(
-        { media_id: target, news_item: res?.news_item ?? [] },
+        { media_id: parsed.baseId, news_item: newsItems },
         "draft",
         true,
+        parsed.articleIndex,
+        newsItems.length || 1,
       );
+    },
+    /**
+     * Fetch every article in a WeChat draft bundle by `media_id` (or composite slot ID).
+     * @param {string} mediaId
+     */
+    async getDraftBundle(mediaId) {
+      const parsed = parseWechatCompositePostId(mediaId);
+      const baseId = parsed.baseId;
+      if (!baseId) {
+        throw new ApiError("USAGE_ERROR", "draft media_id is required", 400);
+      }
+      const res = await wechatRequest("/cgi-bin/draft/get", {
+        method: "POST",
+        body: { media_id: baseId },
+      });
+      const newsItems = Array.isArray(res?.news_item) ? res.news_item : [];
+      const articleCount = newsItems.length;
+      const articles = newsItems.map((_, idx) =>
+        normalizeRemotePost(
+          { media_id: baseId, news_item: newsItems, update_time: res?.update_time },
+          "draft",
+          true,
+          idx,
+          articleCount,
+        ),
+      );
+      return {
+        ok: true,
+        mediaId: baseId,
+        articleCount,
+        articles,
+      };
     },
     /**
      * @param {string} ref
@@ -701,22 +866,11 @@ export function createWechatOpenApiClient({
      * @param {any} payload
      */
     async createPost(payload) {
-      const art = await resolveArticleInput(payload);
+      const art = await resolveArticleInput(payload, { isMultiArticle: false });
       const res = await wechatRequest("/cgi-bin/draft/add", {
         method: "POST",
         body: {
-          articles: [
-            {
-              title: art.title,
-              author: art.author,
-              digest: art.digest,
-              content: art.content,
-              content_source_url: art.contentSourceUrl,
-              thumb_media_id: art.thumbMediaId,
-              need_open_comment: art.needOpenComment,
-              only_fans_can_comment: art.onlyFansCanComment,
-            },
-          ],
+          articles: [serializeWechatDraftArticle(art)],
         },
       });
       const mediaId = String(res?.media_id ?? "");
@@ -743,8 +897,182 @@ export function createWechatOpenApiClient({
           contentSourceUrl: art.contentSourceUrl,
           needOpenComment: Boolean(art.needOpenComment),
           onlyFansCanComment: Boolean(art.onlyFansCanComment),
+          ...(art.picCrop235_1 ? { coverCrop235_1: art.picCrop235_1 } : {}),
+          ...(art.picCrop1_1 ? { coverCrop1_1: art.picCrop1_1 } : {}),
           remoteKind: "draft",
+          remoteMediaId: mediaId,
+          articleIndex: 0,
+          articleCount: 1,
         },
+      };
+    },
+    /**
+     * Create a single- or multi-article draft (1-8 articles) in a single `draft/add` call.
+     * @param {any[]} payloads
+     */
+    async createDraftBundle(payloads) {
+      if (!Array.isArray(payloads) || payloads.length < 1) {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          "多图文草稿至少需要包含 1 篇文章",
+          400,
+        );
+      }
+      if (payloads.length > WECHAT_LIMITS.maxArticlesPerBundle) {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          `微信多图文草稿最多支持 ${WECHAT_LIMITS.maxArticlesPerBundle} 篇文章（当前 ${payloads.length} 篇）`,
+          400,
+        );
+      }
+      const isMulti = payloads.length > 1;
+      const resolvedArticles = [];
+      for (const p of payloads) {
+        resolvedArticles.push(
+          await resolveArticleInput(p, { isMultiArticle: isMulti }),
+        );
+      }
+      const res = await wechatRequest("/cgi-bin/draft/add", {
+        method: "POST",
+        body: {
+          articles: resolvedArticles.map(serializeWechatDraftArticle),
+        },
+      });
+      const mediaId = String(res?.media_id ?? "");
+      if (!mediaId) {
+        throw new ApiError("SERVER_ERROR", "微信 draft/add 未返回 media_id", 502);
+      }
+      const now = new Date().toISOString();
+      const articleCount = resolvedArticles.length;
+      const articles = resolvedArticles.map((art, idx) => ({
+        id: formatWechatDraftPostId(mediaId, idx, articleCount),
+        slug: postTitleSlug(art.title),
+        title: art.title,
+        summary: art.digest,
+        body: String(payloads[idx]?.body ?? ""),
+        status: "draft",
+        tags: [],
+        publishedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        publicPath: "",
+        wechatMeta: {
+          author: art.author,
+          coverImage: art.thumbUrl || "",
+          thumbMediaId: art.thumbMediaId,
+          contentSourceUrl: art.contentSourceUrl,
+          needOpenComment: Boolean(art.needOpenComment),
+          onlyFansCanComment: Boolean(art.onlyFansCanComment),
+          ...(art.picCrop235_1 ? { coverCrop235_1: art.picCrop235_1 } : {}),
+          ...(art.picCrop1_1 ? { coverCrop1_1: art.picCrop1_1 } : {}),
+          remoteKind: "draft",
+          remoteMediaId: mediaId,
+          articleIndex: idx,
+          articleCount,
+        },
+      }));
+      return {
+        ok: true,
+        mediaId,
+        articleCount,
+        articles,
+        updatedAt: now,
+      };
+    },
+    /**
+     * Update a single slot (`0..7`) in an existing draft bundle in place via `draft/update`.
+     * @param {string} mediaId
+     * @param {number} index
+     * @param {any} payload
+     */
+    async updateDraftArticle(mediaId, index, payload) {
+      const parsed = parseWechatCompositePostId(mediaId);
+      const baseId = parsed.baseId;
+      if (!baseId || parsed.kind !== "draft") {
+        throw new ApiError("USAGE_ERROR", `Invalid draft media_id "${mediaId}"`, 400);
+      }
+      if (
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= WECHAT_LIMITS.maxArticlesPerBundle
+      ) {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          `Invalid draft article index ${index} (expected integer 0..${WECHAT_LIMITS.maxArticlesPerBundle - 1})`,
+          400,
+        );
+      }
+      const isMulti = Boolean(payload?.isMultiArticle || index > 0 || parsed.isComposite);
+      const art = await resolveArticleInput(payload, { isMultiArticle: isMulti });
+      await wechatRequest("/cgi-bin/draft/update", {
+        method: "POST",
+        body: {
+          media_id: baseId,
+          index,
+          articles: serializeWechatDraftArticle(art),
+        },
+      });
+      const now = new Date().toISOString();
+      return {
+        ok: true,
+        mediaId: baseId,
+        index,
+        article: {
+          id: isMulti ? formatWechatDraftPostId(baseId, index, Math.max(2, index + 1)) : baseId,
+          slug: postTitleSlug(art.title),
+          title: art.title,
+          summary: art.digest,
+          body: String(payload?.body ?? ""),
+          status: "draft",
+          tags: [],
+          publishedAt: null,
+          updatedAt: now,
+          publicPath: "",
+          wechatMeta: {
+            author: art.author,
+            coverImage: art.thumbUrl || "",
+            thumbMediaId: art.thumbMediaId,
+            contentSourceUrl: art.contentSourceUrl,
+            needOpenComment: Boolean(art.needOpenComment),
+            onlyFansCanComment: Boolean(art.onlyFansCanComment),
+            ...(art.picCrop235_1 ? { coverCrop235_1: art.picCrop235_1 } : {}),
+            ...(art.picCrop1_1 ? { coverCrop1_1: art.picCrop1_1 } : {}),
+            remoteKind: "draft",
+            remoteMediaId: baseId,
+            articleIndex: index,
+          },
+        },
+        updatedAt: now,
+      };
+    },
+    /**
+     * Safely replace a multi-article draft (when adding, removing, or reordering slots):
+     * creates the new draft FIRST, and deletes the old draft only after creation succeeds.
+     * @param {string} oldMediaId
+     * @param {any[]} payloads
+     */
+    async replaceDraftBundle(oldMediaId, payloads) {
+      const created = await api.createDraftBundle(payloads);
+      const oldBaseId = parseWechatCompositePostId(oldMediaId).baseId;
+      let oldDraftDeleted = false;
+      let oldDraftDeleteError = "";
+      if (oldBaseId && oldBaseId !== created.mediaId) {
+        try {
+          await wechatRequest("/cgi-bin/draft/delete", {
+            method: "POST",
+            body: { media_id: oldBaseId },
+          });
+          oldDraftDeleted = true;
+        } catch (error) {
+          oldDraftDeleteError =
+            error instanceof Error ? error.message : String(error);
+        }
+      }
+      return {
+        ...created,
+        replacedMediaId: oldBaseId || "",
+        oldDraftDeleted,
+        ...(oldDraftDeleteError ? { oldDraftDeleteError } : {}),
       };
     },
     /**
@@ -753,30 +1081,25 @@ export function createWechatOpenApiClient({
      */
     async updatePost(id, payload) {
       const target = String(id ?? "").trim();
-      if (!target || isNonDraftWechatId(target)) {
+      const parsed = parseWechatCompositePostId(target);
+      if (!target || isNonDraftWechatId(target) || parsed.kind !== "draft" || !parsed.baseId) {
         return api.createPost(payload);
       }
-      const art = await resolveArticleInput(payload);
+      const isMulti = parsed.isComposite || parsed.articleIndex > 0;
+      const art = await resolveArticleInput(payload, { isMultiArticle: isMulti });
       await wechatRequest("/cgi-bin/draft/update", {
         method: "POST",
         body: {
-          media_id: target,
-          index: 0,
-          articles: {
-            title: art.title,
-            author: art.author,
-            digest: art.digest,
-            content: art.content,
-            content_source_url: art.contentSourceUrl,
-            thumb_media_id: art.thumbMediaId,
-            need_open_comment: art.needOpenComment,
-            only_fans_can_comment: art.onlyFansCanComment,
-          },
+          media_id: parsed.baseId,
+          index: parsed.articleIndex,
+          articles: serializeWechatDraftArticle(art),
         },
       });
       const now = new Date().toISOString();
       return {
-        id: target,
+        id: parsed.isComposite
+          ? formatWechatDraftPostId(parsed.baseId, parsed.articleIndex, 2)
+          : parsed.baseId,
         slug: postTitleSlug(art.title),
         title: art.title,
         summary: art.digest,
@@ -793,7 +1116,11 @@ export function createWechatOpenApiClient({
           contentSourceUrl: art.contentSourceUrl,
           needOpenComment: Boolean(art.needOpenComment),
           onlyFansCanComment: Boolean(art.onlyFansCanComment),
+          ...(art.picCrop235_1 ? { coverCrop235_1: art.picCrop235_1 } : {}),
+          ...(art.picCrop1_1 ? { coverCrop1_1: art.picCrop1_1 } : {}),
           remoteKind: "draft",
+          remoteMediaId: parsed.baseId,
+          articleIndex: parsed.articleIndex,
         },
       };
     },
@@ -811,9 +1138,18 @@ export function createWechatOpenApiClient({
           updatedAt: new Date().toISOString(),
         };
       }
+      const parsed = parseWechatCompositePostId(target);
+      if (parsed.kind === "draft" && parsed.isComposite) {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          "该文章属于微信多图文草稿，为避免误删整组草稿，请在多图文编排器中移除或替换该篇后再同步",
+          400,
+          { multiArticleDraft: true, mediaId: parsed.baseId },
+        );
+      }
       await wechatRequest("/cgi-bin/draft/delete", {
         method: "POST",
-        body: { media_id: target },
+        body: { media_id: parsed.baseId },
       });
       return {
         ok: true,
@@ -824,6 +1160,7 @@ export function createWechatOpenApiClient({
     },
     /**
      * Query the asynchronous status of a WeChat free-publish task.
+     * Parses every item in `article_detail.item[]` and `fail_idx[]` (1-based → 0-based).
      * @param {string} publishId
      */
     async getPublishStatus(publishId) {
@@ -836,17 +1173,35 @@ export function createWechatOpenApiClient({
         body: { publish_id: target },
       });
       const publishStatus = Number(res?.publish_status);
+      const rawItems = Array.isArray(res?.article_detail?.item)
+        ? res.article_detail.item
+        : [];
+      const articles = rawItems.map((entry, pos) => {
+        const rawIdx = Number(entry?.idx);
+        const idx = Number.isInteger(rawIdx) && rawIdx >= 1 ? rawIdx : pos + 1;
+        return {
+          idx,
+          index: Math.max(0, idx - 1),
+          articleUrl: String(entry?.article_url ?? ""),
+        };
+      });
+      const rawFailIdx = Array.isArray(res?.fail_idx)
+        ? res.fail_idx
+            .map((v) => Number(v))
+            .filter((n) => Number.isInteger(n) && n >= 1)
+        : [];
+      const failIndices = rawFailIdx.map((idx) => idx - 1);
       if (publishStatus === 0) {
-        const firstItem = Array.isArray(res?.article_detail?.item)
-          ? res.article_detail.item[0]
-          : null;
         return {
           ok: true,
           publishId: String(res?.publish_id ?? target),
           publishStatus: 0,
           publishState: /** @type {const} */ ("published"),
           articleId: String(res?.article_id ?? ""),
-          articleUrl: String(firstItem?.article_url ?? ""),
+          articleUrl: articles[0]?.articleUrl ?? "",
+          articles,
+          failIdx: rawFailIdx,
+          failIndices,
         };
       }
       if (publishStatus === 1) {
@@ -857,11 +1212,16 @@ export function createWechatOpenApiClient({
           publishState: /** @type {const} */ ("pending"),
           articleId: "",
           articleUrl: "",
+          articles: [],
+          failIdx: [],
+          failIndices: [],
         };
       }
-      const failureReason =
+      const baseReason =
         PUBLISH_FAILURE_REASONS[publishStatus] ||
         `发布状态异常 (${Number.isFinite(publishStatus) ? publishStatus : "unknown"})`;
+      const failSuffix =
+        rawFailIdx.length > 0 ? `（第 ${rawFailIdx.join("、")} 篇）` : "";
       return {
         ok: true,
         publishId: String(res?.publish_id ?? target),
@@ -869,7 +1229,10 @@ export function createWechatOpenApiClient({
         publishState: /** @type {const} */ ("failed"),
         articleId: "",
         articleUrl: "",
-        failureReason,
+        articles,
+        failIdx: rawFailIdx,
+        failIndices,
+        failureReason: `${baseReason}${failSuffix}`,
       };
     },
     /**
@@ -881,9 +1244,10 @@ export function createWechatOpenApiClient({
       mediaId,
       { poll = true, maxPolls = 3, pollIntervalMs = 1500 } = {},
     ) {
+      const baseId = parseWechatCompositePostId(mediaId).baseId;
       const res = await wechatRequest("/cgi-bin/freepublish/submit", {
         method: "POST",
-        body: { media_id: mediaId },
+        body: { media_id: baseId },
       });
       const publishId = String(res?.publish_id ?? "");
       const msgDataId = String(res?.msg_data_id ?? "");
@@ -904,6 +1268,7 @@ export function createWechatOpenApiClient({
               publishState: /** @type {const} */ ("published"),
               articleId: statusRes.articleId,
               articleUrl: statusRes.articleUrl,
+              articles: statusRes.articles,
             };
           }
           if (statusRes.publishState === "failed") {
@@ -914,6 +1279,8 @@ export function createWechatOpenApiClient({
               {
                 publishId: statusRes.publishId || publishId,
                 publishStatus: statusRes.publishStatus,
+                failIdx: statusRes.failIdx,
+                failIndices: statusRes.failIndices,
               },
             );
           }
@@ -928,27 +1295,43 @@ export function createWechatOpenApiClient({
         publishState: /** @type {const} */ ("pending"),
         articleId: "",
         articleUrl: "",
+        articles: [],
       };
     },
     /**
-     * Mass-send an existing draft (`mpnews`) to followers (consumes quota & sends push notification).
+     * Mass-send an existing draft (`mpnews`) to followers or a tag (consumes quota & sends push notification).
+     * Automatically supplies a 24-hour idempotency `clientmsgid`.
      * @param {string} mediaId
-     * @param {{ isToAll?: boolean, tagId?: number | string, sendIgnoreReprint?: boolean }} [options]
+     * @param {{ isToAll?: boolean, tagId?: number | string, sendIgnoreReprint?: boolean, clientMsgId?: string }} [options]
      */
     async massSendDraft(
       mediaId,
-      { isToAll = true, tagId, sendIgnoreReprint = false } = {},
+      { isToAll = true, tagId, sendIgnoreReprint = false, clientMsgId } = {},
     ) {
+      const baseId = parseWechatCompositePostId(mediaId).baseId;
+      const rawClientMsgId = String(clientMsgId ?? "").trim();
+      const effectiveClientMsgId =
+        rawClientMsgId.length >= 10 && rawClientMsgId.length <= 64
+          ? rawClientMsgId
+          : `bs_${createHash("sha256")
+              .update(`${baseId}:${randomUUID()}`)
+              .digest("hex")
+              .slice(0, 24)}`;
+      const hasTag =
+        !isToAll && tagId != null && String(tagId).trim() !== "";
+      const numericTagId = hasTag ? Number(tagId) : NaN;
+      const filter =
+        hasTag && Number.isInteger(numericTagId) && numericTagId >= 0
+          ? { is_to_all: false, tag_id: numericTagId }
+          : { is_to_all: true };
       const res = await wechatRequest("/cgi-bin/message/mass/sendall", {
         method: "POST",
         body: {
-          filter:
-            !isToAll && tagId != null
-              ? { is_to_all: false, tag_id: tagId }
-              : { is_to_all: true },
-          mpnews: { media_id: mediaId },
+          filter,
+          mpnews: { media_id: baseId },
           msgtype: "mpnews",
           send_ignore_reprint: sendIgnoreReprint ? 1 : 0,
+          clientmsgid: effectiveClientMsgId,
         },
       });
       return {
@@ -956,6 +1339,252 @@ export function createWechatOpenApiClient({
         mode: /** @type {const} */ ("mass"),
         msgId: String(res?.msg_id ?? ""),
         msgDataId: String(res?.msg_data_id ?? ""),
+        clientMsgId: effectiveClientMsgId,
+      };
+    },
+    /**
+     * Send a draft preview (`mpnews`) to a single user by WeChat ID (`towxname`) or OpenID (`touser`).
+     * @param {string} mediaId
+     * @param {{ wxname?: string, openid?: string }} [options]
+     */
+    async previewDraft(mediaId, { wxname = "", openid = "" } = {}) {
+      const baseId = parseWechatCompositePostId(mediaId).baseId;
+      const cleanWx = String(wxname ?? "").trim();
+      const cleanOpenId = String(openid ?? "").trim();
+      if (!baseId) {
+        throw new ApiError("USAGE_ERROR", "draft media_id is required", 400);
+      }
+      if (!cleanWx && !cleanOpenId) {
+        throw new ApiError(
+          "USAGE_ERROR",
+          "请提供预览接收人的微信号 (wxname) 或 OpenID",
+          400,
+        );
+      }
+      const res = await wechatRequest("/cgi-bin/message/mass/preview", {
+        method: "POST",
+        body: {
+          ...(cleanWx ? { towxname: cleanWx } : { touser: cleanOpenId }),
+          mpnews: { media_id: baseId },
+          msgtype: "mpnews",
+        },
+      });
+      return {
+        ok: true,
+        msgId: String(res?.msg_id ?? ""),
+        target: cleanWx || cleanOpenId,
+      };
+    },
+    /**
+     * Query delivery status of a mass-sent message (`/cgi-bin/message/mass/get`).
+     * @param {string | number} msgId
+     */
+    async getMassSendStatus(msgId) {
+      const target = String(msgId ?? "").trim();
+      if (!target) {
+        throw new ApiError("USAGE_ERROR", "msg_id is required", 400);
+      }
+      const res = await wechatRequest("/cgi-bin/message/mass/get", {
+        method: "POST",
+        body: { msg_id: target },
+      });
+      return {
+        ok: true,
+        msgId: String(res?.msg_id ?? target),
+        msgStatus: String(res?.msg_status ?? ""),
+      };
+    },
+    /**
+     * Delete a mass-sent message or a single article inside it.
+     * Accepts 0-based `articleIndex` (`null`/`undefined` deletes the entire message).
+     * Converts to WeChat's 1-based `article_idx` (`0` = all).
+     * @param {string | number} msgId
+     * @param {{ articleIndex?: number | null, url?: string }} [options]
+     */
+    async deleteMassSend(msgId, { articleIndex = null, url = "" } = {}) {
+      const cleanMsgId = String(msgId ?? "").trim();
+      const cleanUrl = String(url ?? "").trim();
+      if (!cleanMsgId && !cleanUrl) {
+        throw new ApiError("USAGE_ERROR", "msg_id or url is required", 400);
+      }
+      let articleIdx = 0;
+      if (articleIndex !== null && articleIndex !== undefined) {
+        if (
+          !Number.isInteger(articleIndex) ||
+          articleIndex < 0 ||
+          articleIndex >= WECHAT_LIMITS.maxArticlesPerBundle
+        ) {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            `Invalid article index ${articleIndex} (expected 0..${WECHAT_LIMITS.maxArticlesPerBundle - 1})`,
+            400,
+          );
+        }
+        articleIdx = articleIndex + 1;
+      }
+      await wechatRequest("/cgi-bin/message/mass/delete", {
+        method: "POST",
+        body: {
+          ...(cleanMsgId ? { msg_id: cleanMsgId } : {}),
+          article_idx: articleIdx,
+          ...(cleanUrl ? { url: cleanUrl } : {}),
+        },
+      });
+      return {
+        ok: true,
+        msgId: cleanMsgId,
+        articleIndex: articleIndex ?? null,
+        articleIdx,
+      };
+    },
+    /**
+     * Permanently delete a free-published article (or the whole group).
+     * Accepts 0-based `articleIndex` (`null`/`undefined` deletes all articles).
+     * Converts to WeChat's 1-based `index` (`0` = all).
+     * @param {string} articleId
+     * @param {{ articleIndex?: number | null }} [options]
+     */
+    async deletePublishedArticle(articleId, { articleIndex = null } = {}) {
+      const parsed = parseWechatCompositePostId(articleId);
+      const baseId = parsed.baseId;
+      if (!baseId) {
+        throw new ApiError("USAGE_ERROR", "article_id is required", 400);
+      }
+      const effectiveIndex =
+        articleIndex !== null && articleIndex !== undefined
+          ? articleIndex
+          : parsed.isComposite
+            ? parsed.articleIndex
+            : null;
+      let wechatIndex = 0;
+      if (effectiveIndex !== null && effectiveIndex !== undefined) {
+        if (
+          !Number.isInteger(effectiveIndex) ||
+          effectiveIndex < 0 ||
+          effectiveIndex >= WECHAT_LIMITS.maxArticlesPerBundle
+        ) {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            `Invalid article index ${effectiveIndex} (expected 0..${WECHAT_LIMITS.maxArticlesPerBundle - 1})`,
+            400,
+          );
+        }
+        wechatIndex = effectiveIndex + 1;
+      }
+      await wechatRequest("/cgi-bin/freepublish/delete", {
+        method: "POST",
+        body: {
+          article_id: baseId,
+          index: wechatIndex,
+        },
+      });
+      return {
+        ok: true,
+        articleId: baseId,
+        articleIndex: effectiveIndex ?? null,
+        index: wechatIndex,
+      };
+    },
+    /**
+     * Fetch user tags for targeted mass sending (`/cgi-bin/tags/get`).
+     */
+    async listUserTags() {
+      const res = await wechatRequest("/cgi-bin/tags/get", {
+        method: "GET",
+      });
+      const tags = Array.isArray(res?.tags)
+        ? res.tags.map((t) => ({
+            id: Number(t?.id ?? 0),
+            name: String(t?.name ?? ""),
+            count: Number(t?.count ?? 0),
+          }))
+        : [];
+      return { ok: true, tags };
+    },
+    /**
+     * List permanent image materials (`/cgi-bin/material/batchget_material`).
+     * @param {{ offset?: number, count?: number }} [options]
+     */
+    async listImageMaterials({ offset = 0, count = 20 } = {}) {
+      const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+      const safeCount = Math.min(20, Math.max(1, Math.floor(Number(count) || 20)));
+      const res = await wechatRequest("/cgi-bin/material/batchget_material", {
+        method: "POST",
+        body: {
+          type: "image",
+          offset: safeOffset,
+          count: safeCount,
+        },
+      });
+      const rawItems = Array.isArray(res?.item) ? res.item : [];
+      return {
+        ok: true,
+        totalCount: Number(res?.total_count ?? rawItems.length),
+        itemCount: Number(res?.item_count ?? rawItems.length),
+        items: rawItems.map((entry) => ({
+          mediaId: String(entry?.media_id ?? ""),
+          name: String(entry?.name ?? ""),
+          url: String(entry?.url ?? ""),
+          updatedAt: unixSecondsToIso(entry?.update_time),
+        })),
+      };
+    },
+    /**
+     * Delete a permanent material by `media_id` (`/cgi-bin/material/del_material`).
+     * @param {string} mediaId
+     */
+    async deleteMaterial(mediaId) {
+      const target = String(mediaId ?? "").trim();
+      if (!target) {
+        throw new ApiError("USAGE_ERROR", "media_id is required", 400);
+      }
+      await wechatRequest("/cgi-bin/material/del_material", {
+        method: "POST",
+        body: { media_id: target },
+      });
+      return { ok: true, mediaId: target };
+    },
+    /**
+     * Query WeChat DataCube article statistics.
+     * @param {{ beginDate: string, endDate?: string, kind?: "total" | "summary" | "read" | "share" }} params
+     */
+    async getArticleStats({ beginDate, endDate, kind = "total" }) {
+      const cleanBegin = String(beginDate ?? "").trim();
+      const cleanEnd = String(endDate ?? cleanBegin).trim() || cleanBegin;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanBegin) || !/^\d{4}-\d{2}-\d{2}$/.test(cleanEnd)) {
+        throw new ApiError(
+          "VALIDATION_ERROR",
+          "日期格式必须为 YYYY-MM-DD",
+          400,
+        );
+      }
+      const endpointMap = /** @type {Record<string, string>} */ ({
+        total: "/datacube/getarticletotal",
+        summary: "/datacube/getarticlesummary",
+        read: "/datacube/getuserread",
+        share: "/datacube/getusershare",
+      });
+      const endpoint = endpointMap[kind];
+      if (!endpoint) {
+        throw new ApiError(
+          "USAGE_ERROR",
+          `Unsupported stats kind "${kind}" (expected total|summary|read|share)`,
+          400,
+        );
+      }
+      const res = await wechatRequest(endpoint, {
+        method: "POST",
+        body: {
+          begin_date: cleanBegin,
+          end_date: cleanEnd,
+        },
+      });
+      return {
+        ok: true,
+        kind,
+        beginDate: cleanBegin,
+        endDate: cleanEnd,
+        list: Array.isArray(res?.list) ? res.list : [],
       };
     },
     /**
