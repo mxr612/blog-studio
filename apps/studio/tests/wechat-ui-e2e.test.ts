@@ -325,8 +325,10 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     // 4. Block formula rasterized with exact 1:1 width
     expect(html).toContain('data-blog-studio-math="block"');
     expect(html).toContain('width="224"');
-    // 5. Draft status pill shown inside settings panel
+    // 5. Draft status pill shown inside settings panel; actions docked in right column without redundant hint
     expect(modalEl!.textContent).toContain("已关联草稿箱 · 修改自动同步");
+    expect(modalEl!.querySelector(".wechat-preview-settings .wechat-preview-footer")).toBeTruthy();
+    expect(modalEl!.textContent).not.toContain("样式与设置自动保存");
 
     // Switching theme emits `update:wechatMeta`
     const warmBtn = Array.from(modalEl!.querySelectorAll(".wechat-theme-chip")).find(

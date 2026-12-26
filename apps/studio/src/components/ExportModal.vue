@@ -93,6 +93,7 @@
 
           <!-- Right settings panel -->
           <div class="export-settings-panel">
+            <div class="export-settings-scroll">
             <div class="field-group">
               <label class="field-label">{{ t("export.formatLabel") }}</label>
               <div class="export-format-grid" role="group" :aria-label="t('export.formatLabel')">
@@ -431,47 +432,43 @@
                 :disabled="exporting"
               />
             </div>
-          </div>
-        </div>
+            </div>
 
-        <div class="modal-footer export-modal-footer">
-          <div class="export-footer-left">
-            <template v-if="lastExportPath">
-              <span class="muted truncate" style="font-size: 11.5px">
-                {{ t("export.hintSaved", { path: lastExportPath }) }}
-              </span>
-              <button
-                class="btn btn-quiet btn-xs"
-                type="button"
-                @click="revealLastExport"
-              >
-                <FolderOpen :size="13" aria-hidden="true" />
-                <span>{{ t("export.revealInFolder") }}</span>
-              </button>
-            </template>
-            <span v-else class="muted" style="font-size: 11.5px">
-              {{ t("export.hintLocal") }}
-            </span>
-          </div>
-          <div class="export-footer-right">
-            <button
-              v-if="canCopyCurrent"
-              class="btn btn-sm"
-              type="button"
-              :disabled="rendering || exporting || copying"
-              @click="onCopy"
-            >
-              <Copy :size="14" aria-hidden="true" />
-              <span>{{ copyButtonLabel }}</span>
-            </button>
-            <button
-              class="btn btn-primary btn-sm"
-              type="button"
-              :disabled="rendering || exporting"
-              @click="onExportPrimary"
-            >
-              {{ exporting ? t("export.exporting") : primaryCtaLabel }}
-            </button>
+            <div class="export-modal-footer">
+              <div v-if="lastExportPath" class="export-footer-left">
+                <span class="muted truncate" style="font-size: 11.5px">
+                  {{ t("export.hintSaved", { path: lastExportPath }) }}
+                </span>
+                <button
+                  class="btn btn-quiet btn-xs"
+                  type="button"
+                  @click="revealLastExport"
+                >
+                  <FolderOpen :size="13" aria-hidden="true" />
+                  <span>{{ t("export.revealInFolder") }}</span>
+                </button>
+              </div>
+              <div class="export-footer-right">
+                <button
+                  v-if="canCopyCurrent"
+                  class="btn btn-sm"
+                  type="button"
+                  :disabled="rendering || exporting || copying"
+                  @click="onCopy"
+                >
+                  <Copy :size="14" aria-hidden="true" />
+                  <span>{{ copyButtonLabel }}</span>
+                </button>
+                <button
+                  class="btn btn-primary btn-sm"
+                  type="button"
+                  :disabled="rendering || exporting"
+                  @click="onExportPrimary"
+                >
+                  {{ exporting ? t("export.exporting") : primaryCtaLabel }}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

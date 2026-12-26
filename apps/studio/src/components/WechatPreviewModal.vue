@@ -54,6 +54,7 @@
           </div>
 
           <div class="wechat-preview-settings">
+            <div class="wechat-preview-settings-scroll">
             <div
               v-if="hasWechatSites"
               class="wechat-preview-settings-head"
@@ -341,50 +342,50 @@
               </button>
               {{ t("wechat.footerOpenSuffix") }}
             </div>
-          </div>
-        </div>
+            </div>
 
-        <div class="modal-footer wechat-preview-footer">
-          <div class="muted" style="font-size: 11.5px">
-            {{ t("wechat.footerSavedHint") }}
-          </div>
-          <div class="field-row">
-            <button
-              class="btn btn-sm"
-              type="button"
-              :disabled="rendering || copying"
-              @click="copyRichHtml"
-            >
-              <Copy :size="14" aria-hidden="true" />
-              <span>{{ copied ? t("wechat.copiedRich") : copying ? t("wechat.copying") : t("wechat.copyRich") }}</span>
-            </button>
-            <button
-              v-if="hasWechatSites && selectedWechatSiteUrl && (!embedded || isOpenApiActiveSite)"
-              class="btn btn-sm"
-              type="button"
-              :disabled="rendering || syncingDraft"
-              @click="onSyncDraftClick"
-            >
-              {{
-                syncingDraft
-                  ? t("common.syncing")
-                  : activePublishedBinding
-                    ? t("wechat.createNewDraftCopy")
-                    : activeDraftBinding
-                      ? t("wechat.updateDraftBox")
-                      : t("wechat.syncDraftBox")
-              }}
-            </button>
-            <button
-              v-if="!embedded && hasWechatSites"
-              class="btn btn-primary btn-sm"
-              type="button"
-              :disabled="rendering"
-              @click="onOpenPublishClick"
-            >
-              {{ fromPublishModal ? t("wechat.backToPublish") : t("wechat.goPublish") }}
-            </button>
-            <slot v-else-if="embedded" name="primary-action" />
+            <div class="wechat-preview-footer">
+              <div class="wechat-preview-footer-secondary">
+                <button
+                  class="btn btn-sm"
+                  type="button"
+                  :disabled="rendering || copying"
+                  @click="copyRichHtml"
+                >
+                  <Copy :size="14" aria-hidden="true" />
+                  <span>{{ copied ? t("wechat.copiedRich") : copying ? t("wechat.copying") : t("wechat.copyRich") }}</span>
+                </button>
+                <button
+                  v-if="hasWechatSites && selectedWechatSiteUrl && (!embedded || isOpenApiActiveSite)"
+                  class="btn btn-sm"
+                  type="button"
+                  :disabled="rendering || syncingDraft"
+                  @click="onSyncDraftClick"
+                >
+                  {{
+                    syncingDraft
+                      ? t("common.syncing")
+                      : activePublishedBinding
+                        ? t("wechat.createNewDraftCopy")
+                        : activeDraftBinding
+                          ? t("wechat.updateDraftBox")
+                          : t("wechat.syncDraftBox")
+                  }}
+                </button>
+              </div>
+              <button
+                v-if="!embedded && hasWechatSites"
+                class="btn btn-primary btn-sm wechat-preview-primary-btn"
+                type="button"
+                :disabled="rendering"
+                @click="onOpenPublishClick"
+              >
+                {{ fromPublishModal ? t("wechat.backToPublish") : t("wechat.goPublish") }}
+              </button>
+              <div v-else-if="embedded" class="wechat-preview-primary-slot">
+                <slot name="primary-action" />
+              </div>
+            </div>
           </div>
         </div>
       </div>

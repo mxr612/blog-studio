@@ -90,7 +90,9 @@ describe("ExportModal", () => {
     const wrapper = mountModal();
     await flushPromises();
 
-    // 1. Long image: defaults to mobile 420px width, save + copy image
+    // 1. Long image: defaults to mobile 420px width, save + copy image; actions docked in right column without redundant hint
+    expect(wrapper.find(".export-settings-panel .export-modal-footer").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("全部渲染均在本地完成");
     expect(wrapper.text()).toContain("手机 420");
     await wrapper.find(".export-footer-right .btn-primary").trigger("click");
     await flushPromises();
