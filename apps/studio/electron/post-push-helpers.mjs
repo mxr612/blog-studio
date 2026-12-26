@@ -1,4 +1,8 @@
-import { isWechatSiteUrl, normalizeBaseUrl } from "@mxr612/blog-cli/config";
+import {
+  isPublishedWechatPostId as sharedIsPublishedWechatPostId,
+  isWechatSiteUrl,
+  normalizeBaseUrl,
+} from "@mxr612/blog-cli/config";
 import {
   truncateWechatText,
   WECHAT_LIMITS,
@@ -191,7 +195,7 @@ export function selectCrossSiteRootUploadRefs(
  * @returns {boolean}
  */
 export function isPublishedWechatPostId(postId) {
-  return /^(?:pub:|pub-pending:|mass:)/.test(String(postId ?? "").trim());
+  return sharedIsPublishedWechatPostId(postId);
 }
 
 /**

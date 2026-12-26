@@ -102,6 +102,28 @@ contextBridge.exposeInMainWorld("studio", {
     ipcRenderer.invoke("wechat:getQuota", siteUrl),
   syncWechatDrafts: (payload) =>
     ipcRenderer.invoke("wechat:syncDrafts", payload),
+  listWechatBundles: (siteUrl) =>
+    ipcRenderer.invoke("wechat:listBundles", siteUrl),
+  saveWechatBundle: (payload) =>
+    ipcRenderer.invoke("wechat:saveBundle", payload),
+  deleteLocalWechatBundle: (payload) =>
+    ipcRenderer.invoke("wechat:deleteLocalBundle", payload),
+  pushWechatBundle: (payload) =>
+    ipcRenderer.invoke("wechat:pushBundle", payload),
+  previewWechatDraft: (payload) =>
+    ipcRenderer.invoke("wechat:previewDraft", payload),
+  listWechatTags: (siteUrl) =>
+    ipcRenderer.invoke("wechat:listTags", siteUrl),
+  getWechatMassStatus: (payload) =>
+    ipcRenderer.invoke("wechat:getMassStatus", payload),
+  deleteWechatRemotePublished: (payload) =>
+    ipcRenderer.invoke("wechat:deleteRemotePublished", payload),
+  listWechatImageMaterials: (payload) =>
+    ipcRenderer.invoke("wechat:listImageMaterials", payload),
+  getWechatStats: (payload) =>
+    ipcRenderer.invoke("wechat:getStats", payload),
+  linkWechatRemoteArticle: (payload) =>
+    ipcRenderer.invoke("wechat:linkRemoteArticle", payload),
   logout: (url) => ipcRenderer.invoke("config:logout", url),
   renameSite: (payload) => ipcRenderer.invoke("config:renameSite", payload),
   testConnection: (url) => ipcRenderer.invoke("config:testConnection", url),

@@ -30,6 +30,7 @@ const MESSAGES = {
     "err.notWechatSite": "目标站点不是微信公众号",
     "err.wechatConfigMissing": "未找到对应的微信公众号配置",
     "err.wechatWebQuotaUnsupported": "扫码登录模式不支持 OpenAPI 额度查询",
+    "err.wechatWebOpenApiOnly": "扫码登录模式不支持此官方 API 操作，请使用官方 API 接入",
     "err.missingTestSite": "请指定要测试的站点",
     "err.selectAtLeastOneSite": "请至少选择一个发布站点",
     "err.noDiscardBindings": "没有可放弃草稿的远程文章绑定",
@@ -63,6 +64,8 @@ const MESSAGES = {
     "err.wechatConfigMissing": "WeChat Official Account configuration not found",
     "err.wechatWebQuotaUnsupported":
       "OpenAPI quota checks are not available for QR-code web login",
+    "err.wechatWebOpenApiOnly":
+      "This OpenAPI action is not available for QR-code web login",
     "err.missingTestSite": "Please specify a site to test",
     "err.selectAtLeastOneSite": "Select at least one site to publish to",
     "err.noDiscardBindings": "No remote post bindings have a draft to discard",

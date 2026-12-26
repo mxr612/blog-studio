@@ -7,6 +7,7 @@ import {
   isWechatSiteUrl,
   normalizeBaseUrl,
 } from "@mxr612/blog-cli/config";
+import { normalizeWechatCropSpec } from "@mxr612/blog-cli/config";
 import { postTitleSlug } from "@mxr612/blog-cli/frontmatter";
 
 const POST_LINKS_VERSION = 1;
@@ -24,6 +25,8 @@ const DRAFT_SLUG_PATTERN =
  * @property {boolean} [needOpenComment]
  * @property {boolean} [onlyFansCanComment]
  * @property {boolean} [footnoteLinks]
+ * @property {string} [coverCrop235_1]
+ * @property {string} [coverCrop1_1]
  */
 
 /**
@@ -43,6 +46,11 @@ const DRAFT_SLUG_PATTERN =
  * @property {"draft" | "published"} [remoteKind]
  * @property {string} [remoteUrl]
  * @property {string} [sourceDraftId]
+ * @property {string} [bundleId]
+ * @property {number} [articleIndex]
+ * @property {number} [articleCount]
+ * @property {string} [msgId]
+ * @property {string} [msgDataId]
  */
 
 /**
@@ -302,6 +310,29 @@ function normalizeBindingEntry(rawBinding) {
   if (typeof obj.sourceDraftId === "string" && obj.sourceDraftId.trim()) {
     entry.sourceDraftId = obj.sourceDraftId.trim();
   }
+  if (typeof obj.bundleId === "string" && obj.bundleId.trim()) {
+    entry.bundleId = obj.bundleId.trim();
+  }
+  if (
+    typeof obj.articleIndex === "number" &&
+    Number.isInteger(obj.articleIndex) &&
+    obj.articleIndex >= 0
+  ) {
+    entry.articleIndex = obj.articleIndex;
+  }
+  if (
+    typeof obj.articleCount === "number" &&
+    Number.isInteger(obj.articleCount) &&
+    obj.articleCount >= 1
+  ) {
+    entry.articleCount = obj.articleCount;
+  }
+  if (typeof obj.msgId === "string" && obj.msgId.trim()) {
+    entry.msgId = obj.msgId.trim();
+  }
+  if (typeof obj.msgDataId === "string" && obj.msgDataId.trim()) {
+    entry.msgDataId = obj.msgDataId.trim();
+  }
   return entry;
 }
 
@@ -347,6 +378,14 @@ export function normalizePostWechatMeta(raw) {
   }
   if (typeof obj.footnoteLinks === "boolean") {
     out.footnoteLinks = obj.footnoteLinks;
+  }
+  const crop235 = normalizeWechatCropSpec(obj.coverCrop235_1);
+  if (crop235) {
+    out.coverCrop235_1 = crop235;
+  }
+  const crop1 = normalizeWechatCropSpec(obj.coverCrop1_1);
+  if (crop1) {
+    out.coverCrop1_1 = crop1;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
