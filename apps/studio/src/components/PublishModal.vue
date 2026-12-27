@@ -26,7 +26,7 @@
         <button
           class="btn btn-quiet btn-sm modal-close"
           type="button"
-          :disabled="submitting"
+          :disabled="isModalBusy"
           :aria-label="t('common.close')"
           @click="onClose"
         >
@@ -43,7 +43,7 @@
             <button
               class="btn btn-quiet btn-xs"
               type="button"
-              :disabled="submitting"
+              :disabled="isModalBusy"
               @click="emit('add-site')"
             >
               {{ t("common.addSite") }}
@@ -57,7 +57,7 @@
             <button
               class="btn btn-primary btn-sm"
               type="button"
-              :disabled="submitting"
+              :disabled="isModalBusy"
               @click="emit('add-site')"
             >
               {{ t("common.addSite") }}
@@ -87,7 +87,7 @@
                   name="publish-target-site"
                   :value="site.url"
                   :checked="selectedSiteUrl === site.url"
-                  :disabled="submitting || site.authType === 'none'"
+                  :disabled="isModalBusy || site.authType === 'none'"
                   @change="selectSite(site.url)"
                 />
                 <div class="publish-site-info">
@@ -136,7 +136,7 @@
                   <button
                     class="btn btn-quiet btn-xs"
                     type="button"
-                    :disabled="submitting"
+                    :disabled="isModalBusy"
                     @click.stop="reAuthSite(site)"
                   >
                     {{ t("common.signIn") }}
@@ -176,7 +176,7 @@
                 <button
                   class="btn btn-sm"
                   type="button"
-                  :disabled="submitting"
+                  :disabled="isModalBusy"
                   @click="onClose"
                 >
                   {{ t("common.cancel") }}
@@ -211,7 +211,7 @@
               :class="{ active: targetStatus === 'published' }"
               :aria-pressed="targetStatus === 'published'"
               type="button"
-              :disabled="submitting"
+              :disabled="isModalBusy"
               @click="targetStatus = 'published'"
             >
               {{ t("publish.public") }}
@@ -220,7 +220,7 @@
               :class="{ active: targetStatus === 'hidden' }"
               :aria-pressed="targetStatus === 'hidden'"
               type="button"
-              :disabled="submitting"
+              :disabled="isModalBusy"
               @click="targetStatus = 'hidden'"
             >
               {{ t("publish.unlisted") }}
@@ -230,7 +230,7 @@
             <input
               v-model="excludeFromRss"
               type="checkbox"
-              :disabled="submitting"
+              :disabled="isModalBusy"
             />
             <span>{{ t("publish.excludeFromRss") }}</span>
           </label>
@@ -257,7 +257,7 @@
               :class="{ active: timeMode === 'keep' }"
               :aria-pressed="timeMode === 'keep'"
               type="button"
-              :disabled="submitting"
+              :disabled="isModalBusy"
               @click="selectTimeMode('keep')"
             >
               {{ t("publish.keepTime") }}
@@ -266,7 +266,7 @@
               :class="{ active: timeMode === 'now' }"
               :aria-pressed="timeMode === 'now'"
               type="button"
-              :disabled="submitting"
+              :disabled="isModalBusy"
               @click="selectTimeMode('now')"
             >
               {{ hasSelectedLiveBinding ? t("publish.currentTime") : t("publish.publishNow") }}
@@ -275,7 +275,7 @@
               :class="{ active: timeMode === 'custom' }"
               :aria-pressed="timeMode === 'custom'"
               type="button"
-              :disabled="submitting"
+              :disabled="isModalBusy"
               @click="selectTimeMode('custom')"
             >
               {{ t("publish.customTime") }}
@@ -287,7 +287,7 @@
               <button
                 class="pill-btn"
                 type="button"
-                :disabled="submitting"
+                :disabled="isModalBusy"
                 @click="applyPreset('hour')"
               >
                 {{ t("publish.in1Hour") }}
@@ -295,7 +295,7 @@
               <button
                 class="pill-btn"
                 type="button"
-                :disabled="submitting"
+                :disabled="isModalBusy"
                 @click="applyPreset('tomorrow-morning')"
               >
                 {{ t("publish.tomorrow9") }}
@@ -303,7 +303,7 @@
               <button
                 class="pill-btn"
                 type="button"
-                :disabled="submitting"
+                :disabled="isModalBusy"
                 @click="applyPreset('next-monday')"
               >
                 {{ t("publish.nextMonday9") }}
@@ -314,7 +314,7 @@
               v-model="customTimeInput"
               class="field-input"
               type="datetime-local"
-              :disabled="submitting"
+              :disabled="isModalBusy"
               @input="timeError = ''"
             />
             <div v-if="timeError" class="modal-error">
@@ -335,7 +335,7 @@
                   v-if="hasSelectedUnpublishedDraft"
                   class="btn btn-quiet btn-sm"
                   type="button"
-                  :disabled="submitting"
+                  :disabled="isModalBusy"
                   @click="emit('discard-draft', [selectedSiteUrl])"
                 >
                   {{ t("publish.discardChanges") }}
@@ -344,7 +344,7 @@
                   v-if="hasSelectedLiveBinding"
                   class="btn btn-quiet btn-sm"
                   type="button"
-                  :disabled="submitting"
+                  :disabled="isModalBusy"
                   @click="emit('revert-to-draft', [selectedSiteUrl])"
                 >
                   {{ t("posts.revertToDraft") }}
@@ -354,7 +354,7 @@
                 <button
                   class="btn btn-sm"
                   type="button"
-                  :disabled="submitting"
+                  :disabled="isModalBusy"
                   @click="onClose"
                 >
                   {{ t("common.cancel") }}
@@ -362,7 +362,7 @@
                 <button
                   class="btn btn-primary btn-sm"
                   type="submit"
-                  :disabled="submitting"
+                  :disabled="isModalBusy"
                 >
                   {{ submitLabel }}
                 </button>
@@ -382,8 +382,8 @@
                   role="tab"
                   :aria-selected="wechatTab === 'single'"
                   type="button"
-                  :disabled="submitting"
-                  @click="wechatTab = 'single'"
+                  :disabled="isModalBusy"
+                  @click="selectWechatTab('single')"
                 >
                   {{ t("publish.wechatTabSingle") }}
                 </button>
@@ -392,8 +392,8 @@
                   role="tab"
                   :aria-selected="wechatTab === 'bundle'"
                   type="button"
-                  :disabled="submitting"
-                  @click="wechatTab = 'bundle'"
+                  :disabled="isModalBusy"
+                  @click="selectWechatTab('bundle')"
                 >
                   {{ t("publish.wechatTabBundle") }}
                 </button>
@@ -445,7 +445,7 @@
                     :class="{ active: wechatPublishMode === 'freepublish' }"
                     :aria-pressed="wechatPublishMode === 'freepublish'"
                     type="button"
-                    :disabled="submitting"
+                    :disabled="isModalBusy"
                     @click="wechatPublishMode = 'freepublish'"
                   >
                     {{ t("publish.wechatFreepublish") }}
@@ -454,7 +454,7 @@
                     :class="{ active: wechatPublishMode === 'mass' }"
                     :aria-pressed="wechatPublishMode === 'mass'"
                     type="button"
-                    :disabled="submitting"
+                    :disabled="isModalBusy"
                     @click="wechatPublishMode = 'mass'"
                   >
                     {{ t("publish.wechatMass") }}
@@ -479,7 +479,7 @@
                     <select
                       v-model="wechatSelectedTagValue"
                       class="field-input field-input-sm"
-                      :disabled="submitting"
+                      :disabled="isModalBusy"
                     >
                       <option value="all">{{ t("publish.massAllFollowers") }}</option>
                       <option
@@ -495,7 +495,7 @@
                     <input
                       v-model="wechatSendIgnoreReprint"
                       type="checkbox"
-                      :disabled="submitting"
+                      :disabled="isModalBusy"
                     />
                     <span>{{ t("publish.ignoreReprint") }}</span>
                   </label>
@@ -503,7 +503,7 @@
                     <input
                       v-model="wechatMassConfirmed"
                       type="checkbox"
-                      :disabled="submitting"
+                      :disabled="isModalBusy"
                     />
                     <span>
                       {{
@@ -517,8 +517,8 @@
                     class="field-link-btn"
                     type="button"
                     style="align-self: flex-start"
-                    :disabled="submitting"
-                    @click="wechatTab = 'bundle'"
+                    :disabled="isModalBusy"
+                    @click="selectWechatTab('bundle')"
                   >
                     {{ t("publish.openWechatBundleTip") }}
                   </button>
@@ -534,7 +534,7 @@
                 class="btn btn-primary btn-sm"
                 :class="{ 'btn-danger': isSelectedOpenApiWechat && wechatPublishMode === 'mass' }"
                 type="submit"
-                :disabled="submitting || needsMassConfirm"
+                :disabled="isModalBusy || needsMassConfirm"
               >
                 {{ submitLabel }}
               </button>
@@ -551,6 +551,7 @@
           :wechat-sites="authedWechatSites"
           :posts="posts"
           :initial-doc-id="hasPost ? postDocId : null"
+          @busy="(val) => { bundleBusy = val; }"
           @updated="emit('bundle-updated')"
           @toast="(m, k) => emit('toast', m, k)"
         />
@@ -682,6 +683,11 @@ const wechatSendIgnoreReprint = ref(false);
 const wechatSelectedTagValue = ref("all");
 const wechatTags = ref<WechatUserTag[]>([]);
 const wechatPreviewRef = ref<{ flushMeta?: () => void } | null>(null);
+const bundleBusy = ref(false);
+const isModalBusy = computed(
+  () => props.submitting || props.syncingWechatDraft || bundleBusy.value,
+);
+let tagsLoadSeq = 0;
 
 const selectedWechatTagLabel = computed(() => {
   if (wechatSelectedTagValue.value === "all") return t("publish.massAllFollowers");
@@ -856,18 +862,21 @@ function syncBlogFieldsForSite(siteUrl: string) {
 watch(
   [wechatPublishMode, isSelectedOpenApiWechat, selectedSiteUrl],
   async ([mode, isOpenApi, siteUrl]) => {
+    const seq = ++tagsLoadSeq;
     if (mode !== "mass" || !isOpenApi || !siteUrl) return;
     if (typeof window.studio?.listWechatTags !== "function") return;
     try {
       const res = await window.studio.listWechatTags(siteUrl);
-      if (res.ok) wechatTags.value = res.tags;
+      if (seq === tagsLoadSeq && res.ok) wechatTags.value = res.tags;
     } catch {
-      wechatTags.value = [];
+      if (seq === tagsLoadSeq) wechatTags.value = [];
     }
   },
 );
 
 function initFromProps() {
+  tagsLoadSeq += 1;
+  bundleBusy.value = false;
   timeError.value = "";
   const authedSet = new Set(
     postCapableSites.value
@@ -923,6 +932,8 @@ watch(
   (isOpen) => {
     if (isOpen) {
       initFromProps();
+    } else {
+      bundleBusy.value = false;
     }
   },
   { immediate: true },
@@ -966,14 +977,30 @@ watch(wechatPublishMode, () => {
   wechatMassConfirmed.value = false;
 });
 
+function selectWechatTab(tab: "single" | "bundle") {
+  if (isModalBusy.value || wechatTab.value === tab) return;
+  if (wechatTab.value === "single") {
+    wechatPreviewRef.value?.flushMeta?.();
+  } else {
+    bundleBusy.value = false;
+  }
+  wechatTab.value = tab;
+}
+
 function onSiteRowClick(site: StudioSiteEntry) {
-  if (props.submitting || site.authType === "none") return;
+  if (isModalBusy.value || site.authType === "none") return;
   if (selectedSiteUrl.value !== site.url) {
     selectSite(site.url);
   }
 }
 
 function selectSite(url: string) {
+  if (isModalBusy.value && url !== selectedSiteUrl.value) return;
+  if (isWechatSelected.value && wechatTab.value === "single") {
+    wechatPreviewRef.value?.flushMeta?.();
+  }
+  tagsLoadSeq += 1;
+  bundleBusy.value = false;
   selectedSiteUrl.value = url;
   timeError.value = "";
   if (isWechatSiteUrl(url)) {
@@ -1154,12 +1181,15 @@ const submitLabel = computed(() => {
 });
 
 function onClose() {
-  if (props.submitting) return;
+  if (isModalBusy.value) return;
+  if (isWechatSelected.value && wechatTab.value === "single") {
+    wechatPreviewRef.value?.flushMeta?.();
+  }
   emit("close");
 }
 
 function onSubmit() {
-  if (props.submitting || !selectedSiteUrl.value || needsMassConfirm.value) {
+  if (isModalBusy.value || !selectedSiteUrl.value || needsMassConfirm.value) {
     return;
   }
   if (isWechatSelected.value && wechatTab.value === "single") {
@@ -1213,8 +1243,8 @@ function onSubmit() {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (event.key === "Escape" && props.open && !props.submitting) {
-    emit("close");
+  if (event.key === "Escape" && props.open && !isModalBusy.value) {
+    onClose();
   }
 }
 

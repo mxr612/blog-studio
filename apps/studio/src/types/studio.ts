@@ -364,6 +364,7 @@ export interface PublishMultiSiteResult {
   authInvalid?: boolean;
   offline?: boolean;
   permissionDenied?: boolean;
+  standaloneDraftCopy?: boolean;
   wechatPublish?: WechatPublishResultInfo;
   post?: StudioPostItem;
   binding?: PostSiteBinding;

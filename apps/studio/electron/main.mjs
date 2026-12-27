@@ -6700,8 +6700,7 @@ function registerIpcHandlers() {
         const requestedWechatPublishMode =
           input?.wechatPayload?.publishMode ?? "draft";
         const isStandaloneDraftCopy = Boolean(
-          input?.wechatPayload?.createStandaloneDraftCopy &&
-            requestedWechatPublishMode === "draft" &&
+          requestedWechatPublishMode === "draft" &&
             isPublishedWechatBinding(existingWechatBinding),
         );
         try {

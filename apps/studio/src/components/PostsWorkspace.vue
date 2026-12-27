@@ -4927,6 +4927,8 @@ async function onPublishModalSubmit(payload: {
           meta?: PostWechatMeta | null;
           publishMode?: WechatPublishMode;
           sendIgnoreReprint?: boolean;
+          massTarget?: WechatMassTarget | null;
+          createStandaloneDraftCopy?: boolean;
         }
       | undefined;
     const originBlogUrl = resolveOriginBlogSiteUrl(
@@ -4949,6 +4951,20 @@ async function onPublishModalSubmit(payload: {
         includeTitleHeading: false,
         inlineLocalImages: false,
       });
+      const requestedDraftMode =
+        !payload.wechatPublishMode || payload.wechatPublishMode === "draft";
+      const hasPublishedWechatTarget =
+        requestedDraftMode &&
+        payload.siteUrls.some((u) => {
+          if (!isWechatSiteUrl(u)) return false;
+          const b = liveTarget.siteBindings.find((item) => item.siteUrl === u);
+          return Boolean(
+            b &&
+              (b.status === "published" ||
+                b.remoteKind === "published" ||
+                isPublishedWechatPostId(b.postId)),
+          );
+        });
       wechatPayload = {
         html: renderedWechat.html,
         plainText: renderedWechat.plainText,
@@ -4962,6 +4978,7 @@ async function onPublishModalSubmit(payload: {
         ...(payload.wechatMassTarget
           ? { massTarget: payload.wechatMassTarget }
           : {}),
+        ...(hasPublishedWechatTarget ? { createStandaloneDraftCopy: true } : {}),
       };
       if (isTargetingActive) {
         draft.wechatMeta = effectiveWechatMeta;
@@ -5143,6 +5160,8 @@ async function onPublishModalSubmit(payload: {
               ? t("posts.freepublishLive", { suffix })
               : t("posts.freepublishPending", { suffix }),
           );
+        } else if (res.results.some((r) => r.ok && r.standaloneDraftCopy)) {
+          emit("toast", t("posts.wechatStandaloneDraftCreated"));
         } else {
           emit(
             "toast",

@@ -471,7 +471,7 @@
 
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, ArrowUpRight, Trash2, X } from "lucide-vue-next";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   formatWechatDraftPostId,
   isPublishedWechatPostId,
@@ -532,6 +532,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   close: [];
   updated: [];
+  busy: [busy: boolean];
   toast: [message: string, kind?: "info" | "error"];
 }>();
 
@@ -548,6 +549,9 @@ const dragFromIndex = ref<number | null>(null);
 const syncingDraft = ref(false);
 const publishing = ref(false);
 const busy = computed(() => syncingDraft.value || publishing.value);
+
+watch(busy, (val) => emit("busy", val), { immediate: true });
+onBeforeUnmount(() => emit("busy", false));
 
 const previewWxname = ref("");
 const publishMode = ref<"freepublish" | "mass">("freepublish");

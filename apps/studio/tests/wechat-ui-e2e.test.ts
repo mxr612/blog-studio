@@ -1116,4 +1116,185 @@ describe("WeChat rendering bounds & UI E2E flows", () => {
     expect(previewEl.querySelector('input[placeholder="接收微信号"]')).toBeNull();
     previewModal.unmount();
   });
+
+  it("guards tag race conditions, updates unset site defaults, flushes debounced meta on tab switch, and locks PublishModal while busy", async () => {
+    const wxA: StudioSiteEntry = {
+      ...WECHAT_OPENAPI_SITE,
+      url: "wechat://wx_a",
+      alias: "公众号 A",
+      username: "wx_a",
+      wechat: {
+        ...WECHAT_OPENAPI_SITE.wechat!,
+        appId: "wx_a",
+        defaultAuthor: "编辑 A",
+        defaultTheme: "classic",
+      },
+    };
+    const wxB: StudioSiteEntry = {
+      ...WECHAT_OPENAPI_SITE,
+      url: "wechat://wx_b",
+      alias: "公众号 B",
+      username: "wx_b",
+      wechat: {
+        ...WECHAT_OPENAPI_SITE.wechat!,
+        appId: "wx_b",
+        defaultAuthor: "编辑 B",
+        defaultTheme: "warm",
+      },
+    };
+
+    let resolveTagsA!: (val: { ok: true; tags: Array<{ id: number; name: string; count: number }> }) => void;
+    const tagsAPromise = new Promise<{ ok: true; tags: Array<{ id: number; name: string; count: number }> }>((res) => {
+      resolveTagsA = res;
+    });
+    const listWechatTags = vi.fn((siteUrl: string) =>
+      siteUrl === wxA.url
+        ? tagsAPromise
+        : Promise.resolve({ ok: true, tags: [{ id: 2, name: "B 粉丝", count: 8 }] }),
+    );
+
+    let resolveBundlePush!: (val: { ok: true; bundle: any; wechatPublish: any }) => void;
+    const bundlePushPromise = new Promise<{ ok: true; bundle: any; wechatPublish: any }>((res) => {
+      resolveBundlePush = res;
+    });
+    const pushWechatBundle = vi.fn(() => bundlePushPromise);
+
+    (window as unknown as { studio: Record<string, unknown> }).studio = {
+      listWechatTags,
+      listWechatBundles: vi.fn().mockResolvedValue({ ok: true, bundles: [] }),
+      pushWechatBundle,
+    };
+
+    const postDoc: any = {
+      key: "doc_race_1",
+      docId: "doc_race_1",
+      siteUrl: null,
+      targetSites: [wxA.url, wxB.url],
+      siteBindings: [],
+      slug: "race-post",
+      title: "竞态与锁定测试",
+      summary: "",
+      body: "正文内容。",
+      status: "draft",
+      tags: [],
+      publishedAt: null,
+      updatedAt: "2026-12-27T00:00:00.000Z",
+      translationStatus: "missing",
+      publicPath: "",
+      localFilePath: "/tmp/race-post.md",
+      localFilename: "race-post.md",
+      syncState: "local-only",
+    };
+
+    const wrapper = mount(PublishModal, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        postTitle: postDoc.title,
+        postDocId: postDoc.docId,
+        postBody: postDoc.body,
+        initialWechatMeta: null,
+        sites: [wxA, wxB],
+        selectedSiteUrls: [wxA.url, wxB.url],
+        siteBindings: [],
+        posts: [postDoc],
+        hasPost: true,
+        currentStatus: "draft",
+        currentPublishedAt: null,
+        hasUnpublishedDraft: false,
+        submitting: false,
+        syncingWechatDraft: false,
+        results: null,
+      },
+    });
+    await flushPromises();
+
+    // 1. Switch wx_A to mass mode (starts slow listWechatTags(wx_A)), then switch to wx_B and open mass mode
+    const massBtnA = wrapper
+      .findAll(".publish-wechat-form button")
+      .find((b) => b.text().trim() === "群发推送")!;
+    await massBtnA.trigger("click");
+    await flushPromises();
+
+    const radios = wrapper.findAll('.publish-site-row input[type="radio"]');
+    await radios[1]!.setValue(true);
+    await flushPromises();
+
+    // Unset site defaults updated to wx_B (defaultAuthor="编辑 B", defaultTheme="warm")
+    const authorInput = wrapper.find('input[maxlength="16"]');
+    expect((authorInput.element as HTMLInputElement).value).toBe("编辑 B");
+    const warmChip = wrapper
+      .findAll(".wechat-theme-chip")
+      .find((b) => b.text().includes("暖纸书摘"))!;
+    expect(warmChip.classes()).toContain("active");
+
+    const massBtnB = wrapper
+      .findAll(".publish-wechat-form button")
+      .find((b) => b.text().trim() === "群发推送")!;
+    await massBtnB.trigger("click");
+    await flushPromises();
+
+    // Late resolution of wx_A tags must NOT overwrite wx_B tags
+    resolveTagsA({ ok: true, tags: [{ id: 1, name: "过期 A 粉丝", count: 99 }] });
+    await flushPromises();
+    const tagSelect = wrapper.find(".publish-wechat-danger-box select");
+    expect(tagSelect.text()).toContain("B 粉丝");
+    expect(tagSelect.text()).not.toContain("过期 A 粉丝");
+
+    // 2. Debounced author edit flushes synchronously when switching to 多图文编排 tab
+    await authorInput.setValue("即时刷新作者");
+    const bundleTab = wrapper
+      .findAll('[role="tab"]')
+      .find((b) => b.text().trim() === "多图文编排")!;
+    await bundleTab.trigger("click");
+    await flushPromises();
+    const emittedMetas = wrapper.emitted("update:wechatMeta") ?? [];
+    expect(
+      emittedMetas.some(
+        (entry) => (entry[0] as { author?: string }).author === "即时刷新作者",
+      ),
+    ).toBe(true);
+
+    // 3. While WechatBundleModal push is in flight, PublishModal locks close, Escape, site radios, and tabs
+    const publishBundleBtn = wrapper
+      .findAll(".wechat-bundle-embedded button")
+      .find((b) => b.text().includes("直接发表全部 1 篇"))!;
+    await publishBundleBtn.trigger("click");
+    await flushPromises();
+
+    const closeBtn = wrapper.find(".modal-close");
+    expect((closeBtn.element as HTMLButtonElement).disabled).toBe(true);
+    expect((wrapper.findAll('.publish-site-row input[type="radio"]')[0]!.element as HTMLInputElement).disabled).toBe(true);
+    expect((wrapper.findAll('[role="tab"]')[0]!.element as HTMLButtonElement).disabled).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(wrapper.emitted("close")).toBeFalsy();
+
+    resolveBundlePush({
+      ok: true,
+      bundle: {
+        bundleId: "b_lock_1",
+        siteUrl: wxB.url,
+        status: "published",
+        remoteMediaId: "m_lock_1",
+        items: [{ slotIndex: 0, docId: postDoc.docId, remoteTitle: postDoc.title }],
+        createdAt: "2026-12-27T00:00:00.000Z",
+        updatedAt: "2026-12-27T00:00:00.000Z",
+      },
+      wechatPublish: { mode: "freepublish", publishId: "p_lock", publishState: "published" },
+    });
+    await flushPromises();
+    expect((closeBtn.element as HTMLButtonElement).disabled).toBe(false);
+    expect((wrapper.findAll('[role="tab"]')[0]!.element as HTMLButtonElement).disabled).toBe(false);
+
+    // 4. syncingWechatDraft=true disables close and primary submit
+    await wrapper.findAll('[role="tab"]')[0]!.trigger("click");
+    await flushPromises();
+    await wrapper.setProps({ syncingWechatDraft: true });
+    await flushPromises();
+    expect((wrapper.find(".modal-close").element as HTMLButtonElement).disabled).toBe(true);
+    expect((wrapper.find('.publish-wechat-form button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true);
+
+    wrapper.unmount();
+  });
 });

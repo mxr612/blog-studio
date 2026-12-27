@@ -920,11 +920,33 @@ function onKeyDown(event: KeyboardEvent) {
 
 watch(
   () => props.fixedSiteUrl,
-  (nextUrl) => {
-    if (!props.embedded || !nextUrl) return;
+  (nextUrl, prevUrl) => {
+    if (!props.embedded || !nextUrl || nextUrl === prevUrl) return;
+    flushPendingMetaEmit();
     selectedWechatSiteUrl.value = nextUrl;
     const wxSite = (props.wechatSites ?? []).find((s) => s.url === nextUrl);
-    quickPreviewWxname.value = wxSite?.wechat?.defaultPreviewWxname ?? "";
+    const meta = props.initialWechatMeta ?? null;
+    const siteDefaults = wxSite?.wechat ?? null;
+    if (!meta?.theme) {
+      selectedTheme.value = normalizeWechatThemeId(
+        siteDefaults?.defaultTheme ?? "classic",
+      );
+    }
+    if (!meta?.author) {
+      wechatAuthor.value = siteDefaults?.defaultAuthor ?? "";
+    }
+    if (!meta?.coverImage) {
+      wechatCoverImage.value = siteDefaults?.defaultCoverImage ?? "";
+    }
+    if (typeof meta?.needOpenComment !== "boolean") {
+      wechatNeedOpenComment.value = Boolean(siteDefaults?.needOpenComment);
+    }
+    if (typeof meta?.onlyFansCanComment !== "boolean") {
+      wechatOnlyFansCanComment.value = Boolean(
+        siteDefaults?.onlyFansCanComment,
+      );
+    }
+    quickPreviewWxname.value = siteDefaults?.defaultPreviewWxname ?? "";
     materials.value = [];
     materialUrlById.value = {};
     materialPickerOpen.value = false;
@@ -948,6 +970,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  flushPendingMetaEmit();
   if (!props.embedded) {
     window.removeEventListener("keydown", onKeyDown);
   }
