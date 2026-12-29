@@ -812,11 +812,14 @@ export function createPostsClient(config) {
   /** @type {{ cliVersion: string, minCliVersion: string, protocolVersion: number } | null} */
   let lastServerVersion = null;
 
+  const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+  const LONG_REQUEST_TIMEOUT_MS = 120_000;
+
   /**
    * Perform a raw HTTP call without automatic auth injection.
    * @param {string} method
    * @param {string} endpoint
-   * @param {{ body?: unknown, formData?: FormData, accept?: string, headers?: Record<string, string> }} [opts]
+   * @param {{ body?: unknown, formData?: FormData, accept?: string, headers?: Record<string, string>, timeoutMs?: number, signal?: AbortSignal }} [opts]
    * @returns {Promise<Response>}
    */
   async function rawFetch(method, endpoint, opts = {}) {
@@ -835,11 +838,19 @@ export function createPostsClient(config) {
       requestBody = JSON.stringify(opts.body);
     }
 
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const signal =
+      opts.signal ??
+      (timeoutMs > 0 && typeof AbortSignal?.timeout === "function"
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined);
+
     try {
       return await fetchImpl(url, {
         method,
         headers,
         body: requestBody,
+        ...(signal ? { signal } : {}),
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -928,17 +939,21 @@ export function createPostsClient(config) {
   }
 
   /**
-   * Execute an authenticated request against an `/api/admin/*` route.
+   * Execute an authenticated request against an `/api/admin/*` route and return
+   * parsed data alongside response metadata (including optional 304 handling).
    * @template T
    * @param {string} method
    * @param {string} endpoint
-   * @param {{ body?: unknown, formData?: FormData, accept?: string, responseType?: "json" | "buffer", retryAuth?: boolean }} [opts]
-   * @returns {Promise<T>}
+   * @param {{ body?: unknown, formData?: FormData, accept?: string, headers?: Record<string, string>, ifNoneMatch?: string | null, allowNotModified?: boolean, timeoutMs?: number, responseType?: "json" | "buffer", retryAuth?: boolean }} [opts]
+   * @returns {Promise<{ notModified: boolean, etag: string | null, data: T | null }>}
    */
-  async function request(method, endpoint, opts = {}) {
+  async function requestWithMeta(method, endpoint, opts = {}) {
     const retryAuth = opts.retryAuth ?? true;
     /** @type {Record<string, string>} */
-    const authHeaders = {};
+    const authHeaders = { ...(opts.headers ?? {}) };
+    if (opts.ifNoneMatch) {
+      authHeaders["If-None-Match"] = opts.ifNoneMatch;
+    }
     if (token) {
       authHeaders.Authorization = `Bearer ${token}`;
     } else if (cookie) {
@@ -963,6 +978,7 @@ export function createPostsClient(config) {
       formData: opts.formData,
       accept: opts.accept,
       headers: authHeaders,
+      timeoutMs: opts.timeoutMs,
     });
 
     if (
@@ -975,16 +991,15 @@ export function createPostsClient(config) {
       token = undefined;
       cookie = undefined;
       await login(username, password);
-      return request(method, endpoint, {
-        body: opts.body,
-        formData: opts.formData,
-        accept: opts.accept,
-        responseType: opts.responseType,
+      return requestWithMeta(method, endpoint, {
+        ...opts,
         retryAuth: false,
       });
     }
 
-    if (!response.ok) {
+    const isNotModified =
+      Boolean(opts.allowNotModified) && response.status === 304;
+    if (!isNotModified && !response.ok) {
       const errBody = await readErrorBody(response);
       throw httpStatusToApiError(
         response.status,
@@ -1028,16 +1043,42 @@ export function createPostsClient(config) {
       };
     }
 
+    const etag = response.headers?.get?.("etag") ?? null;
+    if (isNotModified) {
+      return { notModified: true, etag, data: null };
+    }
+
     if (opts.responseType === "buffer") {
       const buffer = Buffer.from(await response.arrayBuffer());
-      return /** @type {T} */ ({
-        buffer,
-        contentType: response.headers?.get?.("content-type") ?? "",
-      });
+      return {
+        notModified: false,
+        etag,
+        data: /** @type {T} */ ({
+          buffer,
+          contentType: response.headers?.get?.("content-type") ?? "",
+        }),
+      };
     }
 
     const text = await response.text();
-    return /** @type {T} */ (text ? JSON.parse(text) : null);
+    return {
+      notModified: false,
+      etag,
+      data: /** @type {T} */ (text ? JSON.parse(text) : null),
+    };
+  }
+
+  /**
+   * Execute an authenticated request against an `/api/admin/*` route.
+   * @template T
+   * @param {string} method
+   * @param {string} endpoint
+   * @param {{ body?: unknown, formData?: FormData, accept?: string, timeoutMs?: number, responseType?: "json" | "buffer", retryAuth?: boolean }} [opts]
+   * @returns {Promise<T>}
+   */
+  async function request(method, endpoint, opts = {}) {
+    const res = await requestWithMeta(method, endpoint, opts);
+    return /** @type {T} */ (res.data);
   }
 
   return {
@@ -1092,9 +1133,34 @@ export function createPostsClient(config) {
       cookie = undefined;
       token = undefined;
     },
-    /** @returns {Promise<PostRecord[]>} */
-    listPosts() {
-      return request("GET", "/api/admin/posts");
+    /**
+     * @param {{ summary?: boolean }} [options]
+     * @returns {Promise<PostRecord[]>}
+     */
+    listPosts(options = {}) {
+      const qs = options?.summary ? "?fields=summary" : "";
+      return request("GET", `/api/admin/posts${qs}`);
+    },
+    /**
+     * Fetch admin posts (optionally lightweight summary) with ETag / 304 support.
+     * @param {{ summary?: boolean, ifNoneMatch?: string | null }} [options]
+     * @returns {Promise<{ notModified: boolean, etag: string | null, posts: PostRecord[] | null }>}
+     */
+    async listPostsWithMeta(options = {}) {
+      const qs = options?.summary ? "?fields=summary" : "";
+      const res = await requestWithMeta("GET", `/api/admin/posts${qs}`, {
+        ifNoneMatch: options?.ifNoneMatch ?? null,
+        allowNotModified: true,
+      });
+      return {
+        notModified: res.notModified,
+        etag: res.etag,
+        posts: res.notModified
+          ? null
+          : Array.isArray(res.data)
+            ? /** @type {PostRecord[]} */ (res.data)
+            : [],
+      };
     },
     /**
      * @param {string} id
@@ -1279,7 +1345,10 @@ export function createPostsClient(config) {
         new Blob([new Uint8Array(buf)], { type: mime }),
         filename,
       );
-      return request("POST", "/api/admin/upload", { formData: form });
+      return request("POST", "/api/admin/upload", {
+        formData: form,
+        timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+      });
     },
     /**
      * @param {{ page?: number, status?: string }} [query]
@@ -1377,7 +1446,9 @@ export function createPostsClient(config) {
     },
     /** @returns {Promise<{ ok: boolean, backup: Record<string, unknown> }>} */
     createBackup() {
-      return request("POST", "/api/admin/backups");
+      return request("POST", "/api/admin/backups", {
+        timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+      });
     },
     /**
      * Download a gzipped backup archive buffer.
@@ -1388,6 +1459,7 @@ export function createPostsClient(config) {
       return request("GET", `/api/admin/backups/${encodeURIComponent(name)}`, {
         responseType: "buffer",
         accept: "application/gzip, application/octet-stream, */*",
+        timeoutMs: LONG_REQUEST_TIMEOUT_MS,
       });
     },
     /**
@@ -1409,7 +1481,7 @@ export function createPostsClient(config) {
       return request(
         "POST",
         `/api/admin/backups/${encodeURIComponent(name)}/restore`,
-        { body: payload },
+        { body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS },
       );
     },
   };
@@ -1468,14 +1540,14 @@ export async function verifyAdminConnection(
     /** @type {number | null} */
     let postCount = null;
     if (features.posts) {
-      const posts = await client.listPosts();
+      const posts = await client.listPosts({ summary: true });
       postCount = posts.length;
     } else if (features.links) {
       await client.listLinks();
     } else if (features.comments) {
       await client.listComments({ page: 1 });
     } else {
-      await client.listPosts();
+      await client.listPosts({ summary: true });
     }
     return {
       ok: true,
@@ -1491,11 +1563,18 @@ export async function verifyAdminConnection(
     detectedFeatures,
     featureOverrides,
   );
+  const rawManifestCount = /** @type {any} */ (manifest)?.postCount;
+  const manifestPostCount =
+    typeof rawManifestCount === "number" &&
+    Number.isFinite(rawManifestCount) &&
+    rawManifestCount >= 0
+      ? rawManifestCount
+      : null;
   /** @type {number | null} */
-  let postCount = null;
-  if (includePostCount && features.posts) {
+  let postCount = manifestPostCount;
+  if (manifestPostCount === null && includePostCount && features.posts) {
     try {
-      const posts = await client.listPosts();
+      const posts = await client.listPosts({ summary: true });
       postCount = posts.length;
     } catch (error) {
       if (

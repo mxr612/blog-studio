@@ -284,8 +284,7 @@ final class BlogApiRouter
     ): BlogApiResponse {
         if ($apiPath === '/api/admin/cli/manifest' && $method === 'GET') {
             $meta = $this->cliVersionMeta();
-
-            return $this->jsonResponse(200, [
+            $payload = [
                 'version' => $meta['version'],
                 'protocolVersion' => $meta['protocolVersion'],
                 'minCliVersion' => $meta['minCliVersion'],
@@ -294,7 +293,14 @@ final class BlogApiRouter
                 'bundleSha256' => '',
                 'skillSha256' => '',
                 'files' => [],
-            ], [], true);
+            ];
+            if ($this->config->features['posts'] ?? true) {
+                $payload['postCount'] = method_exists($this->store, 'countAdminPosts')
+                    ? (int) $this->store->countAdminPosts()
+                    : count($this->store->listAdminPosts());
+            }
+
+            return $this->jsonResponse(200, $payload, [], true);
         }
 
         if ($apiPath === '/api/admin/cli/bundle' && $method === 'GET') {
@@ -310,7 +316,52 @@ final class BlogApiRouter
         if ($apiPath === '/api/admin/posts') {
             $this->requireFeature('posts');
             if ($method === 'GET') {
-                return $this->jsonResponse(200, $this->store->listAdminPosts(), [], true);
+                $posts = $this->store->listAdminPosts();
+                $isSummary = strtolower(trim((string) ($query['fields'] ?? ''))) === 'summary';
+                $payload = $isSummary
+                    ? array_map(BlogHelper::toAdminPostSummary(...), $posts)
+                    : $posts;
+                $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+                $etag = BlogHelper::computeJsonEtag($body);
+                $ifNoneMatch = is_string($server['HTTP_IF_NONE_MATCH'] ?? null)
+                    ? $server['HTTP_IF_NONE_MATCH']
+                    : null;
+                if (BlogHelper::etagMatchesIfNoneMatch($ifNoneMatch, $etag)) {
+                    $headers = array_merge(
+                        [
+                            'Cache-Control' => 'no-store',
+                            'ETag' => $etag,
+                        ],
+                        BlogHelper::buildProtocolHeaders(
+                            $this->config->headerPrefix,
+                            $this->config->emitLegacyHeaders,
+                            $this->cliVersionMeta()['version'],
+                            $this->cliVersionMeta()['minCliVersion'],
+                            $this->cliVersionMeta()['protocolVersion'],
+                        ),
+                    );
+
+                    return new BlogApiResponse(304, $headers, '');
+                }
+
+                return new BlogApiResponse(
+                    200,
+                    array_merge(
+                        [
+                            'Content-Type' => 'application/json; charset=utf-8',
+                            'Cache-Control' => 'no-store',
+                            'ETag' => $etag,
+                        ],
+                        BlogHelper::buildProtocolHeaders(
+                            $this->config->headerPrefix,
+                            $this->config->emitLegacyHeaders,
+                            $this->cliVersionMeta()['version'],
+                            $this->cliVersionMeta()['minCliVersion'],
+                            $this->cliVersionMeta()['protocolVersion'],
+                        ),
+                    ),
+                    $body,
+                );
             }
             if ($method === 'POST') {
                 return $this->handleAdminPostCreate($rawBody);

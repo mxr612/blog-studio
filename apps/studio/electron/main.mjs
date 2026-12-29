@@ -189,10 +189,14 @@ import {
 import {
   applyAssetMapToBody,
   canFastForwardLocalForBindings,
+  compareLocalAgainstMetadataSummary,
   computeLocalSyncStateAgainstWorking,
   isLocalFileUntouchedSinceSync,
+  isMetadataOnlyRemotePost,
+  isRemoteSnapshotStale,
   orderRecordBindingsBlogFirst,
   postsContentDiffers,
+  remoteEffectiveUpdatedAt,
   shouldPreferLocalContent,
 } from "./post-sync-compare.mjs";
 import {
@@ -284,8 +288,19 @@ const unsupportedSlugSyncKeys = new Set();
 /** @type {Set<string>} */
 const unsupportedDraftSummarySites = new Set();
 const WECHAT_REMOTE_LIST_CACHE_TTL_MS = 60_000;
+const POST_COUNT_CACHE_TTL_MS = 5 * 60_000;
 /** @type {Map<string, { remotePosts: any[], fetchedAtMs: number }>} */
 const wechatRemoteListCache = new Map();
+/** @type {Map<string, { etag: string | null, remotePosts: any[], fetchedAtMs: number }>} */
+const blogRemoteListCache = new Map();
+/** @type {Map<string, { count: number, atMs: number }>} */
+const lastKnownPostCountBySite = new Map();
+/** @type {Map<string, number>} */
+const lastRemoteMutationMsByPost = new Map();
+/** @type {Map<string, Promise<any>>} */
+const inFlightTestConnectionBySite = new Map();
+/** @type {Promise<any> | null} */
+let inFlightFullPostsListPromise = null;
 /** @type {Map<string, number>} */
 const wechatPublishStatusCheckedAt = new Map();
 
@@ -295,6 +310,23 @@ function invalidateWechatListCache(siteUrl) {
   } else {
     wechatRemoteListCache.clear();
     wechatPublishStatusCheckedAt.clear();
+  }
+}
+
+function recordRemoteMutation(siteUrl, postId, opts = {}) {
+  if (!siteUrl) return;
+  blogRemoteListCache.delete(siteUrl);
+  if (opts.invalidateCount) {
+    lastKnownPostCountBySite.delete(siteUrl);
+  }
+  if (postId) {
+    if (lastRemoteMutationMsByPost.size > 1000) {
+      const cutoff = Date.now() - 10 * 60_000;
+      for (const [k, ts] of lastRemoteMutationMsByPost.entries()) {
+        if (ts < cutoff) lastRemoteMutationMsByPost.delete(k);
+      }
+    }
+    lastRemoteMutationMsByPost.set(`${siteUrl}\0${String(postId)}`, Date.now());
   }
 }
 /** @type {Promise<unknown>} */
@@ -917,6 +949,9 @@ function stopAllWorkspaceWatchers() {
   uploadedAssetUrlCacheBySite.clear();
   pendingCleanupAssetPaths.clear();
   invalidateWechatListCache();
+  blogRemoteListCache.clear();
+  lastKnownPostCountBySite.clear();
+  lastRemoteMutationMsByPost.clear();
   currentWorkspaceDir = "";
 }
 
@@ -1203,6 +1238,7 @@ const localEnrichmentManager = createLocalEnrichmentManager({
   writeLocalSummaryIfUnchanged,
   getEditGeneration: localEditGeneration,
   isNetworkFailure,
+  onSiteMutated: (siteUrl, postId) => recordRemoteMutation(siteUrl, postId),
   onStatus: (ev) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("posts:enrichmentUpdated", ev);
@@ -1727,6 +1763,7 @@ async function autoSyncLocalDrafts(
   remotePosts,
   skipLocalPaths = new Set(),
   skipRemoteIds = new Set(),
+  fetchedAtMs = 0,
 ) {
   const siteUrl = client?.baseUrl ?? "";
   if (isWechatSiteUrl(siteUrl)) return;
@@ -1809,16 +1846,43 @@ async function autoSyncLocalDrafts(
       if (!fresh.id) continue;
       const remoteIdx = remoteIndexById.get(fresh.id);
       if (remoteIdx === undefined) continue;
-      const remote = remotePosts[remoteIdx];
+      let remote = remotePosts[remoteIdx];
       if (!remote || remote.status !== status) continue;
+      const lastMutationMs =
+        lastRemoteMutationMsByPost.get(`${siteUrl}\0${String(fresh.id)}`) ?? 0;
+      if (lastMutationMs > 0 && fetchedAtMs > 0 && lastMutationMs > fetchedAtMs) {
+        continue;
+      }
+      const remoteEffIso = remoteEffectiveUpdatedAt(remote);
+      if (
+        fresh.updatedAt &&
+        remoteEffIso &&
+        Date.parse(fresh.updatedAt) > Date.parse(remoteEffIso)
+      ) {
+        continue;
+      }
 
       if (status === "draft") {
-        const unpackedRemote = unpackPostCitations(remote);
         const hasLocalImgs = await hasExistingLocalImages(
           body,
           path.dirname(local.filePath),
           siteCache,
         );
+        if (isMetadataOnlyRemotePost(remote)) {
+          const remoteTime = remoteEffIso ? Date.parse(remoteEffIso) : 0;
+          const shouldHydrate =
+            hasLocalImgs ||
+            (!isLocalFileUntouchedSinceSync(fresh) &&
+              (!remoteEffIso ||
+                !fresh.updatedAt ||
+                fresh.updatedAt === remoteEffIso ||
+                local.mtimeMs > remoteTime + 2000));
+          if (!shouldHydrate) continue;
+          remote = await client.getPost(fresh.id);
+          remotePosts[remoteIdx] = remote;
+          if (!remote || remote.status !== "draft") continue;
+        }
+        const unpackedRemote = unpackPostCitations(remote);
         if (!postsContentDiffers(fresh, unpackedRemote) && !hasLocalImgs) {
           continue;
         }
@@ -1854,6 +1918,7 @@ async function autoSyncLocalDrafts(
           citationStyle: fresh.citationStyle ?? "apa",
         });
         const updated = await client.updatePost(fresh.id, payload);
+        recordRemoteMutation(siteUrl, fresh.id);
         const enriched = enrichPost(updated);
         await writeLocalPostFileIfUnchanged(
           local.filePath,
@@ -1865,12 +1930,26 @@ async function autoSyncLocalDrafts(
         continue;
       }
 
-      const working = effectiveWorkingPost(remote);
       const hasLocalImgs = await hasExistingLocalImages(
         body,
         path.dirname(local.filePath),
         siteCache,
       );
+      if (isMetadataOnlyRemotePost(remote)) {
+        const remoteTime = remoteEffIso ? Date.parse(remoteEffIso) : 0;
+        const shouldHydrate =
+          hasLocalImgs ||
+          (!isLocalFileUntouchedSinceSync(fresh) &&
+            (!remoteEffIso ||
+              !fresh.updatedAt ||
+              fresh.updatedAt === remoteEffIso ||
+              local.mtimeMs > remoteTime + 2000));
+        if (!shouldHydrate) continue;
+        remote = await client.getPost(fresh.id);
+        remotePosts[remoteIdx] = remote;
+        if (!remote || remote.status !== status) continue;
+      }
+      const working = effectiveWorkingPost(remote);
       const skipSummaryOnly = unsupportedDraftSummarySites.has(siteUrl);
       if (
         !postsContentDiffers(
@@ -1950,19 +2029,58 @@ async function autoSyncLocalDrafts(
 }
 
 function enrichPost(post) {
+  const metadataOnly = isMetadataOnlyRemotePost(post);
+  if (metadataOnly) {
+    const live = isLivePostStatus(post?.status ?? "draft");
+    const hasDraft = Boolean(live && (post?.hasDraft === true || post?.draft));
+    const explicitPublicPath =
+      typeof post?.publicPath === "string" && post.publicPath.trim()
+        ? post.publicPath.trim()
+        : "";
+    const precomputedTrans =
+      typeof post?.translationStatus === "string" && post.translationStatus
+        ? post.translationStatus
+        : "";
+    return {
+      ...post,
+      body: "",
+      bibliography: "",
+      citationStyle: normalizeCitationStyle(post?.citationStyle),
+      hasDraft,
+      draftUpdatedAt: hasDraft
+        ? (post?.draft?.updatedAt ?? post?.draftUpdatedAt ?? null)
+        : null,
+      translationStatus: precomputedTrans || translationStatusOf(post),
+      publicPath:
+        live &&
+        (/^https?:\/\//i.test(explicitPublicPath) ||
+          explicitPublicPath.startsWith("/"))
+          ? explicitPublicPath
+          : live
+            ? publicPostPath(post)
+            : "",
+      metadataOnly: true,
+    };
+  }
   const unpacked = unpackPostCitations(post);
   const explicitPublicPath =
     typeof unpacked.publicPath === "string" && unpacked.publicPath.trim()
       ? unpacked.publicPath.trim()
       : "";
+  const precomputedTrans =
+    typeof unpacked.translationStatus === "string" && unpacked.translationStatus
+      ? unpacked.translationStatus
+      : "";
   return {
     ...unpacked,
-    translationStatus: translationStatusOf(unpacked),
-    publicPath: /^https?:\/\//i.test(explicitPublicPath)
-      ? explicitPublicPath
-      : isLivePostStatus(unpacked.status)
-        ? publicPostPath(unpacked)
-        : "",
+    translationStatus: precomputedTrans || translationStatusOf(unpacked),
+    publicPath:
+      /^https?:\/\//i.test(explicitPublicPath) ||
+      (isLivePostStatus(unpacked.status) && explicitPublicPath.startsWith("/"))
+        ? explicitPublicPath
+        : isLivePostStatus(unpacked.status)
+          ? publicPostPath(unpacked)
+          : "",
   };
 }
 
@@ -2543,6 +2661,13 @@ function registerIpcHandlers() {
       }
       runtimeDetectedFeatures.set(baseUrl, verified.detectedFeatures ?? null);
       loggedOutEnvUrls.delete(baseUrl);
+      blogRemoteListCache.delete(baseUrl);
+      if (typeof verified.postCount === "number") {
+        lastKnownPostCountBySite.set(baseUrl, {
+          count: verified.postCount,
+          atMs: Date.now(),
+        });
+      }
       markSelfWrite(configPath);
       await writeConfig(configPath, nextConfig);
     });
@@ -3648,6 +3773,8 @@ function registerIpcHandlers() {
         loggedOutEnvUrls.add(targetUrl);
         runtimeDetectedFeatures.delete(targetUrl);
         uploadedAssetUrlCacheBySite.delete(targetUrl);
+        blogRemoteListCache.delete(targetUrl);
+        lastKnownPostCountBySite.delete(targetUrl);
         markSelfWrite(configPath);
         await writeConfig(configPath, nextConfig);
       });
@@ -3700,60 +3827,91 @@ function registerIpcHandlers() {
         };
       }
     }
-    try {
-      return await runAuthedForSite(
-        rawUrl ? String(rawUrl) : undefined,
-        async ({ conn, client }) => {
-          const verified = await verifyAdminConnection(client);
-          const prevDetected = resolveStudioDetectedFeatures(conn);
-          const nextDetected = verified.detectedFeatures ?? null;
-          runtimeDetectedFeatures.set(conn.baseUrl, nextDetected);
-          if (!siteFeaturesEqual(prevDetected, nextDetected)) {
-            if (Object.hasOwn(conn.stored.sites, conn.baseUrl)) {
-              const configPath = defaultConfigPath(process.env);
-              await runWithConfigLock(async () => {
-                const fresh = await readConfig(configPath);
-                if (Object.hasOwn(fresh.sites, conn.baseUrl)) {
-                  const updated = updateSiteFeatures(
-                    fresh,
-                    conn.baseUrl,
-                    nextDetected,
-                    { mode: "detected" },
-                  );
-                  markSelfWrite(configPath);
-                  await writeConfig(configPath, updated.config);
-                }
+    const dedupKey = targetUrl || "__single__";
+    const existingCheck = inFlightTestConnectionBySite.get(dedupKey);
+    if (existingCheck) {
+      return existingCheck;
+    }
+    const checkPromise = (async () => {
+      try {
+        return await runAuthedForSite(
+          rawUrl ? String(rawUrl) : undefined,
+          async ({ conn, client }) => {
+            const cachedEntry = lastKnownPostCountBySite.get(conn.baseUrl);
+            const freshCachedCount =
+              cachedEntry &&
+              Date.now() - cachedEntry.atMs < POST_COUNT_CACHE_TTL_MS
+                ? cachedEntry.count
+                : null;
+            const verified = await verifyAdminConnection(client, {
+              includePostCount: freshCachedCount === null,
+            });
+            const resolvedPostCount =
+              typeof verified.postCount === "number"
+                ? verified.postCount
+                : freshCachedCount;
+            if (typeof verified.postCount === "number") {
+              lastKnownPostCountBySite.set(conn.baseUrl, {
+                count: verified.postCount,
+                atMs: Date.now(),
               });
             }
-            const { sites, view } = await loadConfigView();
-            await syncAllWorkspaceWatchers(sites);
-            notifyConfigChanged(view);
-          }
-          return {
-            ok: true,
-            baseUrl: conn.baseUrl,
-            authType: client.authType(),
-            postCount: verified.postCount,
-            features: verified.features,
-          };
-        },
-      );
-    } catch (error) {
-      const authRequired =
-        isAuthFailure(error) ||
-        (error instanceof Error && error.message.includes("AUTH_REQUIRED"));
-      return {
-        ok: false,
-        baseUrl: targetUrl,
-        authType: "none",
-        postCount: null,
-        features: resolveEffectiveSiteFeatures(null, null),
-        ...(authRequired ? { authRequired: true } : { offline: true }),
-        error: authRequired
-          ? mT("err.authExpired")
-          : formatSiteConnectionError(error),
-      };
-    }
+            const prevDetected = resolveStudioDetectedFeatures(conn);
+            const nextDetected = verified.detectedFeatures ?? null;
+            runtimeDetectedFeatures.set(conn.baseUrl, nextDetected);
+            if (!siteFeaturesEqual(prevDetected, nextDetected)) {
+              if (Object.hasOwn(conn.stored.sites, conn.baseUrl)) {
+                const configPath = defaultConfigPath(process.env);
+                await runWithConfigLock(async () => {
+                  const fresh = await readConfig(configPath);
+                  if (Object.hasOwn(fresh.sites, conn.baseUrl)) {
+                    const updated = updateSiteFeatures(
+                      fresh,
+                      conn.baseUrl,
+                      nextDetected,
+                      { mode: "detected" },
+                    );
+                    markSelfWrite(configPath);
+                    await writeConfig(configPath, updated.config);
+                  }
+                });
+              }
+              const { sites, view } = await loadConfigView();
+              await syncAllWorkspaceWatchers(sites);
+              notifyConfigChanged(view);
+            }
+            return {
+              ok: true,
+              baseUrl: conn.baseUrl,
+              authType: client.authType(),
+              postCount: resolvedPostCount,
+              features: verified.features,
+            };
+          },
+        );
+      } catch (error) {
+        const authRequired =
+          isAuthFailure(error) ||
+          (error instanceof Error && error.message.includes("AUTH_REQUIRED"));
+        return {
+          ok: false,
+          baseUrl: targetUrl,
+          authType: "none",
+          postCount: null,
+          features: resolveEffectiveSiteFeatures(null, null),
+          ...(authRequired ? { authRequired: true } : { offline: true }),
+          error: authRequired
+            ? mT("err.authExpired")
+            : formatSiteConnectionError(error),
+        };
+      } finally {
+        if (inFlightTestConnectionBySite.get(dedupKey) === checkPromise) {
+          inFlightTestConnectionBySite.delete(dedupKey);
+        }
+      }
+    })();
+    inFlightTestConnectionBySite.set(dedupKey, checkPromise);
+    return checkPromise;
   });
 
   ipcMain.handle("install:status", async () => {
@@ -3896,11 +4054,12 @@ function registerIpcHandlers() {
     const hasDraft = Boolean(
       !isWechat &&
         isLivePostStatus(enriched.status) &&
-        (enriched.draft || syncState === "modified"),
+        (enriched.draft || enriched.hasDraft === true || syncState === "modified"),
     );
     const draftUpdatedAt =
       !isWechat && isLivePostStatus(enriched.status)
         ? (enriched.draft?.updatedAt ??
+          enriched.draftUpdatedAt ??
           (hasDraft ? String(enriched.updatedAt ?? "") || null : null))
         : null;
     const wxMeta = isWechat ? remote.wechatMeta ?? {} : {};
@@ -4098,7 +4257,7 @@ function registerIpcHandlers() {
       localFilename: filePath ? path.basename(filePath) : null,
       syncState,
       hasPendingLocalImages,
-      metadataOnly: Boolean(primaryEnriched?.metadataOnly),
+      metadataOnly: Boolean(!localFile && primaryEnriched?.metadataOnly),
       wechatMeta: record?.wechatMeta ?? primaryEnriched?.wechatMeta ?? null,
       parseError: localFile?.parseError,
     };
@@ -4244,8 +4403,21 @@ function registerIpcHandlers() {
           (p) => String(p.id) === String(binding.postId),
         );
         if (remoteIdx < 0) continue;
-        const remote = siteCtx.remotePosts[remoteIdx];
+        let remote = siteCtx.remotePosts[remoteIdx];
         if (!remote) continue;
+        const lastMutationMs =
+          lastRemoteMutationMsByPost.get(`${siteUrl}\0${String(binding.postId)}`) ??
+          0;
+        if (
+          isRemoteSnapshotStale({
+            remote,
+            cachedBinding: binding,
+            fetchedAtMs: siteCtx.fetchedAtMs,
+            lastMutationMs,
+          })
+        ) {
+          continue;
+        }
         const remoteStatus = remote.status ?? "draft";
         if (remoteStatus !== "draft" && !isLivePostStatus(remoteStatus)) {
           continue;
@@ -4256,21 +4428,47 @@ function registerIpcHandlers() {
           const mappedBody = applyAssetMapToBody(local.body ?? "", siteAssetMap);
 
           if (remoteStatus === "draft") {
-            const unpackedRemote = unpackPostCitations(remote);
+            // Hard safety guard: never allow an auto-sync pass using a draft snapshot
+            // to overwrite a post whose local file or cached binding is already live/scheduled.
+            if (
+              localStatus !== "draft" ||
+              (binding.status && binding.status !== "draft")
+            ) {
+              continue;
+            }
             const hasLocalImgs = await hasExistingLocalImages(
               mappedBody,
               path.dirname(resolvedPath),
               getSiteAssetCache(siteUrl),
             );
             const slugSyncKey = `${siteUrl}\0${binding.postId}\0${canonicalSlug}`;
-            const remoteNormSlug = normalizeSharedSlug(unpackedRemote.slug);
+            const remoteNormSlug = normalizeSharedSlug(remote.slug);
             const needsSlugAlign = Boolean(
               canonicalSlug &&
                 !isDraftSlug(canonicalSlug) &&
                 remoteNormSlug !== canonicalSlug &&
-                isDraftSlug(unpackedRemote.slug) &&
+                isDraftSlug(remote.slug) &&
                 !unsupportedSlugSyncKeys.has(slugSyncKey),
             );
+            if (isMetadataOnlyRemotePost(remote)) {
+              const remoteEffIso = remoteEffectiveUpdatedAt(remote);
+              const remoteTime = remoteEffIso ? Date.parse(remoteEffIso) : 0;
+              const shouldHydrate =
+                hasLocalImgs ||
+                needsSlugAlign ||
+                (!isLocalFileUntouchedSinceSync(local) &&
+                  (!remoteEffIso ||
+                    !local.updatedAt ||
+                    local.updatedAt === remoteEffIso ||
+                    local.mtimeMs > remoteTime + 2000));
+              if (!shouldHydrate) continue;
+              remote = await siteCtx.client.getPost(binding.postId);
+              siteCtx.remotePosts[remoteIdx] = remote;
+              if (!remote || (remote.status ?? "draft") !== "draft") {
+                continue;
+              }
+            }
+            const unpackedRemote = unpackPostCitations(remote);
             if (
               !postsContentDiffers(
                 {
@@ -4336,6 +4534,7 @@ function registerIpcHandlers() {
                   title: local.title,
                 },
               );
+            recordRemoteMutation(siteUrl, binding.postId);
             const enriched = enrichPost(updated);
             if (
               (needsSlugAlign &&
@@ -4372,12 +4571,29 @@ function registerIpcHandlers() {
               );
             }
           } else {
-            const working = effectiveWorkingPost(remote);
             const hasLocalImgs = await hasExistingLocalImages(
               mappedBody,
               path.dirname(resolvedPath),
               getSiteAssetCache(siteUrl),
             );
+            if (isMetadataOnlyRemotePost(remote)) {
+              const remoteEffIso = remoteEffectiveUpdatedAt(remote);
+              const remoteTime = remoteEffIso ? Date.parse(remoteEffIso) : 0;
+              const shouldHydrate =
+                hasLocalImgs ||
+                (!isLocalFileUntouchedSinceSync(local) &&
+                  (!remoteEffIso ||
+                    !local.updatedAt ||
+                    local.updatedAt === remoteEffIso ||
+                    local.mtimeMs > remoteTime + 2000));
+              if (!shouldHydrate) continue;
+              remote = await siteCtx.client.getPost(binding.postId);
+              siteCtx.remotePosts[remoteIdx] = remote;
+              if (!remote || !isLivePostStatus(remote.status ?? "draft")) {
+                continue;
+              }
+            }
+            const working = effectiveWorkingPost(remote);
             const skipSummaryOnly = unsupportedDraftSummarySites.has(siteUrl);
             if (
               !postsContentDiffers(
@@ -4520,8 +4736,9 @@ function registerIpcHandlers() {
     return { linkedLocalPaths, linkedRemoteIdsBySite };
   }
 
-  ipcMain.handle("posts:list", async (_event, options) => {
+  async function executeListPosts(options) {
     const localOnly = Boolean(options?.localOnly);
+    const forceRefresh = Boolean(options?.forceRefresh);
     const [sites, localWorkspaceDir] = await Promise.all([
       listAllStudioSites(),
       getLocalWorkspaceDir(),
@@ -4558,7 +4775,7 @@ function registerIpcHandlers() {
           workspaceDirBySite.set(site.url, workspaceDir);
           const isWechat = isWechatSiteUrl(site.url);
           const cachedWechat =
-            isWechat && !options?.forceRefresh
+            isWechat && !forceRefresh
               ? wechatRemoteListCache.get(site.url)
               : null;
           if (
@@ -4584,9 +4801,40 @@ function registerIpcHandlers() {
           let remoteError = null;
           const fetchedAtMs = Date.now();
           try {
-            remotePosts = await client.listPosts();
-            if (isWechat) {
-              wechatRemoteListCache.set(site.url, { remotePosts, fetchedAtMs });
+            if (!isWechat && typeof client.listPostsWithMeta === "function") {
+              const cachedBlog = forceRefresh
+                ? null
+                : blogRemoteListCache.get(site.url);
+              const metaRes = await client.listPostsWithMeta({
+                summary: true,
+                ifNoneMatch: cachedBlog?.etag ?? null,
+              });
+              if (metaRes.notModified && cachedBlog) {
+                remotePosts = cachedBlog.remotePosts.map((p) => ({ ...p }));
+              } else {
+                remotePosts = Array.isArray(metaRes.posts)
+                  ? metaRes.posts
+                  : [];
+                blogRemoteListCache.set(site.url, {
+                  etag: metaRes.etag ?? null,
+                  remotePosts: remotePosts.map((p) => ({ ...p })),
+                  fetchedAtMs,
+                });
+              }
+              lastKnownPostCountBySite.set(site.url, {
+                count: remotePosts.length,
+                atMs: fetchedAtMs,
+              });
+            } else {
+              remotePosts = await client.listPosts();
+              if (isWechat) {
+                wechatRemoteListCache.set(site.url, { remotePosts, fetchedAtMs });
+              } else {
+                lastKnownPostCountBySite.set(site.url, {
+                  count: remotePosts.length,
+                  atMs: fetchedAtMs,
+                });
+              }
             }
           } catch (error) {
             remoteOk = false;
@@ -4625,6 +4873,7 @@ function registerIpcHandlers() {
               siteCtx.remotePosts,
               linkedLocalPaths,
               linkedRemoteIdsBySite.get(siteCtx.site.url) ?? new Set(),
+              siteCtx.fetchedAtMs,
             );
           } catch (error) {
             if (isAuthFailure(error)) {
@@ -4996,11 +5245,33 @@ function registerIpcHandlers() {
           const syncedMs = cachedBinding.lastSyncedAt
             ? Date.parse(cachedBinding.lastSyncedAt)
             : 0;
+          const lastMutationMs =
+            lastRemoteMutationMsByPost.get(
+              `${siteUrl}\0${String(cachedBinding.postId)}`,
+            ) ?? 0;
+          const staleSnapshot = Boolean(
+            !isWechat &&
+              remote &&
+              isRemoteSnapshotStale({
+                remote,
+                cachedBinding,
+                fetchedAtMs: siteCtx.fetchedAtMs,
+                lastMutationMs,
+              }),
+          );
           const keepCachedWechatPublished = Boolean(
             isWechat &&
               shouldKeepCachedWechatPublishedBinding(cachedBinding, remote),
           );
-          if ((!remote && syncedMs > (siteCtx.fetchedAtMs ?? 0)) || keepCachedWechatPublished) {
+          if (
+            (!remote && syncedMs > (siteCtx.fetchedAtMs ?? 0)) ||
+            staleSnapshot ||
+            keepCachedWechatPublished
+          ) {
+            if (remote?.id) {
+              consumedRemoteKeys.add(`${siteUrl}\0${remote.id}`);
+              consumedSitePostIds.add(`${siteUrl}\0${String(remote.id)}`);
+            }
             for (const ownedId of collectWechatConsumedIds(cachedBinding)) {
               consumedRemoteKeys.add(`${siteUrl}\0${ownedId}`);
               consumedSitePostIds.add(`${siteUrl}\0${ownedId}`);
@@ -5065,6 +5336,7 @@ function registerIpcHandlers() {
               postId: cachedBinding.postId,
               slug: cachedBinding.slug ?? "",
               status: cachedBinding.status ?? "draft",
+              ...(cachedBinding.excludeFromRss ? { excludeFromRss: true } : {}),
               publishedAt: cachedBinding.publishedAt ?? null,
               updatedAt: cachedBinding.updatedAt ?? record.updatedAt,
               publicPath: cachedBinding.publicPath ?? "",
@@ -5104,10 +5376,52 @@ function registerIpcHandlers() {
           if (remote.id) {
             consumedSitePostIds.add(`${siteUrl}\0${String(remote.id)}`);
           }
-          const enriched = enrichPost(remote);
-          const working = effectiveWorkingPost(enriched);
+          let effectiveRemote = remote;
+          let metadataHandledLocally = false;
+          let metadataLocalSyncState = "synced";
+          if (!isWechat && isMetadataOnlyRemotePost(effectiveRemote)) {
+            if (localFile) {
+              const isMultiSiteRecord = Object.keys(record.bindings).length > 1;
+              const metaCmp = compareLocalAgainstMetadataSummary(
+                localFile,
+                effectiveRemote,
+                {
+                  cachedBindingUpdatedAt: cachedBinding.updatedAt,
+                  ignoreStatus: isMultiSiteRecord,
+                },
+              );
+              if (metaCmp.needsHydrate) {
+                try {
+                  effectiveRemote = await siteCtx.client.getPost(
+                    effectiveRemote.id,
+                  );
+                } catch {
+                  metadataHandledLocally = true;
+                  metadataLocalSyncState = "modified";
+                }
+              } else {
+                metadataHandledLocally = true;
+                metadataLocalSyncState = metaCmp.syncState;
+              }
+            } else {
+              metadataHandledLocally = true;
+              metadataLocalSyncState = "remote-only";
+            }
+          }
+          const enriched = enrichPost(effectiveRemote);
+          const working = metadataHandledLocally && localFile
+            ? {
+                ...enriched,
+                body: localFile.body ?? "",
+                bibliography: localFile.bibliography ?? "",
+                citationStyle: normalizeCitationStyle(localFile.citationStyle),
+                metadataOnly: false,
+              }
+            : effectiveWorkingPost(enriched);
           let syncState = "synced";
-          if (localFile && isWechat) {
+          if (metadataHandledLocally) {
+            syncState = metadataLocalSyncState;
+          } else if (localFile && isWechat) {
             if (
               enriched.status === "published" ||
               isPublishedWechatBinding(cachedBinding)
@@ -5202,7 +5516,7 @@ function registerIpcHandlers() {
           }
           const bindingObj = buildSiteBindingFromRemote(
             siteMeta,
-            remote,
+            effectiveRemote,
             syncState,
             false,
           );
@@ -5651,38 +5965,54 @@ function registerIpcHandlers() {
             matchedSiteLocals[0];
           localFile = preferredLocal?.local ?? null;
         } else {
-          try {
-            const targetPath = buildSafePullPath(
-              localWorkspaceDir,
-              { slug: sharedSlug, title: seedEntry.working.title || "post" },
-              localUsedNames,
-            );
-            await writeLocalPostFile(
-              targetPath,
-              {
-                title: seedEntry.working.title ?? "",
-                summary: seedEntry.working.summary ?? "",
-                body: seedEntry.working.body ?? "",
-                status: seedEntry.working.status ?? "draft",
-                tags: seedEntry.working.tags ?? [],
-                publishedAt: seedEntry.working.publishedAt ?? null,
-                bibliography: seedEntry.working.bibliography ?? "",
-                citationStyle: normalizeCitationStyle(
-                  seedEntry.working.citationStyle,
-                ),
-                updatedAt: seedEntry.working.updatedAt,
-              },
-              { markSynced: true },
-            );
-            consumedLocalPaths.add(path.resolve(targetPath));
-            const extracted = await readLocalPostFile(targetPath);
-            localFile = {
-              filePath: targetPath,
-              filename: path.basename(targetPath),
-              ...extracted,
-            };
-          } catch {
-            // Keep remote-only if creating shared local mirror fails
+          if (seedEntry.enriched.metadataOnly && seedEntry.remote?.id) {
+            const seedCtx = siteResults.get(seedEntry.siteUrl);
+            if (seedCtx?.remoteOk) {
+              try {
+                const hydratedSeed = await seedCtx.client.getPost(
+                  seedEntry.remote.id,
+                );
+                seedEntry.enriched = enrichPost(hydratedSeed);
+                seedEntry.working = effectiveWorkingPost(seedEntry.enriched);
+              } catch {
+                // Keep remote-only if hydrating seed post fails
+              }
+            }
+          }
+          if (!seedEntry.enriched.metadataOnly) {
+            try {
+              const targetPath = buildSafePullPath(
+                localWorkspaceDir,
+                { slug: sharedSlug, title: seedEntry.working.title || "post" },
+                localUsedNames,
+              );
+              await writeLocalPostFile(
+                targetPath,
+                {
+                  title: seedEntry.working.title ?? "",
+                  summary: seedEntry.working.summary ?? "",
+                  body: seedEntry.working.body ?? "",
+                  status: seedEntry.working.status ?? "draft",
+                  tags: seedEntry.working.tags ?? [],
+                  publishedAt: seedEntry.working.publishedAt ?? null,
+                  bibliography: seedEntry.working.bibliography ?? "",
+                  citationStyle: normalizeCitationStyle(
+                    seedEntry.working.citationStyle,
+                  ),
+                  updatedAt: seedEntry.working.updatedAt,
+                },
+                { markSynced: true },
+              );
+              consumedLocalPaths.add(path.resolve(targetPath));
+              const extracted = await readLocalPostFile(targetPath);
+              localFile = {
+                filePath: targetPath,
+                filename: path.basename(targetPath),
+                ...extracted,
+              };
+            } catch {
+              // Keep remote-only if creating shared local mirror fails
+            }
           }
         }
 
@@ -5857,19 +6187,73 @@ function registerIpcHandlers() {
           if (remote.id) {
             consumedSitePostIds.add(`${siteUrl}\0${String(remote.id)}`);
           }
-          const enriched = enrichPost(remote);
-          const working = effectiveWorkingPost(enriched);
           const { canonical: existingLocal, allMatches } =
             matchSiteLocalsForRemote(localIndex, remote, consumedLocalPaths);
           for (const match of allMatches) {
             consumedLocalPaths.add(path.resolve(match.filePath));
           }
 
+          let effectiveRemote = remote;
+          let metadataHandledLocally = false;
+          let metadataSyncState = "synced";
+          if (isMetadataOnlyRemotePost(effectiveRemote)) {
+            if (existingLocal) {
+              const lastMutationMs =
+                lastRemoteMutationMsByPost.get(
+                  `${siteUrl}\0${String(effectiveRemote.id)}`,
+                ) ?? 0;
+              if (
+                lastMutationMs > 0 &&
+                lastMutationMs > (siteCtx.fetchedAtMs ?? 0)
+              ) {
+                metadataHandledLocally = true;
+                metadataSyncState = "synced";
+              } else {
+                const metaCmp = compareLocalAgainstMetadataSummary(
+                  existingLocal,
+                  effectiveRemote,
+                );
+                if (metaCmp.needsHydrate) {
+                  try {
+                    effectiveRemote = await siteCtx.client.getPost(
+                      effectiveRemote.id,
+                    );
+                  } catch {
+                    metadataHandledLocally = true;
+                    metadataSyncState = "modified";
+                  }
+                } else {
+                  metadataHandledLocally = true;
+                  metadataSyncState = metaCmp.syncState;
+                }
+              }
+            } else {
+              metadataHandledLocally = true;
+              metadataSyncState = "remote-only";
+            }
+          }
+
+          const enriched = enrichPost(effectiveRemote);
+          const working =
+            metadataHandledLocally && existingLocal
+              ? {
+                  ...enriched,
+                  body: existingLocal.body ?? "",
+                  bibliography: existingLocal.bibliography ?? "",
+                  citationStyle: normalizeCitationStyle(
+                    existingLocal.citationStyle,
+                  ),
+                  metadataOnly: false,
+                }
+              : effectiveWorkingPost(enriched);
+
           let localFilePath = existingLocal?.filePath ?? null;
           let localFilename = existingLocal?.filename ?? null;
           let syncState = "remote-only";
 
-          if (existingLocal) {
+          if (metadataHandledLocally) {
+            syncState = metadataSyncState;
+          } else if (existingLocal) {
             const cmp = computeLocalSyncStateAgainstWorking(
               existingLocal,
               working,
@@ -5889,7 +6273,7 @@ function registerIpcHandlers() {
                 syncState = "modified";
               }
             }
-          } else {
+          } else if (!enriched.metadataOnly) {
             try {
               const targetPath = buildSafePullPath(
                 siteCtx.workspaceDir,
@@ -5928,14 +6312,17 @@ function registerIpcHandlers() {
 
           const hasDraft = Boolean(
             isLivePostStatus(enriched.status) &&
-              (enriched.draft || syncState === "modified"),
+              (enriched.draft ||
+                enriched.hasDraft === true ||
+                syncState === "modified"),
           );
           const draftUpdatedAt = isLivePostStatus(enriched.status)
             ? (enriched.draft?.updatedAt ??
+              enriched.draftUpdatedAt ??
               (hasDraft ? effectiveUpdatedAt : null))
             : null;
           const effectiveBody =
-            syncState === "modified"
+            syncState === "modified" || (metadataHandledLocally && existingLocal)
               ? (existingLocal?.body ?? working.body)
               : working.body;
           const hasPendingLocalImages = await hasExistingLocalImages(
@@ -5945,7 +6332,7 @@ function registerIpcHandlers() {
           );
           const binding = buildSiteBindingFromRemote(
             siteCtx.site,
-            remote,
+            effectiveRemote,
             syncState,
             false,
           );
@@ -5970,11 +6357,11 @@ function registerIpcHandlers() {
                 ? (existingLocal?.tags ?? working.tags)
                 : working.tags,
             bibliography:
-              syncState === "modified"
+              syncState === "modified" || (metadataHandledLocally && existingLocal)
                 ? (existingLocal?.bibliography ?? working.bibliography ?? "")
                 : (working.bibliography ?? ""),
             citationStyle: normalizeCitationStyle(
-              syncState === "modified"
+              syncState === "modified" || (metadataHandledLocally && existingLocal)
                 ? (existingLocal?.citationStyle ?? working.citationStyle)
                 : working.citationStyle,
             ),
@@ -5983,11 +6370,12 @@ function registerIpcHandlers() {
             draftUpdatedAt,
             updatedAt: effectiveUpdatedAt,
             publishedAt: enriched.publishedAt,
-            key: `site:${siteUrl}::${remote.id ?? remote.slug}`,
+            key: `site:${siteUrl}::${effectiveRemote.id ?? effectiveRemote.slug}`,
             localFilePath,
             localFilename,
             syncState,
             hasPendingLocalImages,
+            metadataOnly: Boolean(metadataHandledLocally && !existingLocal),
           };
         }),
       );
@@ -6167,6 +6555,35 @@ function registerIpcHandlers() {
       siteStatuses,
       workspaceDir: localWorkspaceDir,
     };
+  }
+
+  ipcMain.handle("posts:list", async (_event, options) => {
+    if (options?.localOnly) {
+      return executeListPosts(options);
+    }
+    if (options?.forceRefresh) {
+      if (inFlightFullPostsListPromise) {
+        await inFlightFullPostsListPromise.catch(() => {});
+      }
+      blogRemoteListCache.clear();
+      const freshRun = executeListPosts(options).finally(() => {
+        if (inFlightFullPostsListPromise === freshRun) {
+          inFlightFullPostsListPromise = null;
+        }
+      });
+      inFlightFullPostsListPromise = freshRun;
+      return freshRun;
+    }
+    if (inFlightFullPostsListPromise) {
+      return inFlightFullPostsListPromise;
+    }
+    const run = executeListPosts(options).finally(() => {
+      if (inFlightFullPostsListPromise === run) {
+        inFlightFullPostsListPromise = null;
+      }
+    });
+    inFlightFullPostsListPromise = run;
+    return run;
   });
 
   ipcMain.handle("posts:get", async (_event, input) => {
@@ -6581,6 +6998,9 @@ function registerIpcHandlers() {
             }
 
             const enriched = enrichPost(saved);
+            recordRemoteMutation(siteUrl, enriched.id, {
+              invalidateCount: !existingPostId,
+            });
             const binding = buildSiteBindingFromRemote(
               siteMeta,
               enriched,
@@ -6937,6 +7357,7 @@ function registerIpcHandlers() {
                   otherBinding.postId,
                   alignPayload,
                 );
+                recordRemoteMutation(otherUrl, otherBinding.postId);
                 const enrichedOther = enrichPost(updatedOther);
                 if (normalizeSharedSlug(enrichedOther.slug) !== finalSlug) {
                   unsupportedSlugSyncKeys.add(
@@ -8235,6 +8656,9 @@ function registerIpcHandlers() {
               saved = updated.post;
             }
             const enriched = enrichPost(saved);
+            recordRemoteMutation(siteUrl, enriched.id, {
+              invalidateCount: item.mode === "create-draft",
+            });
             const working = effectiveWorkingPost(enriched);
             const isLiveDraftUpdate =
               item.mode === "update" && isLivePostStatus(item.status);
@@ -9097,6 +9521,8 @@ function registerIpcHandlers() {
         );
         if (isWechatSiteUrl(siteUrl)) {
           invalidateWechatListCache(siteUrl);
+        } else {
+          recordRemoteMutation(siteUrl, postId, { invalidateCount: true });
         }
         recordArchivedPostKey(siteUrl, postId);
       } catch (error) {
@@ -9175,6 +9601,7 @@ function registerIpcHandlers() {
         const saved = await saveOrDropStagedDraft(client, postId, payload, {
           skipSummaryOnlyDraft: unsupportedDraftSummarySites.has(conn.baseUrl),
         });
+        recordRemoteMutation(conn.baseUrl, postId);
         const enriched = enrichPost(saved);
         const { effectiveWorking: working, summaryUnsupported } =
           reconcileDraftSummaryResult(
@@ -9258,6 +9685,7 @@ function registerIpcHandlers() {
           ? await assertPathInWorkspaceRoot(input.localFilePath)
           : null;
         const saved = await client.discardPostDraft(postId);
+        recordRemoteMutation(conn.baseUrl, postId);
         const enriched = enrichPost(saved);
         const targetLocalPath =
           validatedLocalPath ||
@@ -9370,6 +9798,9 @@ function registerIpcHandlers() {
         }
 
         const enriched = enrichPost(saved);
+        recordRemoteMutation(conn.baseUrl, enriched.id, {
+          invalidateCount: !postId,
+        });
         const targetLocalPath =
           validatedLocalPath ||
           buildSafePullPath(
@@ -9432,6 +9863,8 @@ function registerIpcHandlers() {
       const result = await client.archivePost(postId);
       if (isWechatSiteUrl(conn.baseUrl)) {
         invalidateWechatListCache(conn.baseUrl);
+      } else {
+        recordRemoteMutation(conn.baseUrl, postId, { invalidateCount: true });
       }
       recordArchivedPostKey(conn.baseUrl, postId);
       if (localFilePath) {

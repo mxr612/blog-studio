@@ -1936,4 +1936,112 @@ describe("HTTP client", () => {
     });
     expect(staticUpserted.config.sites[siteUrl]?.username).toBeUndefined();
   });
+
+  it("supports ?fields=summary, ETag/304 conditional responses, request timeouts, and manifest.postCount fast-path", async () => {
+    const seenUrls: string[] = [];
+    const seenSignals: Array<boolean> = [];
+    const seenIfNoneMatch: Array<string | undefined> = [];
+    let manifestReturnsCount = true;
+
+    const client = createPostsClient({
+      baseUrl: "https://blog.example.com",
+      token: "tok",
+      fetchImpl: async (input, init = {}) => {
+        const u = new URL(String(input));
+        seenUrls.push(`${u.pathname}${u.search}`);
+        seenSignals.push(Boolean(init.signal));
+        const headers = (init.headers ?? {}) as Record<string, string>;
+        seenIfNoneMatch.push(headers["If-None-Match"]);
+
+        if (u.pathname === "/api/admin/cli/manifest") {
+          return new Response(
+            JSON.stringify({
+              version: "3.5.0",
+              protocolVersion: 3,
+              minCliVersion: "3.0.0",
+              features: { posts: true, comments: false, links: false },
+              capabilities: ["posts.read"],
+              bundleSha256: "",
+              skillSha256: "",
+              files: [],
+              ...(manifestReturnsCount ? { postCount: 149 } : {}),
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.pathname === "/api/admin/posts") {
+          if (headers["If-None-Match"] === 'W/"abc123"') {
+            return new Response(null, {
+              status: 304,
+              headers: {
+                etag: 'W/"abc123"',
+                "x-blog-studio-cli-version": "3.5.0",
+                "x-blog-studio-protocol-version": "3",
+              },
+            });
+          }
+          return new Response(
+            JSON.stringify([
+              {
+                id: "65f1a2b3c4d5e6f708192021",
+                slug: "hello",
+                title: "Hello",
+                summary: "Sum",
+                status: "published",
+                excludeFromRss: false,
+                tags: [],
+                publishedAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+                publicPath: "/blog/hello",
+                translationStatus: "missing",
+                hasDraft: false,
+                draftUpdatedAt: null,
+                metadataOnly: true,
+              },
+            ]),
+            {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                etag: 'W/"abc123"',
+              },
+            },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    // Fast path: manifest.postCount avoids calling /api/admin/posts entirely (even with includePostCount: false)
+    const fast = await verifyAdminConnection(client, { includePostCount: false });
+    expect(fast.postCount).toBe(149);
+    expect(seenUrls).toEqual(["/api/admin/cli/manifest"]);
+    expect(seenSignals.every(Boolean)).toBe(true);
+
+    // Fallback when manifest lacks postCount uses ?fields=summary
+    seenUrls.length = 0;
+    manifestReturnsCount = false;
+    const fallback = await verifyAdminConnection(client);
+    expect(fallback.postCount).toBe(1);
+    expect(seenUrls).toEqual([
+      "/api/admin/cli/manifest",
+      "/api/admin/posts?fields=summary",
+    ]);
+
+    // listPostsWithMeta supports 200 + ETag and 304 Not Modified
+    const first = await client.listPostsWithMeta({ summary: true });
+    expect(first.notModified).toBe(false);
+    expect(first.etag).toBe('W/"abc123"');
+    expect(first.posts).toHaveLength(1);
+
+    const second = await client.listPostsWithMeta({
+      summary: true,
+      ifNoneMatch: first.etag,
+    });
+    expect(second.notModified).toBe(true);
+    expect(second.etag).toBe('W/"abc123"');
+    expect(second.posts).toBeNull();
+    expect(seenIfNoneMatch.at(-1)).toBe('W/"abc123"');
+    expect(client.serverVersionInfo()?.cliVersion).toBe("3.5.0");
+  });
 });

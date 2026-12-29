@@ -27,20 +27,26 @@ final class BlogApiResponse
      */
     public function emit(): void
     {
+        $isNoBodyStatus = $this->status === 304 || $this->status === 204;
         if (!headers_sent()) {
             http_response_code($this->status);
             $hasContentLength = false;
             foreach ($this->headers as $name => $value) {
                 if (strcasecmp($name, 'Content-Length') === 0) {
+                    if ($isNoBodyStatus) {
+                        continue;
+                    }
                     $hasContentLength = true;
                 }
                 header($name . ': ' . $value, true);
             }
-            if (!$hasContentLength) {
+            if (!$hasContentLength && !$isNoBodyStatus) {
                 header('Content-Length: ' . strlen($this->body), true);
             }
         }
-        echo $this->body;
+        if (!$isNoBodyStatus) {
+            echo $this->body;
+        }
 
         if ($this->afterSend !== null) {
             if (PHP_SAPI !== 'cli') {

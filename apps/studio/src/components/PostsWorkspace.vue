@@ -2097,6 +2097,42 @@ const hasPendingDrafts = computed(() =>
   }),
 );
 
+// Only blog targets are auto-synced by `posts:list`; ignoring WeChat-only
+// unbound targets prevents 30s polling storms on posts waiting for manual WeChat sync.
+const hasPendingBlogDrafts = computed(() =>
+  hasPendingDraftItems({
+    hasActiveDoc: hasActiveDoc.value,
+    activeBody: draft.body,
+    activeHasRemoteBinding:
+      draft.siteBindings.some((b) => !isWechatSiteUrl(b.siteUrl)) ||
+      draft.targetSites.some((u) => !isWechatSiteUrl(u)),
+    posts: posts.value.map((p) => {
+      const blogBindings = (p.siteBindings ?? []).filter(
+        (b) => !isWechatSiteUrl(b.siteUrl),
+      );
+      const blogTargets = (p.targetSites ?? []).filter(
+        (u) => !isWechatSiteUrl(u),
+      );
+      const boundBlogUrls = new Set(blogBindings.map((b) => b.siteUrl));
+      const blogModified =
+        blogBindings.some((b) => b.syncState === "modified") ||
+        blogTargets.some((u) => !boundBlogUrls.has(u));
+      const effectiveSyncState =
+        blogBindings.length === 0
+          ? p.syncState
+          : blogModified
+            ? "modified"
+            : "synced";
+      return {
+        status: p.status,
+        syncState: effectiveSyncState,
+        hasPendingLocalImages: p.hasPendingLocalImages,
+        hasRemoteBinding: blogBindings.length > 0 || blogTargets.length > 0,
+      };
+    }),
+  }),
+);
+
 const activeListPost = computed(() => {
   if (!hasActiveDoc.value) return null;
   return (
@@ -4465,16 +4501,26 @@ async function resolvePublishTarget(
       // Fallback to item snapshot
     }
   }
+  const blogTargetBinding =
+    item.siteBindings.find((b) => !isWechatSiteUrl(b.siteUrl)) ?? null;
+  const fetchSiteUrl =
+    item.siteUrl && !isWechatSiteUrl(item.siteUrl)
+      ? item.siteUrl
+      : blogTargetBinding?.siteUrl ?? item.siteUrl;
+  const fetchPostId =
+    item.siteUrl && !isWechatSiteUrl(item.siteUrl) && item.id
+      ? item.id
+      : blogTargetBinding?.postId ?? item.id;
   if (
-    item.id &&
-    item.siteUrl &&
-    item.siteBindings.length <= 1 &&
-    remoteOkForSite(item.siteUrl)
+    fetchPostId &&
+    fetchSiteUrl &&
+    (item.siteBindings.length <= 1 || Boolean(item.metadataOnly)) &&
+    remoteOkForSite(fetchSiteUrl)
   ) {
     try {
       const fresh = await window.studio.getPost({
-        siteUrl: item.siteUrl,
-        id: item.id,
+        siteUrl: fetchSiteUrl,
+        id: fetchPostId,
       });
       if (fresh) {
         const staged = isLiveStatus(fresh.status) ? fresh.draft : null;
@@ -4482,15 +4528,18 @@ async function resolvePublishTarget(
           isActive: false,
           docId: item.docId ?? fresh.docId ?? null,
           id: fresh.id ?? item.id,
-          siteUrl: item.siteUrl,
+          siteUrl: item.siteUrl ?? fetchSiteUrl,
           targetSites: resolveEffectiveTargetSites({
             targetSites: item.targetSites,
             siteBindings: fresh.siteBindings ?? item.siteBindings,
-            siteUrl: item.siteUrl,
+            siteUrl: fetchSiteUrl,
           }),
-          siteBindings: (fresh.siteBindings ?? item.siteBindings ?? []).map((b) => ({
-            ...b,
-          })),
+          siteBindings:
+            item.siteBindings.length > 1
+              ? item.siteBindings.map((b) => ({ ...b }))
+              : (fresh.siteBindings ?? item.siteBindings ?? []).map((b) => ({
+                  ...b,
+                })),
           title: staged ? staged.title : (fresh.title ?? ""),
           summary:
             staged && typeof staged.summary === "string"
@@ -5753,21 +5802,32 @@ async function fetchItemForEditing(
     }
   }
 
+  const blogTargetBinding =
+    item.siteBindings.find((b) => !isWechatSiteUrl(b.siteUrl)) ?? null;
+  const fetchSiteUrl =
+    item.siteUrl && !isWechatSiteUrl(item.siteUrl)
+      ? item.siteUrl
+      : blogTargetBinding?.siteUrl ?? item.siteUrl;
+  const fetchPostId =
+    item.siteUrl && !isWechatSiteUrl(item.siteUrl) && item.id
+      ? item.id
+      : blogTargetBinding?.postId ?? item.id;
   if (
-    item.id &&
-    item.siteUrl &&
-    item.siteBindings.length <= 1 &&
-    remoteOkForSite(item.siteUrl)
+    fetchPostId &&
+    fetchSiteUrl &&
+    (item.siteBindings.length <= 1 || Boolean(item.metadataOnly)) &&
+    remoteOkForSite(fetchSiteUrl)
   ) {
     try {
       const fresh = await window.studio.getPost({
-        siteUrl: item.siteUrl,
-        id: item.id,
+        siteUrl: fetchSiteUrl,
+        id: fetchPostId,
       });
       if (fresh) {
         return {
           ...item,
           ...fresh,
+          siteUrl: item.siteUrl ?? fetchSiteUrl,
           docId: item.docId ?? fresh.docId ?? null,
           targetSites: resolveEffectiveTargetSites({
             targetSites: [
@@ -5775,8 +5835,12 @@ async function fetchItemForEditing(
               ...(fresh.targetSites ?? []),
             ],
             siteBindings: fresh.siteBindings ?? item.siteBindings,
-            siteUrl: item.siteUrl,
+            siteUrl: fetchSiteUrl,
           }),
+          siteBindings:
+            item.siteBindings.length > 1
+              ? item.siteBindings.map((b) => ({ ...b }))
+              : (fresh.siteBindings ?? item.siteBindings),
         };
       }
     } catch {
@@ -6416,35 +6480,46 @@ async function syncWechatDraftsNow(opts?: {
   return run;
 }
 
-async function flushAndSyncNow() {
-  await waitForPendingSiteOps();
-  await flushAutoSave();
-  if (
-    shouldSyncActiveDocOnFlush({
-      hasActiveDoc: hasActiveDoc.value,
-      status: draft.status,
-      id: draft.id,
-      body: draft.body,
-      localFilePath: draft.localFilePath,
-      hasRemoteBinding:
-        draft.siteBindings.length > 0 || draft.targetSites.length > 0,
-      syncPending: syncPending.value,
-      isBlankNewDraft:
-        draft.status === "draft" &&
-        !draft.id &&
-        draft.targetSites.length === 0 &&
-        isBlankDraft(draft),
-      activeItemSyncState: activeListPost.value?.syncState ?? null,
-      activeItemHasPendingLocalImages:
-        activeListPost.value?.hasPendingLocalImages,
-    })
-  ) {
-    await syncCurrentDraft({ silent: false });
-  }
-  if (getEligibleWechatAutoSyncSiteUrls().length > 0) {
-    await syncWechatDraftsNow({ silent: false });
-  }
-  await refreshList(true, true);
+const FOCUS_SYNC_COOLDOWN_MS = 15_000;
+let flushInFlight: Promise<void> | null = null;
+let lastFocusSyncAtMs = 0;
+
+function flushAndSyncNow(): Promise<void> {
+  if (flushInFlight) return flushInFlight;
+  const run = (async () => {
+    await waitForPendingSiteOps();
+    await flushAutoSave();
+    if (
+      shouldSyncActiveDocOnFlush({
+        hasActiveDoc: hasActiveDoc.value,
+        status: draft.status,
+        id: draft.id,
+        body: draft.body,
+        localFilePath: draft.localFilePath,
+        hasRemoteBinding:
+          draft.siteBindings.length > 0 || draft.targetSites.length > 0,
+        syncPending: syncPending.value,
+        isBlankNewDraft:
+          draft.status === "draft" &&
+          !draft.id &&
+          draft.targetSites.length === 0 &&
+          isBlankDraft(draft),
+        activeItemSyncState: activeListPost.value?.syncState ?? null,
+        activeItemHasPendingLocalImages:
+          activeListPost.value?.hasPendingLocalImages,
+      })
+    ) {
+      await syncCurrentDraft({ silent: false });
+    }
+    if (getEligibleWechatAutoSyncSiteUrls().length > 0) {
+      await syncWechatDraftsNow({ silent: false });
+    }
+    await refreshList(true, true);
+  })().finally(() => {
+    if (flushInFlight === run) flushInFlight = null;
+  });
+  flushInFlight = run;
+  return run;
 }
 
 async function discardPublishedDraft(
@@ -7202,7 +7277,11 @@ watch(
 const unsubscribers: (() => void)[] = [];
 
 function onWindowFocus() {
-  void flushAndSyncNow();
+  const now = Date.now();
+  if (now - lastFocusSyncAtMs >= FOCUS_SYNC_COOLDOWN_MS) {
+    lastFocusSyncAtMs = now;
+    void flushAndSyncNow();
+  }
   if (hasActiveDoc.value && zoteroBinding.value) {
     void syncActiveZotero({ manual: false });
   }
@@ -7330,10 +7409,18 @@ onMounted(() => {
     nowMs.value = Date.now();
   }, 30000);
   reconnectTimer = setInterval(() => {
-    if (hasPendingDrafts.value) {
+    if (
+      flushInFlight ||
+      pushingRemote.value ||
+      syncingDraft.value ||
+      loading.value
+    ) {
+      return;
+    }
+    if (!remoteOk.value || hasPendingBlogDrafts.value) {
       void flushAndSyncNow();
     }
-  }, 15000);
+  }, 30000);
 
   unsubscribers.push(
     () => window.removeEventListener("focus", onWindowFocus),

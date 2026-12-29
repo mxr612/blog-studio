@@ -2,9 +2,13 @@ import { describe, expect, test } from "vitest";
 import { computePostSyncHash } from "@mxr612/blog-cli/frontmatter";
 import {
   canFastForwardLocalForBindings,
+  compareLocalAgainstMetadataSummary,
   computeLocalSyncStateAgainstWorking,
   isLocalFileUntouchedSinceSync,
+  isMetadataOnlyRemotePost,
+  isRemoteSnapshotStale,
   orderRecordBindingsBlogFirst,
+  remoteEffectiveUpdatedAt,
   shouldPreferLocalContent,
 } from "../electron/post-sync-compare.mjs";
 
@@ -450,5 +454,143 @@ describe("multi-site blog+WeChat fast-forward helpers", () => {
         isWechatFn: isWechat,
       }),
     ).toBe(true);
+  });
+});
+
+describe("metadata summary and stale-snapshot guards", () => {
+  test("detects metadataOnly summaries and selects draft timestamp when live with draft", () => {
+    expect(
+      isMetadataOnlyRemotePost({ id: "1", title: "a", metadataOnly: true }),
+    ).toBe(true);
+    expect(isMetadataOnlyRemotePost({ id: "1", title: "a" })).toBe(true);
+    expect(isMetadataOnlyRemotePost({ id: "1", title: "a", body: "" })).toBe(
+      false,
+    );
+
+    expect(
+      remoteEffectiveUpdatedAt({
+        status: "published",
+        hasDraft: true,
+        draftUpdatedAt: "2026-12-29T20:40:00.000Z",
+        updatedAt: "2026-12-29T20:30:00.000Z",
+      }),
+    ).toBe("2026-12-29T20:40:00.000Z");
+    expect(
+      remoteEffectiveUpdatedAt({
+        status: "published",
+        hasDraft: false,
+        draftUpdatedAt: "2026-12-29T20:40:00.000Z",
+        updatedAt: "2026-12-29T20:30:00.000Z",
+      }),
+    ).toBe("2026-12-29T20:30:00.000Z");
+  });
+
+  test("isRemoteSnapshotStale catches post-fetch mutations, newer lastSyncedAt, and older remote updatedAt", () => {
+    const baseRemote = {
+      status: "draft",
+      updatedAt: "2026-12-29T20:38:00.000Z",
+    };
+    const fetchedAtMs = Date.parse("2026-12-29T20:39:00.000Z");
+
+    expect(
+      isRemoteSnapshotStale({
+        remote: baseRemote,
+        cachedBinding: {
+          updatedAt: "2026-12-29T20:38:00.000Z",
+          lastSyncedAt: "2026-12-29T20:38:05.000Z",
+        },
+        fetchedAtMs,
+        lastMutationMs: 0,
+      }),
+    ).toBe(false);
+
+    expect(
+      isRemoteSnapshotStale({
+        remote: baseRemote,
+        cachedBinding: {
+          updatedAt: "2026-12-29T20:38:00.000Z",
+          lastSyncedAt: "2026-12-29T20:38:05.000Z",
+        },
+        fetchedAtMs,
+        lastMutationMs: Date.parse("2026-12-29T20:39:25.000Z"),
+      }),
+    ).toBe(true);
+
+    expect(
+      isRemoteSnapshotStale({
+        remote: baseRemote,
+        cachedBinding: {
+          updatedAt: "2026-12-29T20:39:25.000Z",
+          lastSyncedAt: "2026-12-29T20:39:26.000Z",
+        },
+        fetchedAtMs,
+        lastMutationMs: 0,
+      }),
+    ).toBe(true);
+
+    expect(
+      isRemoteSnapshotStale({
+        remote: baseRemote,
+        cachedBinding: {
+          updatedAt: "2026-12-29T20:39:25.000Z",
+        },
+        fetchedAtMs,
+        lastMutationMs: 0,
+      }),
+    ).toBe(true);
+  });
+
+  test("compareLocalAgainstMetadataSummary avoids hydration when untouched and unchanged, hydrates when remote changed, protects local edits", () => {
+    const base = makeBaseDoc({ status: "published" });
+    const syncedHash = computePostSyncHash(base);
+    const untouched = { ...base, syncedHash };
+
+    expect(
+      compareLocalAgainstMetadataSummary(untouched, {
+        status: "published",
+        excludeFromRss: false,
+        title: base.title,
+        summary: base.summary,
+        tags: base.tags,
+        publishedAt: null,
+        hasDraft: false,
+        updatedAt: base.updatedAt,
+        metadataOnly: true,
+      }),
+    ).toEqual({ syncState: "synced", needsHydrate: false });
+
+    expect(
+      compareLocalAgainstMetadataSummary(untouched, {
+        status: "published",
+        excludeFromRss: false,
+        title: base.title,
+        summary: base.summary,
+        tags: base.tags,
+        publishedAt: null,
+        hasDraft: false,
+        updatedAt: "2026-12-09T10:20:00.000Z",
+        metadataOnly: true,
+      }),
+    ).toEqual({ syncState: "synced", needsHydrate: true });
+
+    const edited = {
+      ...base,
+      syncedHash,
+      body: "# 正文\n\n本地刚改。\n",
+      mtimeMs: Date.parse("2026-12-09T10:25:00.000Z"),
+    };
+    expect(
+      compareLocalAgainstMetadataSummary(edited, {
+        status: "published",
+        excludeFromRss: false,
+        title: base.title,
+        summary: base.summary,
+        tags: base.tags,
+        publishedAt: null,
+        hasDraft: false,
+        updatedAt: "2026-12-09T10:20:00.000Z",
+        metadataOnly: true,
+      }),
+    ).toEqual({ syncState: "modified", needsHydrate: false });
   });
 });

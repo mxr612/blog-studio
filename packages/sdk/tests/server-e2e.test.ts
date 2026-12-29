@@ -1336,4 +1336,207 @@ describe("Protocol v3 server E2E (MemoryBlogStore)", () => {
     );
     expect(afterRotate.status).toBe(401);
   });
+
+  it("exposes manifest.postCount, lightweight ?fields=summary, and ETag/304 conditional responses", async () => {
+    const store = new MemoryBlogStore();
+    const countedCalls = { value: 0 };
+    const countedStore = Object.create(store) as MemoryBlogStore & {
+      countAdminPosts: () => Promise<number>;
+    };
+    countedStore.countAdminPosts = async () => {
+      countedCalls.value += 1;
+      return (await store.listAdminPosts()).length;
+    };
+
+    const server = createBlogServer({
+      store: countedStore,
+      auth: {
+        username: "admin",
+        apiToken: "bearer-summary-token",
+        sessionSecret: "summary-secret",
+      },
+    });
+
+    const createRes = await server.handle(
+      new Request("https://example.com/api/admin/posts", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer bearer-summary-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "中文标题",
+          summary: "简洁摘要",
+          body: "# 中文正文",
+          status: "published",
+          tags: ["ops"],
+          sourceLocale: "zh",
+          translations: {
+            en: {
+              title: "English Summary Title",
+              summary: "English summary",
+              body: "# English body",
+              source: "ai",
+              status: "ready",
+              contentHash: "old-hash",
+              updatedAt: "2026-12-20T00:00:00.000Z",
+            },
+            zh: {
+              title: "中文标题",
+              summary: "简洁摘要",
+              body: "# 中文正文",
+              source: "author",
+              status: "ready",
+              contentHash: "new-hash",
+              updatedAt: "2026-12-21T00:00:00.000Z",
+            },
+          },
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { id: string };
+
+    // Update source content without updating the English translation so it becomes out of date
+    const updateRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}`, {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer bearer-summary-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "中文标题（已改）",
+          summary: "简洁摘要",
+          body: "# 中文正文（更新）",
+          status: "published",
+          tags: ["ops"],
+        }),
+      }),
+    );
+    expect(updateRes.status).toBe(200);
+
+    const draftRes = await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/draft`, {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer bearer-summary-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "中文标题（修订）",
+          body: "# 修订正文",
+          tags: ["ops"],
+        }),
+      }),
+    );
+    expect(draftRes.status).toBe(200);
+
+    // manifest.postCount uses countAdminPosts() when provided
+    const manifestRes = await server.handle(
+      new Request("https://example.com/api/admin/cli/manifest", {
+        headers: { authorization: "Bearer bearer-summary-token" },
+      }),
+    );
+    expect(manifestRes.status).toBe(200);
+    const manifest = (await manifestRes.json()) as { postCount?: number };
+    expect(manifest.postCount).toBe(1);
+    expect(countedCalls.value).toBe(1);
+
+    // Fallback to listAdminPosts().length when countAdminPosts is absent
+    const fallbackServer = createBlogServer({
+      store,
+      auth: {
+        username: "admin",
+        apiToken: "bearer-summary-token",
+        sessionSecret: "summary-secret",
+      },
+    });
+    const fallbackManifest = (await (
+      await fallbackServer.handle(
+        new Request("https://example.com/api/admin/cli/manifest", {
+          headers: { authorization: "Bearer bearer-summary-token" },
+        }),
+      )
+    ).json()) as { postCount?: number };
+    expect(fallbackManifest.postCount).toBe(1);
+
+    // Omitted when posts feature disabled
+    const disabledServer = createBlogServer({
+      store,
+      features: { posts: false, comments: true, links: true },
+      auth: {
+        username: "admin",
+        apiToken: "bearer-summary-token",
+        sessionSecret: "summary-secret",
+      },
+    });
+    const disabledManifest = (await (
+      await disabledServer.handle(
+        new Request("https://example.com/api/admin/cli/manifest", {
+          headers: { authorization: "Bearer bearer-summary-token" },
+        }),
+      )
+    ).json()) as Record<string, unknown>;
+    expect("postCount" in disabledManifest).toBe(false);
+
+    // ?fields=summary strips body/translations/draft and includes computed metadata
+    const summaryRes = await server.handle(
+      new Request("https://example.com/api/admin/posts?fields=summary", {
+        headers: { authorization: "Bearer bearer-summary-token" },
+      }),
+    );
+    expect(summaryRes.status).toBe(200);
+    const etag = summaryRes.headers.get("etag");
+    expect(etag?.startsWith('W/"')).toBe(true);
+    const summaries = (await summaryRes.json()) as Array<Record<string, unknown>>;
+    expect(summaries).toHaveLength(1);
+    const item = summaries[0]!;
+    expect(item.metadataOnly).toBe(true);
+    expect(item.hasDraft).toBe(true);
+    expect(typeof item.draftUpdatedAt).toBe("string");
+    expect(item.translationStatus).toBe("ready (out of date)");
+    expect(String(item.publicPath)).toContain("english-summary-title");
+    expect("body" in item).toBe(false);
+    expect("translations" in item).toBe(false);
+    expect("draft" in item).toBe(false);
+
+    // Matching If-None-Match returns 304 empty body + protocol headers + sliding Set-Cookie
+    const agedTs = Date.now() - 25 * 60 * 60 * 1000;
+    const agedCookie = createSessionToken("admin", "summary-secret", agedTs);
+    const notModRes = await server.handle(
+      new Request("https://example.com/api/admin/posts?fields=summary", {
+        headers: {
+          cookie: `admin_session=${encodeURIComponent(agedCookie)}`,
+          "if-none-match": etag!,
+        },
+      }),
+    );
+    expect(notModRes.status).toBe(304);
+    expect(await notModRes.text()).toBe("");
+    expect(notModRes.headers.get("etag")).toBe(etag);
+    expect(notModRes.headers.get("cache-control")).toBe("no-store");
+    expect(notModRes.headers.get("x-blog-studio-protocol-version")).toBe("3");
+    expect(notModRes.headers.get("set-cookie")).toContain("admin_session=");
+
+    // Mutating the post changes ETag and returns 200
+    await server.handle(
+      new Request(`https://example.com/api/admin/posts/${created.id}/draft`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer bearer-summary-token" },
+      }),
+    );
+    const afterRes = await server.handle(
+      new Request("https://example.com/api/admin/posts?fields=summary", {
+        headers: {
+          authorization: "Bearer bearer-summary-token",
+          "if-none-match": etag!,
+        },
+      }),
+    );
+    expect(afterRes.status).toBe(200);
+    expect(afterRes.headers.get("etag")).not.toBe(etag);
+    const afterItems = (await afterRes.json()) as Array<{ hasDraft: boolean }>;
+    expect(afterItems[0]?.hasDraft).toBe(false);
+  });
 });

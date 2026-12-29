@@ -1252,9 +1252,10 @@ function hasStagedDraft(post) {
   return Boolean(
     post &&
     isLivePostStatus(post.status) &&
-    post.draft &&
-    typeof post.draft === "object" &&
-    !Array.isArray(post.draft),
+    (/** @type {any} */ (post).hasDraft === true ||
+      (post.draft &&
+        typeof post.draft === "object" &&
+        !Array.isArray(post.draft))),
   );
 }
 
@@ -1406,9 +1407,16 @@ function enrichPost(post) {
  */
 function summarizePostItem(post) {
   const hasDraft = hasStagedDraft(post);
-  const explicitHttpPublicPath =
-    typeof post.publicPath === "string" && /^https?:\/\//i.test(post.publicPath)
+  const explicitPublicPath =
+    typeof post.publicPath === "string" &&
+    (/^https?:\/\//i.test(post.publicPath) ||
+      (isLivePostStatus(post.status) && post.publicPath.startsWith("/")))
       ? post.publicPath
+      : "";
+  const precomputedTranslationStatus =
+    typeof /** @type {any} */ (post).translationStatus === "string" &&
+    /** @type {any} */ (post).translationStatus
+      ? /** @type {any} */ (post).translationStatus
       : "";
   return {
     id: post.id,
@@ -1422,11 +1430,13 @@ function summarizePostItem(post) {
     createdAt: post.createdAt,
     updatedAt: post.updatedAt,
     hasDraft,
-    draftUpdatedAt: hasDraft ? (post.draft?.updatedAt ?? null) : null,
+    draftUpdatedAt: hasDraft
+      ? (post.draft?.updatedAt ?? /** @type {any} */ (post).draftUpdatedAt ?? null)
+      : null,
     sourceLocale: post.sourceLocale ?? null,
-    translationStatus: translationStatusOf(post),
+    translationStatus: precomputedTranslationStatus || translationStatusOf(post),
     publicPath:
-      explicitHttpPublicPath ||
+      explicitPublicPath ||
       (isLivePostStatus(post.status) ? publicPostPath(post) : ""),
     ...(/** @type {any} */ (post).wechatMeta
       ? { wechatMeta: /** @type {any} */ (post).wechatMeta }
@@ -5382,7 +5392,9 @@ export async function runCli(argv, io = {}) {
           : undefined;
 
       const excludeFromRssFilter = readOptionalExcludeFromRssFlag(flags);
-      const allPosts = await client.listPosts();
+      const allPosts = searchFilter
+        ? await client.listPosts()
+        : await client.listPosts({ summary: true });
       const filtered = allPosts.filter((post) => {
         if (
           statusSet &&

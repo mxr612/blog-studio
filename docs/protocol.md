@@ -34,6 +34,7 @@ Clients check both prefixes using `readProtocolHeader` (`@mxr612/blog-cli/brand`
   - `version`, `protocolVersion`, `minCliVersion`
   - `features`: `{ posts: boolean, comments: boolean, links: boolean }`
   - `capabilities`: feature-filtered capability identifiers (`posts.*`, `comments.*`, `links.*`, `cli.*`, plus host-optional `backups.*`)
+  - `postCount` (optional number, present when `features.posts` is enabled; equals total admin post count so clients can verify connectivity and display counts without downloading `/api/admin/posts`)
   - `bundleSha256`, `skillSha256`, `files` (empty when CLI self-update bundles are not hosted)
 - `GET /api/admin/cli/bundle` returns the signed bundle payload or `501` if unhosted (optional in the TypeScript SDK via `cliBundle.files`; always `501` in the PHP SDK).
 - Disabled modules return `404`:
@@ -55,7 +56,9 @@ Clients check both prefixes using `readProtocolHeader` (`@mxr612/blog-cli/brand`
   - `GET /api/posts` (`?page=&locale=`): paginated list of published posts.
   - `GET /api/posts/:slug` (`?locale=`): single live post with localized fields and host-rendered `body`.
 - **Admin Endpoints** (`posts` feature):
-  - `GET /api/admin/posts`, `POST /api/admin/posts`
+  - `GET /api/admin/posts` (supports optional `?fields=summary` and conditional `ETag` / `If-None-Match`), `POST /api/admin/posts`
+    - `?fields=summary`: omits `body`, `translations`, and `draft` bodies; returns metadata fields (`id`, `sourceId`, `slug`, `title`, `summary`, `status`, `excludeFromRss`, `tags`, `publishedAt`, `createdAt`, `updatedAt`, `contentUpdatedAt`, `sourceLocale`) plus server-computed `publicPath`, `translationStatus`, `hasDraft`, `draftUpdatedAt`, and `metadataOnly: true`.
+    - `ETag` (`W/"<sha256-prefix>"`): emitted on both full and summary responses. When a request sends a matching `If-None-Match` header, the server returns `304 Not Modified` with an empty body while preserving `ETag`, `Cache-Control: no-store`, protocol headers, and sliding session cookie refresh.
   - `GET /api/admin/posts/:id`, `PUT /api/admin/posts/:id`, `DELETE /api/admin/posts/:id` (archives)
   - `PUT /api/admin/posts/:id/draft`: saves `draft` revision on live posts without modifying published content; automatically clears `draft` to `null` if normalized fields match published state.
   - `DELETE /api/admin/posts/:id/draft`: discards staged draft.

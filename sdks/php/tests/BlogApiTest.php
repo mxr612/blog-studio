@@ -1106,4 +1106,163 @@ final class BlogApiTest extends TestCase
         ]);
         self::assertSame(401, $rejectedRes->status);
     }
+
+    public function testManifestPostCountAndSummaryEtag304(): void
+    {
+        $token = 'bearer-secret-token-123456';
+        $authHeader = ['HTTP_AUTHORIZATION' => 'Bearer ' . $token];
+
+        $created = $this->router->handle(
+            ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/admin/posts'] + $authHeader,
+            [],
+            [],
+            json_encode([
+                'title' => '中文标题',
+                'summary' => '摘要内容',
+                'body' => '# 正文内容',
+                'status' => 'published',
+                'tags' => ['ops'],
+                'sourceLocale' => 'zh',
+                'translations' => [
+                    'en' => [
+                        'title' => 'English Summary Title',
+                        'summary' => 'English summary',
+                        'body' => '# English body',
+                        'source' => 'ai',
+                        'status' => 'ready',
+                        'contentHash' => 'old-hash',
+                        'updatedAt' => '2026-12-20T00:00:00.000Z',
+                    ],
+                    'zh' => [
+                        'title' => '中文标题',
+                        'summary' => '摘要内容',
+                        'body' => '# 正文内容',
+                        'source' => 'author',
+                        'status' => 'ready',
+                        'contentHash' => 'new-hash',
+                        'updatedAt' => '2026-12-21T00:00:00.000Z',
+                    ],
+                ],
+            ]) ?: ''
+        );
+        self::assertSame(200, $created->status);
+        $post = json_decode($created->body, true);
+        $id = (string) ($post['id'] ?? '');
+
+        // Update source post without updating the English translation so it becomes out of date
+        $updated = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}"] + $authHeader,
+            [],
+            [],
+            json_encode([
+                'title' => '中文标题（已改）',
+                'summary' => '摘要内容',
+                'body' => '# 正文内容（更新）',
+                'status' => 'published',
+                'tags' => ['ops'],
+            ]) ?: ''
+        );
+        self::assertSame(200, $updated->status);
+
+        $draftRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'PUT', 'REQUEST_URI' => "/api/admin/posts/{$id}/draft"] + $authHeader,
+            [],
+            [],
+            json_encode([
+                'title' => '中文标题（修订）',
+                'body' => '# 修订正文',
+                'tags' => ['ops'],
+            ]) ?: ''
+        );
+        self::assertSame(200, $draftRes->status);
+
+        // Manifest includes postCount when posts feature is enabled
+        $manifestRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/cli/manifest'] + $authHeader
+        );
+        self::assertSame(200, $manifestRes->status);
+        $manifest = json_decode($manifestRes->body, true);
+        self::assertSame(1, $manifest['postCount'] ?? null);
+
+        // Summary list omits body, translations, draft and computes derived fields
+        $summaryRes = $this->router->handle(
+            ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/api/admin/posts?fields=summary'] + $authHeader
+        );
+        self::assertSame(200, $summaryRes->status);
+        $etag = $summaryRes->headers['ETag'] ?? '';
+        self::assertStringStartsWith('W/"', $etag);
+        $summaries = json_decode($summaryRes->body, true);
+        self::assertCount(1, $summaries);
+        $item = $summaries[0];
+        self::assertSame($id, $item['id'] ?? null);
+        self::assertTrue($item['metadataOnly'] ?? false);
+        self::assertTrue($item['hasDraft'] ?? false);
+        self::assertNotEmpty($item['draftUpdatedAt'] ?? null);
+        self::assertSame('ready (out of date)', $item['translationStatus'] ?? null);
+        self::assertStringContainsString('english-summary-title', (string) ($item['publicPath'] ?? ''));
+        self::assertArrayNotHasKey('body', $item);
+        self::assertArrayNotHasKey('translations', $item);
+        self::assertArrayNotHasKey('draft', $item);
+
+        // Conditional If-None-Match returns 304 with empty body and sliding cookie refresh
+        $auth = $this->router->getAuth();
+        $agedTs = time() - (25 * 3600);
+        $agedCookie = $auth->createSessionToken('admin', $agedTs);
+        $notModRes = $this->router->handle(
+            [
+                'REQUEST_METHOD' => 'GET',
+                'REQUEST_URI' => '/api/admin/posts?fields=summary',
+                'HTTP_IF_NONE_MATCH' => $etag,
+            ],
+            [],
+            ['admin_session' => $agedCookie]
+        );
+        self::assertSame(304, $notModRes->status);
+        self::assertSame('', $notModRes->body);
+        self::assertSame($etag, $notModRes->headers['ETag'] ?? null);
+        self::assertSame('no-store', $notModRes->headers['Cache-Control'] ?? null);
+        self::assertStringContainsString('admin_session=', $notModRes->headers['Set-Cookie'] ?? '');
+
+        // Mutating post changes ETag and returns 200
+        $this->router->handle(
+            ['REQUEST_METHOD' => 'DELETE', 'REQUEST_URI' => "/api/admin/posts/{$id}/draft"] + $authHeader
+        );
+        $afterRes = $this->router->handle([
+            'REQUEST_METHOD' => 'GET',
+            'REQUEST_URI' => '/api/admin/posts?fields=summary',
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $token,
+            'HTTP_IF_NONE_MATCH' => $etag,
+        ]);
+        self::assertSame(200, $afterRes->status);
+        self::assertNotSame($etag, $afterRes->headers['ETag'] ?? '');
+        $afterItems = json_decode($afterRes->body, true);
+        self::assertFalse($afterItems[0]['hasDraft'] ?? true);
+
+        // Emitting 304 produces empty body
+        ob_start();
+        $notModRes->emit();
+        $emitted = ob_get_clean();
+        self::assertSame('', $emitted);
+    }
+
+    public function testManifestOmitsPostCountWhenPostsFeatureDisabled(): void
+    {
+        $token = 'bearer-secret-token-123456';
+        $disabledRouter = new BlogApiRouter(
+            config: new BlogConfig(
+                siteUrl: 'https://example.com',
+                apiToken: $token,
+                features: ['posts' => false, 'comments' => true, 'links' => true],
+            ),
+            store: $this->store,
+        );
+        $res = $disabledRouter->handle([
+            'REQUEST_METHOD' => 'GET',
+            'REQUEST_URI' => '/api/admin/cli/manifest',
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $token,
+        ]);
+        self::assertSame(200, $res->status);
+        $manifest = json_decode($res->body, true);
+        self::assertArrayNotHasKey('postCount', $manifest);
+    }
 }

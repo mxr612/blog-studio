@@ -1,6 +1,7 @@
 import { normalizeBodyForCompare } from "@mxr612/blog-cli/draft-compare";
 import {
   computePostSyncHash,
+  isLivePostStatus,
   normalizeCitationStyle,
 } from "@mxr612/blog-cli/frontmatter";
 
@@ -198,6 +199,168 @@ export function orderRecordBindingsBlogFirst(entries, isWechatFn) {
     }
   }
   return [...blogEntries, ...wechatEntries];
+}
+
+/**
+ * Return true when a remote post record is a lightweight summary without `body`.
+ */
+export function isMetadataOnlyRemotePost(post) {
+  return Boolean(post && (post.metadataOnly === true || post.body === undefined));
+}
+
+/**
+ * Return the effective updatedAt timestamp for a remote post (preferring the
+ * staged draft timestamp when live with a staged draft).
+ */
+export function remoteEffectiveUpdatedAt(remote) {
+  if (!remote || typeof remote !== "object") return "";
+  const live = isLivePostStatus(remote.status ?? "draft");
+  const hasDraft = Boolean(
+    live && (remote.draft || remote.hasDraft === true),
+  );
+  if (hasDraft) {
+    if (typeof remote.draft?.updatedAt === "string" && remote.draft.updatedAt) {
+      return remote.draft.updatedAt;
+    }
+    if (typeof remote.draftUpdatedAt === "string" && remote.draftUpdatedAt) {
+      return remote.draftUpdatedAt;
+    }
+  }
+  return typeof remote.updatedAt === "string" ? remote.updatedAt : "";
+}
+
+/**
+ * Return true when a fetched remote snapshot is strictly older than either a
+ * recorded local mutation for that post or the cached binding metadata.
+ */
+export function isRemoteSnapshotStale({
+  remote,
+  cachedBinding,
+  fetchedAtMs,
+  lastMutationMs,
+}) {
+  const fetchMs = Number.isFinite(fetchedAtMs) ? Number(fetchedAtMs) : 0;
+  const mutMs = Number.isFinite(lastMutationMs) ? Number(lastMutationMs) : 0;
+  if (mutMs > 0 && mutMs > fetchMs) {
+    return true;
+  }
+  const syncedMs = cachedBinding?.lastSyncedAt
+    ? Date.parse(cachedBinding.lastSyncedAt)
+    : 0;
+  if (!Number.isNaN(syncedMs) && syncedMs > 0 && syncedMs > fetchMs) {
+    return true;
+  }
+  const cachedUpdatedMs = cachedBinding?.updatedAt
+    ? Date.parse(cachedBinding.updatedAt)
+    : 0;
+  const remoteEff = remoteEffectiveUpdatedAt(remote);
+  const remoteUpdatedMs = remoteEff ? Date.parse(remoteEff) : 0;
+  if (
+    !Number.isNaN(cachedUpdatedMs) &&
+    cachedUpdatedMs > 0 &&
+    !Number.isNaN(remoteUpdatedMs) &&
+    remoteUpdatedMs > 0 &&
+    cachedUpdatedMs > remoteUpdatedMs
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Compare a local Markdown file against a lightweight remote summary object
+ * (without `body`) to decide whether single-post hydration via `getPost` is needed.
+ */
+export function compareLocalAgainstMetadataSummary(
+  localFile,
+  remoteSummary,
+  options = {},
+) {
+  if (!localFile) return { syncState: "remote-only", needsHydrate: true };
+  const statusMatches =
+    Boolean(options.ignoreStatus) ||
+    (localFile.status ?? "draft") === (remoteSummary.status ?? "draft");
+  const excludeMatches =
+    Boolean(options.ignoreStatus) ||
+    Boolean(localFile.excludeFromRss) === Boolean(remoteSummary.excludeFromRss);
+  const titleMatches =
+    String(localFile.title ?? "").trim() ===
+    String(remoteSummary.title ?? "").trim();
+  const summaryMatches =
+    String(localFile.summary ?? "").trim() ===
+    String(remoteSummary.summary ?? "").trim();
+  const tagsMatch =
+    JSON.stringify(localFile.tags ?? []) ===
+    JSON.stringify(remoteSummary.tags ?? []);
+  const localPubMs = localFile.publishedAt
+    ? Date.parse(localFile.publishedAt)
+    : null;
+  const remotePubMs = remoteSummary.publishedAt
+    ? Date.parse(remoteSummary.publishedAt)
+    : null;
+  const pubMatches =
+    Boolean(options.ignoreStatus) ||
+    (localPubMs === null && remotePubMs === null) ||
+    (localPubMs !== null &&
+      remotePubMs !== null &&
+      !Number.isNaN(localPubMs) &&
+      !Number.isNaN(remotePubMs) &&
+      localPubMs === remotePubMs);
+  const remoteLive = isLivePostStatus(remoteSummary.status ?? "draft");
+  const remoteHasDraft = Boolean(
+    remoteLive && (remoteSummary.draft || remoteSummary.hasDraft === true),
+  );
+  const metadataMatches =
+    statusMatches &&
+    excludeMatches &&
+    titleMatches &&
+    summaryMatches &&
+    tagsMatch &&
+    pubMatches &&
+    !remoteHasDraft;
+
+  const remoteUpdatedAt = remoteEffectiveUpdatedAt(remoteSummary);
+  const remoteMs = remoteUpdatedAt ? Date.parse(remoteUpdatedAt) : 0;
+  const localUpdatedMs = localFile.updatedAt
+    ? Date.parse(localFile.updatedAt)
+    : 0;
+  const sameTimestamp =
+    !remoteUpdatedAt ||
+    localFile.updatedAt === remoteUpdatedAt ||
+    (Boolean(options.cachedBindingUpdatedAt) &&
+      options.cachedBindingUpdatedAt === remoteUpdatedAt);
+
+  if (isLocalFileUntouchedSinceSync(localFile)) {
+    if (metadataMatches && sameTimestamp) {
+      return { syncState: "synced", needsHydrate: false };
+    }
+    return { syncState: "synced", needsHydrate: true };
+  }
+
+  const hasRecordedHash =
+    typeof localFile.syncedHash === "string" &&
+    localFile.syncedHash.trim().length > 0;
+  if (!hasRecordedHash) {
+    if (
+      metadataMatches &&
+      sameTimestamp &&
+      (localFile.mtimeMs || 0) <= (Number.isNaN(remoteMs) ? 0 : remoteMs) + 2000
+    ) {
+      return { syncState: "synced", needsHydrate: false };
+    }
+    if (
+      !options.ignoreStatus &&
+      remoteUpdatedAt &&
+      remoteUpdatedAt !== localFile.updatedAt &&
+      !Number.isNaN(remoteMs) &&
+      remoteMs > (localFile.mtimeMs || 0) &&
+      (Number.isNaN(localUpdatedMs) || remoteMs > localUpdatedMs)
+    ) {
+      return { syncState: "synced", needsHydrate: true };
+    }
+  }
+
+  return { syncState: "modified", needsHydrate: false };
 }
 
 /**

@@ -5191,4 +5191,86 @@ describe("CLI commands integration", () => {
     expect(forced.code).toBe(0);
     expect(JSON.parse(forced.out).post.body).toBe("v3");
   });
+
+  it("list uses ?fields=summary by default and full list only when --search is passed", async () => {
+    const dir = await makeTempDir();
+    const cfgPath = path.join(dir, "config.json");
+    const env = { HOME: dir };
+    await writeFile(
+      cfgPath,
+      JSON.stringify({
+        sites: {
+          "https://blog.example.com": {
+            token: "tok",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const seenQueries: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === "/api/admin/posts") {
+        seenQueries.push(u.search);
+        const isSummary = u.searchParams.get("fields") === "summary";
+        return new Response(
+          JSON.stringify([
+            isSummary
+              ? {
+                  id: "65f1a2b3c4d5e6f708192021",
+                  slug: "summary-one",
+                  title: "Summary One",
+                  summary: "Short",
+                  status: "published",
+                  excludeFromRss: false,
+                  tags: ["ops"],
+                  publishedAt: "2026-12-01T00:00:00.000Z",
+                  updatedAt: "2026-12-01T00:00:00.000Z",
+                  publicPath: "/blog/summary-one",
+                  translationStatus: "ready",
+                  hasDraft: true,
+                  draftUpdatedAt: "2026-12-02T00:00:00.000Z",
+                  metadataOnly: true,
+                }
+              : {
+                  id: "65f1a2b3c4d5e6f708192021",
+                  slug: "summary-one",
+                  title: "Summary One",
+                  summary: "Short",
+                  body: "needle-in-body",
+                  status: "published",
+                  excludeFromRss: false,
+                  tags: ["ops"],
+                  publishedAt: "2026-12-01T00:00:00.000Z",
+                  updatedAt: "2026-12-01T00:00:00.000Z",
+                },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const resSummary = await execCli(["list", "--config", cfgPath, "--json"], {
+      cwd: dir,
+      env,
+      fetchImpl,
+    });
+    expect(resSummary.code).toBe(0);
+    const parsed = JSON.parse(resSummary.out);
+    expect(parsed.posts[0].hasDraft).toBe(true);
+    expect(parsed.posts[0].draftUpdatedAt).toBe("2026-12-02T00:00:00.000Z");
+    expect(parsed.posts[0].translationStatus).toBe("ready");
+    expect(parsed.posts[0].publicPath).toBe("/blog/summary-one");
+
+    const resSearch = await execCli(
+      ["list", "--search", "needle-in-body", "--config", cfgPath, "--json"],
+      { cwd: dir, env, fetchImpl },
+    );
+    expect(resSearch.code).toBe(0);
+    expect(JSON.parse(resSearch.out).count).toBe(1);
+    expect(seenQueries).toEqual(["?fields=summary", ""]);
+  });
 });

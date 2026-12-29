@@ -508,6 +508,7 @@ export function createLocalEnrichmentManager(deps) {
             translations: enrichment.translations,
           });
           const canonicalPath = publicPostPath(updated);
+          deps.onSiteMutated?.(siteUrl, binding.postId);
           syncedUpdates.push({
             siteUrl,
             updated,

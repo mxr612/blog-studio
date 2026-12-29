@@ -171,8 +171,30 @@ export interface CliBundleFileMeta {
   executable: boolean;
 }
 
+export interface AdminPostSummary {
+  id: string;
+  sourceId?: number | null;
+  slug: string;
+  title: string;
+  summary: string;
+  status: PostStatus;
+  excludeFromRss: boolean;
+  tags: string[];
+  publishedAt: string | null;
+  createdAt?: string;
+  updatedAt: string;
+  contentUpdatedAt?: string | null;
+  sourceLocale?: Locale | null;
+  publicPath: string;
+  translationStatus: string;
+  hasDraft: boolean;
+  draftUpdatedAt: string | null;
+  metadataOnly: true;
+}
+
 export interface CliManifest extends CliVersionInfo {
   features?: SiteFeatures;
+  postCount?: number;
   bundleSha256: string;
   skillSha256: string;
   files: CliBundleFileMeta[];

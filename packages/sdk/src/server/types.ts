@@ -102,6 +102,7 @@ export interface BlogStorageAdapter {
 
   // Posts
   listAdminPosts(): Promise<BlogPost[]>;
+  countAdminPosts?(): Promise<number>;
   getPostById(id: string): Promise<BlogPost | null>;
   listPublishedPosts(options?: {
     now?: Date;

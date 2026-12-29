@@ -40,7 +40,9 @@ import {
 import {
   ApiHttpError,
   applyPostTranslationsUpdate,
+  computeJsonEtag,
   draftMatchesPublished,
+  etagMatchesIfNoneMatch,
   isLivePostStatus,
   localizePost,
   mergeAuthorAndClientTranslations,
@@ -50,6 +52,7 @@ import {
   resolvePostSlug,
   resolvePublishedAt,
   resolveUpdateSummary,
+  toAdminPostSummary,
   toPublicPost,
   validatePostInput,
 } from "./post-utils.js";
@@ -288,6 +291,11 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
     adminUsername: string,
   ): Promise<Response> {
     if (pathname === "/api/admin/cli/manifest" && method === "GET") {
+      const postCount = features.posts
+        ? typeof store.countAdminPosts === "function"
+          ? await store.countAdminPosts()
+          : (await store.listAdminPosts()).length
+        : undefined;
       if (options.cliBundle?.files && options.cliBundle.files.length > 0) {
         const { manifest } = buildCliBundleFromFiles(
           options.cliBundle.files,
@@ -298,6 +306,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
           {
             ...manifest,
             features,
+            ...(postCount !== undefined ? { postCount } : {}),
             capabilities: filterCapabilitiesForFeatures(
               manifest.capabilities,
               features,
@@ -311,6 +320,7 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
         {
           ...cliMeta,
           features,
+          ...(postCount !== undefined ? { postCount } : {}),
           capabilities: filterCapabilitiesForFeatures(
             cliMeta.capabilities,
             features,
@@ -388,7 +398,31 @@ export function createBlogServer(options: BlogServerOptions): BlogServer {
     if (pathname === "/api/admin/posts") {
       requireFeature("posts");
       if (method === "GET") {
-        return json(200, await store.listAdminPosts(), true);
+        const posts = await store.listAdminPosts();
+        const isSummary =
+          url.searchParams.get("fields")?.trim().toLowerCase() === "summary";
+        const payload = isSummary ? posts.map(toAdminPostSummary) : posts;
+        const body = JSON.stringify(payload);
+        const etag = computeJsonEtag(body);
+        if (etagMatchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+          return new Response(null, {
+            status: 304,
+            headers: {
+              ...protoHeaders,
+              "cache-control": "no-store",
+              etag,
+            },
+          });
+        }
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            ...protoHeaders,
+            "cache-control": "no-store",
+            etag,
+          },
+        });
       }
       if (method === "POST") {
         const raw = await readJsonBody(request);

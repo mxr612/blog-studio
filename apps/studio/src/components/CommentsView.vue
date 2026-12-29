@@ -287,6 +287,7 @@ async function load(silent = false, allowClamp = true) {
   }
   const seq = ++loadSeq;
   const reqSig = sitesSignature.value;
+  loadInFlight = true;
   if (!silent && comments.value.length === 0) {
     loading.value = true;
   }
@@ -310,6 +311,7 @@ async function load(silent = false, allowClamp = true) {
     page.value = res.page;
     total.value = res.total;
     totalPages.value = res.totalPages;
+    lastLoadedAtMs = Date.now();
     if (
       !filteredComments.value.some((item) => item.key === selectedKey.value)
     ) {
@@ -321,6 +323,7 @@ async function load(silent = false, allowClamp = true) {
     }
   } finally {
     if (seq === loadSeq) {
+      loadInFlight = false;
       loading.value = false;
     }
   }
@@ -392,7 +395,17 @@ function changePage(next: number) {
 
 const unsubscribers: (() => void)[] = [];
 
+const FOCUS_LOAD_COOLDOWN_MS = 15_000;
+const HIDDEN_FOCUS_LOAD_COOLDOWN_MS = 60_000;
+let loadInFlight = false;
+let lastLoadedAtMs = 0;
+
 function onWindowFocus() {
+  if (loadInFlight) return;
+  const cooldown = props.active
+    ? FOCUS_LOAD_COOLDOWN_MS
+    : HIDDEN_FOCUS_LOAD_COOLDOWN_MS;
+  if (Date.now() - lastLoadedAtMs < cooldown) return;
   void load(true);
 }
 

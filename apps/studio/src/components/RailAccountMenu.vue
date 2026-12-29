@@ -578,6 +578,9 @@ const installing = ref(false);
 const installStatus = ref<InstallStatusView | null>(null);
 
 const siteStatuses = reactive<Record<string, SiteConnectionStatus>>({});
+const checkingUrls = new Set<string>();
+const lastCheckedAtMs = new Map<string, number>();
+const VERIFY_COOLDOWN_MS = 30_000;
 let closeTimer: ReturnType<typeof setTimeout> | null = null;
 let verifySeq = 0;
 
@@ -586,7 +589,7 @@ const sitesAuthSignature = computed(() =>
 );
 
 watch(sitesAuthSignature, () => {
-  void verifyAllConnections();
+  void verifyAllConnections({ force: true });
 });
 
 const isOpen = computed(() => props.pinned || hovered.value);
@@ -958,6 +961,8 @@ async function checkInstallStatus() {
 }
 
 async function checkSingleSiteConnection(siteUrl: string, seq: number) {
+  if (checkingUrls.has(siteUrl)) return;
+  checkingUrls.add(siteUrl);
   try {
     const res = await window.studio.testConnection(siteUrl);
     if (seq !== verifySeq) return;
@@ -998,10 +1003,16 @@ async function checkSingleSiteConnection(siteUrl: string, seq: number) {
       postCount: null,
       error: msg,
     };
+  } finally {
+    if (seq === verifySeq) {
+      lastCheckedAtMs.set(siteUrl, Date.now());
+    }
+    checkingUrls.delete(siteUrl);
   }
 }
 
 async function retrySiteConnection(site: StudioSiteEntry) {
+  if (checkingUrls.has(site.url)) return;
   const seq = verifySeq;
   siteStatuses[site.url] = {
     state: "checking",
@@ -1011,14 +1022,23 @@ async function retrySiteConnection(site: StudioSiteEntry) {
   await checkSingleSiteConnection(site.url, seq);
 }
 
-async function verifyAllConnections() {
-  const seq = ++verifySeq;
+async function verifyAllConnections(options: { force?: boolean } = {}) {
+  const force = Boolean(options.force);
+  if (force) {
+    verifySeq += 1;
+    checkingUrls.clear();
+  }
+  const seq = verifySeq;
+  const now = Date.now();
   const activeUrls = new Set(props.config.sites.map((s) => s.url));
   for (const key of Object.keys(siteStatuses)) {
     if (!activeUrls.has(key)) {
       delete siteStatuses[key];
+      lastCheckedAtMs.delete(key);
+      checkingUrls.delete(key);
     }
   }
+  const toCheck: StudioSiteEntry[] = [];
   for (const site of props.config.sites) {
     if (site.authType === "none") {
       siteStatuses[site.url] = {
@@ -1026,22 +1046,29 @@ async function verifyAllConnections() {
         postCount: null,
         error: "",
       };
-    } else {
+      continue;
+    }
+    if (!force) {
+      if (checkingUrls.has(site.url)) continue;
       const prev = siteStatuses[site.url];
-      if (!prev || prev.state !== "connected") {
-        siteStatuses[site.url] = {
-          state: "checking",
-          postCount: prev?.postCount ?? null,
-          error: "",
-        };
+      const lastMs = lastCheckedAtMs.get(site.url) ?? 0;
+      if (prev?.state === "connected" && now - lastMs < VERIFY_COOLDOWN_MS) {
+        continue;
       }
     }
+    const prev = siteStatuses[site.url];
+    if (!prev || prev.state !== "connected") {
+      siteStatuses[site.url] = {
+        state: "checking",
+        postCount: prev?.postCount ?? null,
+        error: "",
+      };
+    }
+    toCheck.push(site);
   }
 
   await Promise.allSettled(
-    props.config.sites
-      .filter((s) => s.authType !== "none")
-      .map((site) => checkSingleSiteConnection(site.url, seq)),
+    toCheck.map((site) => checkSingleSiteConnection(site.url, seq)),
   );
 }
 

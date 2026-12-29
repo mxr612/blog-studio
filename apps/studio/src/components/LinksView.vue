@@ -575,6 +575,7 @@ async function load(silent = false) {
     return;
   }
   const seq = ++loadSeq;
+  loadInFlight = true;
   if (!silent && rows.value.length === 0) {
     loading.value = true;
   }
@@ -589,6 +590,7 @@ async function load(silent = false) {
     }
     loadError.value = "";
     loadOffline.value = false;
+    lastLoadedAtMs = Date.now();
     mergeRemoteLinks(res.items, silent);
   } catch (err) {
     if (seq === loadSeq && selectedSiteUrl.value === siteUrl) {
@@ -598,6 +600,7 @@ async function load(silent = false) {
     }
   } finally {
     if (seq === loadSeq) {
+      loadInFlight = false;
       loading.value = false;
     }
   }
@@ -948,7 +951,17 @@ function startRowDrag(event: PointerEvent, rowKey: string) {
 
 const unsubscribers: (() => void)[] = [];
 
+const FOCUS_LOAD_COOLDOWN_MS = 15_000;
+const HIDDEN_FOCUS_LOAD_COOLDOWN_MS = 60_000;
+let loadInFlight = false;
+let lastLoadedAtMs = 0;
+
 function onWindowFocus() {
+  if (loadInFlight) return;
+  const cooldown = props.active
+    ? FOCUS_LOAD_COOLDOWN_MS
+    : HIDDEN_FOCUS_LOAD_COOLDOWN_MS;
+  if (Date.now() - lastLoadedAtMs < cooldown) return;
   void load(true);
 }
 

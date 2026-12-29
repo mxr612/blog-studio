@@ -10,6 +10,7 @@ import {
   publicPostSlug,
   resolvePostTitleSlug,
   stripCitationFrontmatter,
+  type AdminPostSummary,
   type BlogPost,
   type CitationStyle,
   type Locale,
@@ -42,6 +43,77 @@ export class ApiHttpError extends Error {
 
 export function isLivePostStatus(status: PostStatus | string): boolean {
   return status === "published" || status === "hidden";
+}
+
+export function translationStatusOf(
+  post: Pick<BlogPost, "sourceLocale" | "translations"> | null | undefined,
+): string {
+  const source: Locale = post?.sourceLocale === "zh" ? "zh" : "en";
+  const target: Locale = source === "zh" ? "en" : "zh";
+  const storedHash = post?.translations?.[source]?.contentHash;
+  const translated = post?.translations?.[target];
+  const status = translated?.status ?? "missing";
+  if (
+    storedHash &&
+    translated &&
+    status === "ready" &&
+    translated.contentHash !== storedHash
+  ) {
+    return "ready (out of date)";
+  }
+  return status;
+}
+
+export function toAdminPostSummary(post: BlogPost): AdminPostSummary {
+  const live = isLivePostStatus(post.status);
+  const slugPath = live ? publicPostSlug(post) : "";
+  const hasDraft = Boolean(live && post.draft);
+  return {
+    id: post.id,
+    ...(post.sourceId !== undefined ? { sourceId: post.sourceId } : {}),
+    slug: post.slug,
+    title: post.title,
+    summary: post.summary ?? "",
+    status: post.status,
+    excludeFromRss: Boolean(post.excludeFromRss),
+    tags: Array.isArray(post.tags) ? post.tags : [],
+    publishedAt: post.publishedAt ?? null,
+    ...(post.createdAt !== undefined ? { createdAt: post.createdAt } : {}),
+    updatedAt: post.updatedAt,
+    ...(post.contentUpdatedAt !== undefined
+      ? { contentUpdatedAt: post.contentUpdatedAt }
+      : {}),
+    ...(post.sourceLocale !== undefined
+      ? { sourceLocale: post.sourceLocale }
+      : {}),
+    publicPath: slugPath ? `/blog/${slugPath}` : "",
+    translationStatus: translationStatusOf(post),
+    hasDraft,
+    draftUpdatedAt: hasDraft ? (post.draft?.updatedAt ?? null) : null,
+    metadataOnly: true,
+  };
+}
+
+export function computeJsonEtag(payloadJson: string): string {
+  const digest = createHash("sha256")
+    .update(payloadJson, "utf8")
+    .digest("hex")
+    .slice(0, 24);
+  return `W/"${digest}"`;
+}
+
+export function etagMatchesIfNoneMatch(
+  ifNoneMatchHeader: string | null | undefined,
+  etag: string,
+): boolean {
+  if (!ifNoneMatchHeader || !etag) return false;
+  const normalize = (value: string): string =>
+    value.trim().replace(/^W\//i, "").trim();
+  const target = normalize(etag);
+  return ifNoneMatchHeader
+    .split(",")
+    .map((part) => part.trim())
+    .some((part) => part === "*" || normalize(part) === target);
 }
 
 export function toPublicPost(post: BlogPost): PublicBlogPost {

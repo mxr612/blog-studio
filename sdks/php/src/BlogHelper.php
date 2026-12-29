@@ -647,6 +647,110 @@ final class BlogHelper
      * @param array<string,mixed> $post
      * @return array<string,mixed>
      */
+    /**
+     * Derive a human-readable translation state matching the TypeScript SDK and CLI.
+     *
+     * @param array<string,mixed> $post
+     */
+    public static function translationStatusOf(array $post): string
+    {
+        $source = ($post['sourceLocale'] ?? null) === 'zh' ? 'zh' : 'en';
+        $target = $source === 'zh' ? 'en' : 'zh';
+        $translations = is_array($post['translations'] ?? null) ? $post['translations'] : [];
+        $sourceEntry = is_array($translations[$source] ?? null) ? $translations[$source] : null;
+        $targetEntry = is_array($translations[$target] ?? null) ? $translations[$target] : null;
+        $storedHash = is_string($sourceEntry['contentHash'] ?? null) ? $sourceEntry['contentHash'] : '';
+        $status = is_string($targetEntry['status'] ?? null) && $targetEntry['status'] !== ''
+            ? $targetEntry['status']
+            : 'missing';
+        if (
+            $storedHash !== ''
+            && $targetEntry !== null
+            && $status === 'ready'
+            && (($targetEntry['contentHash'] ?? null) !== $storedHash)
+        ) {
+            return 'ready (out of date)';
+        }
+
+        return $status;
+    }
+
+    /**
+     * Build a lightweight admin post summary without `body`, `translations`, or `draft` bodies.
+     *
+     * @param array<string,mixed> $post
+     * @return array<string,mixed>
+     */
+    public static function toAdminPostSummary(array $post): array
+    {
+        $status = (string) ($post['status'] ?? 'draft');
+        $live = self::isLivePostStatus($status);
+        $slugPath = $live ? PostUrl::publicSlug($post) : '';
+        $draft = is_array($post['draft'] ?? null) ? $post['draft'] : null;
+        $hasDraft = $live && $draft !== null;
+        $summary = [
+            'id' => (string) ($post['id'] ?? ''),
+            'slug' => (string) ($post['slug'] ?? ''),
+            'title' => (string) ($post['title'] ?? ''),
+            'summary' => is_string($post['summary'] ?? null) ? $post['summary'] : '',
+            'status' => $status,
+            'excludeFromRss' => !empty($post['excludeFromRss']),
+            'tags' => is_array($post['tags'] ?? null) ? array_values($post['tags']) : [],
+            'publishedAt' => isset($post['publishedAt']) && is_string($post['publishedAt']) && $post['publishedAt'] !== ''
+                ? $post['publishedAt']
+                : null,
+            'updatedAt' => (string) ($post['updatedAt'] ?? ''),
+            'publicPath' => $slugPath !== '' ? '/blog/' . $slugPath : '',
+            'translationStatus' => self::translationStatusOf($post),
+            'hasDraft' => $hasDraft,
+            'draftUpdatedAt' => $hasDraft && is_string($draft['updatedAt'] ?? null) ? $draft['updatedAt'] : null,
+            'metadataOnly' => true,
+        ];
+        if (array_key_exists('sourceId', $post)) {
+            $summary['sourceId'] = $post['sourceId'];
+        }
+        if (array_key_exists('createdAt', $post)) {
+            $summary['createdAt'] = $post['createdAt'];
+        }
+        if (array_key_exists('contentUpdatedAt', $post)) {
+            $summary['contentUpdatedAt'] = $post['contentUpdatedAt'];
+        }
+        if (array_key_exists('sourceLocale', $post)) {
+            $summary['sourceLocale'] = $post['sourceLocale'];
+        }
+
+        return $summary;
+    }
+
+    public static function computeJsonEtag(string $json): string
+    {
+        return 'W/"' . substr(hash('sha256', $json), 0, 24) . '"';
+    }
+
+    public static function etagMatchesIfNoneMatch(?string $ifNoneMatchHeader, string $etag): bool
+    {
+        if ($ifNoneMatchHeader === null || trim($ifNoneMatchHeader) === '' || $etag === '') {
+            return false;
+        }
+        $normalize = static function (string $value): string {
+            $trimmed = trim($value);
+            if (stripos($trimmed, 'W/') === 0) {
+                $trimmed = trim(substr($trimmed, 2));
+            }
+
+            return $trimmed;
+        };
+        $target = $normalize($etag);
+        foreach (explode(',', $ifNoneMatchHeader) as $part) {
+            $trimmed = trim($part);
+            if ($trimmed === '*' || $normalize($trimmed) === $target) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static function toPublicPost(array $post): array
     {
         $publicSlug = PostUrl::publicSlug($post);
