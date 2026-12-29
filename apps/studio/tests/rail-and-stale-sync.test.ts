@@ -63,13 +63,13 @@ function makeStudioStub(overrides: Partial<StudioApi> = {}): StudioApi {
     setTheme: vi.fn().mockResolvedValue({ theme: "light", shouldUseDarkColors: false }),
     setLocale: vi.fn().mockResolvedValue({ locale: "zh" }),
     getInstallStatus: vi.fn().mockResolvedValue({
-      version: "3.5.0",
+      version: "3.5.1",
       cli: { installed: true, isSymlink: true, pointsToBundled: true, isNewerThanBundled: false, path: "" },
       skill: { targets: [] },
     }),
     getUpdateState: vi.fn().mockResolvedValue({
       status: "idle",
-      currentVersion: "3.5.0",
+      currentVersion: "3.5.1",
       latestVersion: null,
       releaseUrl: null,
       releaseNotes: null,

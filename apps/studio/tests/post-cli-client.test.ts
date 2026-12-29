@@ -1956,7 +1956,7 @@ describe("HTTP client", () => {
         if (u.pathname === "/api/admin/cli/manifest") {
           return new Response(
             JSON.stringify({
-              version: "3.5.0",
+              version: "3.5.1",
               protocolVersion: 3,
               minCliVersion: "3.0.0",
               features: { posts: true, comments: false, links: false },
@@ -1975,7 +1975,7 @@ describe("HTTP client", () => {
               status: 304,
               headers: {
                 etag: 'W/"abc123"',
-                "x-blog-studio-cli-version": "3.5.0",
+                "x-blog-studio-cli-version": "3.5.1",
                 "x-blog-studio-protocol-version": "3",
               },
             });
@@ -2042,6 +2042,6 @@ describe("HTTP client", () => {
     expect(second.etag).toBe('W/"abc123"');
     expect(second.posts).toBeNull();
     expect(seenIfNoneMatch.at(-1)).toBe('W/"abc123"');
-    expect(client.serverVersionInfo()?.cliVersion).toBe("3.5.0");
+    expect(client.serverVersionInfo()?.cliVersion).toBe("3.5.1");
   });
 });
